@@ -18,6 +18,7 @@ matrix one column at a time. [`gathered_rows`](@ref) uses it to read some of the
 module SparseColumns
 
 export gather_sparse_column!
+export gather_sparse_column_at_sorted_rows!
 export gathered_rows
 export stored_values_at_rows
 export sum_sparse_columns_per_group!
@@ -206,6 +207,60 @@ function gather_sparse_column!(
     row_indices::AbstractVector{<:Integer},
 )::Bool
     return gather_stored_values!(destination, stored_values_at_rows(column, row_indices))
+end
+
+"""
+    gather_sparse_column_at_sorted_rows!(
+        destination::AbstractVector,
+        matrix::SparseMatrixCSC,
+        column_index::Integer,
+        row_indices::AbstractVector{<:Integer},
+    )::Bool
+
+    gather_sparse_column_at_sorted_rows!(
+        destination::AbstractVector,
+        column::SparseArrays.SparseVectorUnion,
+        row_indices::AbstractVector{<:Integer},
+    )::Bool
+
+Like [`gather_sparse_column!`](@ref), but doesn't check that the `row_indices` are sorted in increasing order, with no
+repetitions. The check reads all of them. A caller that gathers many columns at the same rows checks them once, and
+then calls this for each column.
+
+```jldoctest
+using SparseArrays
+using TanayLabUtilities.SparseColumns
+
+matrix = sparse([0 1; 2 0; 3 4])
+row_indices = [2, 3]
+@assert issorted(row_indices; lt = <=)
+destination = Vector{Int}(undef, 2)
+
+@assert gather_sparse_column_at_sorted_rows!(destination, matrix, 1, row_indices)
+@assert destination == [2, 3]
+
+@assert gather_sparse_column_at_sorted_rows!(destination, view(matrix, :, 2), row_indices)
+@assert destination == [0, 4]
+
+# output
+
+```
+"""
+function gather_sparse_column_at_sorted_rows!(
+    destination::AbstractVector,
+    matrix::SparseMatrixCSC,
+    column_index::Integer,
+    row_indices::AbstractVector{<:Integer},
+)::Bool
+    return gather_stored_values!(destination, stored_values_at_sorted_rows(matrix, column_index, row_indices))
+end
+
+function gather_sparse_column_at_sorted_rows!(
+    destination::AbstractVector,
+    column::SparseVectorUnion,
+    row_indices::AbstractVector{<:Integer},
+)::Bool
+    return gather_stored_values!(destination, stored_values_at_sorted_rows(column, row_indices))
 end
 
 # Gather the `stored_values` of the wanted rows into the `destination`, which has an entry per wanted row.

@@ -623,6 +623,13 @@ end
                 @test gather_sparse_column!(destination, column, row_indices) == is_any_nonzero
                 @test destination == matrix[row_indices, column_index]
             end
+            fill!(destination, -1.0)
+            @test gather_sparse_column_at_sorted_rows!(destination, matrix, column_index, row_indices) == is_any_nonzero
+            @test destination == matrix[row_indices, column_index]
+            fill!(destination, -1.0)
+            @test gather_sparse_column_at_sorted_rows!(destination, view(matrix, :, column_index), row_indices) ==
+                  is_any_nonzero
+            @test destination == matrix[row_indices, column_index]
         end
     end
 
