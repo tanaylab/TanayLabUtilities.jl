@@ -72,6 +72,40 @@ nested_test("parallel_loops") do
         @test_throws AssertionError current_worker_id(4, 3)
     end
 
+    nested_test("a loop of one position runs in the caller") do
+        caller_task = current_task()
+        is_in_caller = Ref(false)
+        is_in_loop = Ref(false)
+        parallel_loop_wo_rng(1:1) do _
+            is_in_caller[] = current_task() === caller_task
+            is_in_loop[] = is_in_parallel_loop()
+            return nothing
+        end
+        @test is_in_caller[]
+        @test is_in_loop[]
+        @test !is_in_parallel_loop()
+        # It starts no workers.
+        do_nothing = _ -> nothing
+        parallel_loop_wo_rng(do_nothing, 1:1)
+        @test @allocated(parallel_loop_wo_rng(do_nothing, 1:1)) < 1000
+    end
+
+    nested_test("a nested loop is only in a loop that declares nesting") do
+        @test_throws AssertionError parallel_loop_wo_rng(_ -> nothing, 1:2; nesting = true, nested = true)
+        if Threads.nthreads() > 1
+            failure = nothing
+            try
+                parallel_loop_wo_rng(1:2) do _
+                    parallel_loop_wo_rng(_ -> nothing, 1:2; nested = true)
+                    return nothing
+                end
+            catch exception
+                failure = exception
+            end
+            @test failure !== nothing && contains(sprint(showerror, failure), "nesting")
+        end
+    end
+
     nested_test("debug progress exists only when its group is debugged") do
         withenv("JULIA_DEBUG" => "") do
             @test DebugProgress(3; group = :tlu_test) === nothing
@@ -145,7 +179,7 @@ nested_test("parallel_loops") do
         nested_test("results are right under every policy") do
             for policy in (:static, :greedy_sticky, :greedy, :dynamic)
                 results = zeros(Int, n_outer, n_inner)
-                parallel_loop_wo_rng(1:n_outer; policy) do outer_index
+                parallel_loop_wo_rng(1:n_outer; policy, nesting = true) do outer_index
                     parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
                         results[outer_index, inner_index] = outer_index * inner_index
                         return nothing
@@ -163,6 +197,7 @@ nested_test("parallel_loops") do
             parallel_loop_wo_rng(
                 1:n_outer;
                 weights = [outer_index == 1 ? 100 : 1 for outer_index in 1:n_outer],
+                nesting = true,
             ) do outer_index
                 lock(tasks_lock) do
                     return push!(tasks, objectid(current_task()))
@@ -186,7 +221,7 @@ nested_test("parallel_loops") do
         nested_test("the thread is stable inside a nested position under a sticky policy") do
             for policy in (:static, :greedy_sticky)
                 is_stable_per_inner = fill(false, n_outer, n_inner)
-                parallel_loop_wo_rng(1:n_outer; policy) do outer_index
+                parallel_loop_wo_rng(1:n_outer; policy, nesting = true) do outer_index
                     parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
                         thread_before = Threads.threadid()
                         yield()
@@ -204,7 +239,7 @@ nested_test("parallel_loops") do
             for is_failing_in_helper in (false, true)
                 failure = nothing
                 try
-                    parallel_loop_wo_rng(1:n_outer) do outer_index
+                    parallel_loop_wo_rng(1:n_outer; nesting = true) do outer_index
                         if outer_index == 1
                             caller_thread = Threads.threadid()
                             parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
@@ -229,7 +264,7 @@ nested_test("parallel_loops") do
 
         nested_test("the caller keeps its random generator") do
             is_kept_per_outer = fill(false, n_outer)
-            parallel_loop_wo_rng(1:n_outer) do outer_index
+            parallel_loop_wo_rng(1:n_outer; nesting = true) do outer_index
                 Random.seed!(outer_index)
                 expected = rand(copy(Random.default_rng()))
                 parallel_loop_with_rng(1:n_inner; nested = true) do _, rng
@@ -244,7 +279,7 @@ nested_test("parallel_loops") do
 
         nested_test("progress counts every nested position") do
             progress = Progress(n_inner)
-            parallel_loop_wo_rng(1:n_outer) do outer_index
+            parallel_loop_wo_rng(1:n_outer; nesting = true) do outer_index
                 if outer_index == 1
                     parallel_loop_wo_rng(1:n_inner; nested = true, progress) do _
                         busy_wait(100_000)
@@ -511,7 +546,7 @@ nested_test("parallel_loops") do
             n_scratches = lazy_values.n_scratches[]
             sums_per_outer = Vector{Vector{Float64}}(undef, n_outer)
             is_reported_per_outer = fill(false, n_outer)
-            parallel_loop_wo_rng(1:n_outer; policy = :static) do outer_index
+            parallel_loop_wo_rng(1:n_outer; policy = :static, nesting = true) do outer_index
                 sums_per_outer[outer_index] = column_sums(lazy_values; nested = true, column_reader_per_worker)
                 try
                     column_sums(LazyColumnsMatrix(values, Threads.Atomic{Int}(0)); nested = true)
@@ -561,7 +596,7 @@ nested_test("parallel_loops") do
             report = mktemp() do path, io
                 redirect_stderr(io) do
                     watchdog = start_hang_watchdog(; idle_seconds = 1, check_seconds = 0.1)
-                    parallel_loop_wo_rng(1:1) do _
+                    parallel_loop_wo_rng(1:1; nesting = true) do _
                         parallel_loop_wo_rng(1:2; nested = true) do _
                             sleep(3)
                             return nothing

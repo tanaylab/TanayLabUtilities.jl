@@ -312,19 +312,26 @@ function run_nested_loop(run_position::Function, help_position::Function, n_posi
     return nothing
 end
 
-# The positions of the `worker_index` under `:static`, using the same split as `@threads :static`.
-function static_positions(n_positions::Integer, worker_index::Integer)::UnitRange{Int}
-    chunk_size, n_larger_chunks = divrem(n_positions, nthreads())
+# The positions of the `worker_index` of the `n_workers` under `:static`, using the same split as `@threads :static`.
+function static_positions(n_positions::Integer, worker_index::Integer, n_workers::Integer)::UnitRange{Int}
+    chunk_size, n_larger_chunks = divrem(n_positions, n_workers)
     first_position = 1 + (worker_index - 1) * chunk_size + min(worker_index - 1, n_larger_chunks)
     last_position = first_position + chunk_size - 1 + (worker_index <= n_larger_chunks ? 1 : 0)
     return first_position:last_position
 end
 
-# Run a top-level loop with one worker per thread. A worker runs its own positions, then helps the open nested loops
-# until all the positions of the top-level loop are done.
-function run_top_level_loop(run_position::Function, n_positions::Integer, policy::Symbol)::Nothing
+# The number of workers of a top-level loop of `n_positions`: one per thread if it is `nesting`, otherwise no more than
+# the positions.
+function n_top_level_workers(n_positions::Integer, nesting::Bool)::Int
+    return nesting ? nthreads() : min(nthreads(), n_positions)
+end
+
+# Run a top-level loop. A worker runs its own positions. In a `nesting` loop, it then helps the open nested loops until
+# all the positions of the top-level loop are done.
+function run_top_level_loop(run_position::Function, n_positions::Integer, policy::Symbol, nesting::Bool)::Nothing
+    n_workers = n_top_level_workers(n_positions, nesting)
     is_static = policy == :static
-    loop = ClaimedLoop(run_position, n_positions, is_static ? nthreads() : 0)
+    loop = ClaimedLoop(run_position, n_positions, is_static ? n_workers : 0)
     is_done = Atomic{Bool}(false)
 
     function run_worker(worker_index::Integer)::Nothing
@@ -333,7 +340,7 @@ function run_top_level_loop(run_position::Function, n_positions::Integer, policy
         end
         try
             if is_static
-                for position in static_positions(n_positions, worker_index)
+                for position in static_positions(n_positions, worker_index, n_workers)
                     run_position(position)
                 end
             else
@@ -342,24 +349,28 @@ function run_top_level_loop(run_position::Function, n_positions::Integer, policy
         finally
             if atomic_sub!(loop.n_active, 1) == 1 && (is_static || loop.next_position[] > n_positions)
                 is_done[] = true
-                wake_idle_workers()
+                if nesting
+                    wake_idle_workers()
+                end
             end
         end
-        help_open_loops!(is_done)
+        if nesting
+            help_open_loops!(is_done)
+        end
         return nothing
     end
 
     if policy == :greedy
-        @threads :greedy for worker_index in 1:nthreads()
+        @threads :greedy for worker_index in 1:n_workers
             run_worker(worker_index)
         end
     elseif policy == :dynamic
-        @threads :dynamic for worker_index in 1:nthreads()
+        @threads :dynamic for worker_index in 1:n_workers
             run_worker(worker_index)
         end
     else
         @assert policy in (:static, :greedy_sticky)
-        @threads :static for worker_index in 1:nthreads()
+        @threads :static for worker_index in 1:n_workers
             run_worker(worker_index)
         end
     end
@@ -436,12 +447,14 @@ end
         policy::Symbol = :greedy_sticky,
         order::Maybe{AbstractVector{<:Integer}} = nothing,
         weights::Maybe{AbstractVector{<:Integer}} = nothing,
+        nesting::Bool = false,
         nested::Bool = false,
         progress::Maybe{AbstractProgress} = nothing,
     )::Nothing
 
-Run the `body` in parallel, passing it the iteration `index`. A parallel loop runs one worker task per thread, started
-by `@threads` with the `policy`. The `policy` is one of:
+Run the `body` in parallel, passing it the iteration `index`. A parallel loop runs a worker task per thread, up to one
+per position, started by `@threads` with the `policy`. A loop of a single position (or none) runs it in the caller's
+task. The `policy` is one of:
 
   - `:greedy_sticky` - sticky workers, started by `@threads :static`, which claim the next index positions from a
     shared atomic counter. Combines the dynamic load balancing of `:greedy` with the threadid stability of `:static`:
@@ -477,6 +490,11 @@ inside another parallel loop. Pass `nested = true` to opt out of the safety demo
 of the loop itself, claiming them as above, and the workers of the top-level loop that have no positions of their own
 left help it. This starts no new tasks, and `policy` is ignored. This balances the work of an outer loop whose
 iterations differ a lot in size: the last, heavy iterations get the help of the threads that are done with the rest.
+
+Only a loop that declares `nesting = true` keeps such idle workers: it starts a worker for each thread (even for a
+single position), and a worker with no positions of its own left helps the open nested loops until the loop is done.
+Any other loop starts no more workers than positions, and its workers exit when they run out of positions. So a
+`nested` loop must be inside a loop that declares `nesting` (this is asserted). A loop can't be both.
 
 The caller is responsible for the scratch contract. Each thread runs one task at a time, so under a sticky top-level
 `:static`/`:greedy_sticky` the body of the nested loop has a stable `threadid()`. However, the caller runs some of the
@@ -523,11 +541,13 @@ function parallel_loop_wo_rng(
     policy::Symbol = :greedy_sticky,
     order::Maybe{AbstractVector{<:Integer}} = nothing,
     weights::Maybe{AbstractVector{<:Integer}} = nothing,
+    nesting::Bool = false,
     nested::Bool = false,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Nothing
     @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
+    @assert !(nesting && nested)
 
     if weights !== nothing
         @assert length(weights) == length(indices)
@@ -561,11 +581,18 @@ function parallel_loop_wo_rng(
     is_in_outer_parallel_loop = nthreads() > 1 && haskey(base_private_storage, :is_in_parallel_loop)
     is_nested_in_parallel_loop = is_in_outer_parallel_loop && !nested
     is_helped_nested_loop = is_in_outer_parallel_loop && nested
+    @assert !is_helped_nested_loop || get(base_private_storage, :is_nesting_loop, false) (
+        "a nested loop: $(name) is inside a loop without nesting"
+    )
     loop_progress = is_nested_in_parallel_loop ? nothing : progress
+
+    # A top-level loop of a single position (or none) runs it in the caller's task, unless it keeps workers to help its
+    # nested loops. The loops inside it still run as inside a parallel loop.
+    is_run_in_caller = nthreads() > 1 && !is_in_outer_parallel_loop && !nesting && length(indices) <= 1
 
     # When `:greedy_sticky` would have at most one iteration per thread, the atomic counter buys nothing - degrade to
     # `:static` (which gives each iteration its own thread directly).
-    loop_policy = if nthreads() == 1 || is_nested_in_parallel_loop
+    loop_policy = if nthreads() == 1 || is_nested_in_parallel_loop || is_run_in_caller
         :serial
     elseif policy == :greedy_sticky && length(indices) <= nthreads()
         :static
@@ -616,15 +643,25 @@ function parallel_loop_wo_rng(
             end
 
             if loop_policy == :serial
-                for position in 1:n_index_positions
-                    body(iteration_indices[position])
-                    advance_progress(position)
+                if is_run_in_caller
+                    base_private_storage[:is_in_parallel_loop] = true
+                end
+                try
+                    for position in 1:n_index_positions
+                        body(iteration_indices[position])
+                        advance_progress(position)
+                    end
+                finally
+                    if is_run_in_caller
+                        delete!(base_private_storage, :is_in_parallel_loop)
+                    end
                 end
             else
                 @inline function iteration_body(position::Integer)::Nothing
                     index_private_storage = task_local_storage()
                     @assert index_private_storage !== base_private_storage
                     index_private_storage[:is_in_parallel_loop] = true
+                    index_private_storage[:is_nesting_loop] = nesting
                     # The task keeps its flame stack between positions, since `flame_timed` pops what it pushes.
                     index_flame_stack = get(index_private_storage, :flame_stack, nothing)
                     if !(
@@ -669,7 +706,7 @@ function parallel_loop_wo_rng(
                     saved_blas_threads = BLAS.get_num_threads()
                     BLAS.set_num_threads(1)
                     try
-                        run_top_level_loop(iteration_body, n_index_positions, loop_policy)
+                        run_top_level_loop(iteration_body, n_index_positions, loop_policy, nesting)
                     finally
                         BLAS.set_num_threads(saved_blas_threads)
                     end
@@ -695,9 +732,11 @@ end
         body::Function,
         indices::AbstractVector{<:Integer};
         name::AbstractString = ".loop",
-        policy::Symbol = :greedy,
+        policy::Symbol = :greedy_sticky,
         order::Maybe{AbstractVector{<:Integer}} = nothing,
         weights::Maybe{AbstractVector{<:Integer}} = nothing,
+        nesting::Bool = false,
+        nested::Bool = false,
         progress::Maybe{AbstractProgress} = nothing,
         seed::Maybe{Integer} = nothing,
         rng::Maybe{AbstractRNG} = nothing
@@ -721,7 +760,8 @@ If this is invoked from inside another parallel loop and `nested` is `false` (th
 the loop is executed serially. This makes functions safe to compose: parallel at the top level, serial when called
 from inside another parallel loop. Pass `nested = true` to have the caller run the loop with the help of the idle
 workers of the top-level loop - see [`parallel_loop_wo_rng`](@ref) for how, and for the scratch contract. The caller
-keeps its own `default_rng()` state, even though the positions it runs reseed it.
+keeps its own `default_rng()` state, even though the positions it runs reseed it. A loop that contains `nested` loops
+declares `nesting = true`, as in [`parallel_loop_wo_rng`](@ref).
 
 The `name` is used for [`flame_timed`](@ref) for the whole loop. If the loop is parallel, the whole loop is a line in
 the serial flame file, and each iteration is a line in the parallel flame file. The serial file therefore gives a view
@@ -774,6 +814,7 @@ function parallel_loop_with_rng(
     policy::Symbol = :greedy_sticky,
     order::Maybe{AbstractVector{<:Integer}} = nothing,
     weights::Maybe{AbstractVector{<:Integer}} = nothing,
+    nesting::Bool = false,
     nested::Bool = false,
     progress::Maybe{AbstractProgress} = nothing,
     seed::Maybe{Integer} = nothing,
@@ -783,7 +824,7 @@ function parallel_loop_with_rng(
 
     loop_seed = seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed
 
-    parallel_loop_wo_rng(indices; name, policy, order, weights, nested, progress) do index
+    parallel_loop_wo_rng(indices; name, policy, order, weights, nesting, nested, progress) do index
         if rng === nothing
             iteration_rng = default_rng()
         else
@@ -1121,6 +1162,7 @@ end
         policy::Symbol = :greedy_sticky,
         progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
+        nesting::Bool = false,
         nested::Bool = false,
         column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
     )::Nothing
@@ -1168,8 +1210,8 @@ with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per
 runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
 
 The columns are visited in order, one at a time. So a destination written in column order (e.g. a packed matrix) holds
-few columns at a time, and lazy or memory-mapped data is read from start to end. The `name`, the `policy`, the `nested`
-flag, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
+few columns at a time, and lazy or memory-mapped data is read from start to end. The `name`, the `policy`, the `nesting`
+and `nested` flags, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
 
 ```jldoctest
 using SparseArrays
@@ -1195,6 +1237,7 @@ function parallel_foreach_column(
     policy::Symbol = :greedy_sticky,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
+    nesting::Bool = false,
     nested::Bool = false,
     column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
 )::Nothing
@@ -1215,6 +1258,7 @@ function parallel_foreach_column(
         columns;
         name,
         policy,
+        nesting,
         nested,
         progress,
         progress_chunk,
@@ -1261,12 +1305,13 @@ function foreach_column_through_readers(
     columns::AbstractVector{<:Integer};
     name::AbstractString,
     policy::Symbol,
+    nesting::Bool,
     nested::Bool,
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::Nothing
     n_columns = length(columns)
-    parallel_loop_wo_rng(1:n_columns; name, policy, nested, progress, progress_chunk) do position
+    parallel_loop_wo_rng(1:n_columns; name, policy, nesting, nested, progress, progress_chunk) do position
         column_index = columns[position]
         column_reader = column_reader_per_worker[current_worker_id(position, n_columns)]
         visit(position, column_index, read_column(column_reader, column_index))

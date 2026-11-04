@@ -18,7 +18,7 @@ nested_test("flame_time") do
                     return nothing
                 end
                 flame_timed("program") do
-                    parallel_loop_wo_rng(1:8; name = "outer") do outer_index
+                    parallel_loop_wo_rng(1:8; name = "outer", nesting = true) do outer_index
                         flame_timed("step") do
                             if outer_index == 1
                                 parallel_loop_wo_rng(1:40; name = "inner", nested = true) do _
