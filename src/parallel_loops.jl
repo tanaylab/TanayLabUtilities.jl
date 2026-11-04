@@ -1649,6 +1649,8 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     @assert length(destination.nzval) >= n_entries
 
     n_tasks, budget_bytes = relayout_tasks_and_budget(n_entries * entry_bytes)
+    # Each task counts the entries of every destination column, so there are no more tasks than entries per column.
+    n_tasks = min(n_tasks, max(1, n_entries ÷ n_destination_columns))
     chunks = relayout_chunks(source_colptr, n_tasks)
     column_reader_per_thread = new_column_reader_per_thread(source)
 
