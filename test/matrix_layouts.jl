@@ -146,6 +146,16 @@ nested_test("matrix_layouts") do
             output_bytes = sizeof(result.colptr) + sizeof(result.rowval) + sizeof(result.nzval)
             @test @allocated(flipped(columns)) < 5 * output_bytes
         end
+
+        # With many entries per row in a single band, only one task sorts it.
+        nested_test("many entries in one band allocate by their size") do
+            source = SparseMatrixCSC{Float32, Int64}(sprand(rng, Float32, 2000, 1000, 0.1))
+            columns = view(source, :, 1:1000)
+            result = flipped(columns)
+            @test result == transpose(columns)
+            output_bytes = sizeof(result.colptr) + sizeof(result.rowval) + sizeof(result.nzval)
+            @test @allocated(flipped(columns)) < 5 * output_bytes
+        end
     end
 
     nested_test("dense relayout in bands") do

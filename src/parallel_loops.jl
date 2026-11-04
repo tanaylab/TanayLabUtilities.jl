@@ -1705,7 +1705,8 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     max_band_width = maximum(diff(band_first_columns))
     max_entries_in_band = maximum(diff(colptr[band_first_columns]))
     next_band_index = Atomic{Int}(1)
-    parallel_loop_wo_rng(1:n_tasks; name = "relayout.sort_bands") do _
+    # Each task allocates the scratch of a band, so there are no more tasks than bands.
+    parallel_loop_wo_rng(1:min(n_tasks, n_bands); name = "relayout.sort_bands") do _
         sort_sparse_relayout_bands!(
             destination,
             colptr,
