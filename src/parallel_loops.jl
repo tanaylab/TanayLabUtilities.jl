@@ -1672,16 +1672,20 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     n_bands = length(band_first_columns) - 1
 
     positions = Matrix{Int}(undef, n_bands, n_tasks)
+    max_band_entries_per_chunk = zeros(Int, n_tasks)
     @inbounds for band_index in 1:n_bands
         band_columns = band_first_columns[band_index]:(band_first_columns[band_index + 1] - 1)
         position = colptr[first(band_columns)]
         for chunk_index in 1:n_tasks
             positions[band_index, chunk_index] = position
-            position += sum(view(n_entries_per_row_per_chunk, band_columns, chunk_index))
+            n_band_entries = sum(view(n_entries_per_row_per_chunk, band_columns, chunk_index))
+            max_band_entries_per_chunk[chunk_index] = max(max_band_entries_per_chunk[chunk_index], n_band_entries)
+            position += n_band_entries
         end
     end
 
-    buffer_entries = max(1, budget_bytes ÷ (n_tasks * n_bands * entry_bytes))
+    # A buffer never holds more than the entries of its chunk in its band, so small data allocates by its size.
+    budget_buffer_entries = max(1, budget_bytes ÷ (n_tasks * n_bands * entry_bytes))
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
         fill_sparse_relayout_bands!(
             destination,
@@ -1691,7 +1695,7 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
             band_of_column,
             view(positions, :, chunk_index),
             row_bits,
-            buffer_entries,
+            max(1, min(budget_buffer_entries, max_band_entries_per_chunk[chunk_index])),
         )
         return nothing
     end

@@ -2748,6 +2748,16 @@ end
             source = spzeros(Float64, 0, 10)
             @test is_same_as_transpose(relayout_with(source; budget_kb = 1), source)
         end
+
+        # The buffers hold at most the entries of the data, whatever the budget.
+        @testset "a small matrix allocates by its size" begin
+            source = SparseMatrixCSC{Float32, Int64}(sprand(rng, Float32, 2000, 1000, 0.01))
+            relayout(source)
+            @test @allocated(relayout(source)) < 1_000_000
+            columns = view(source, :, 1:10:1000)
+            flipped(columns)
+            @test @allocated(flipped(columns)) < 1_000_000
+        end
     end
 
     @testset "dense relayout in bands" begin
