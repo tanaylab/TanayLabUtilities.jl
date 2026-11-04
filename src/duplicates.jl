@@ -1,9 +1,10 @@
 """
-Functions for finding duplicate values.
+Functions for finding duplicate or equal values.
 """
 module Duplicates
 
 export indices_of_duplicates
+export is_equal_array
 
 """
     indices_of_duplicates(
@@ -63,6 +64,28 @@ function indices_of_duplicates(
     end
     filter!(entry -> length(entry.second) > 1, indices_of_value)
     return indices_of_value
+end
+
+"""
+    is_equal_array(left::AbstractArray, right::AbstractArray)::Bool
+
+Whether the `left` and `right` arrays are equal. This is `left == right`, except that an array is always equal to
+itself, even if it contains `NaN` values. Comparing an array with itself takes no time, while `==` compares all the
+elements, even of the same array.
+
+```jldoctest
+using TanayLabUtilities.Duplicates
+
+values = [1.0, NaN]
+(is_equal_array(values, values), is_equal_array(values, copy(values)), is_equal_array([1, 2], [1, 2]))
+
+# output
+
+(true, false, true)
+```
+"""
+function is_equal_array(left::AbstractArray, right::AbstractArray)::Bool
+    return left === right || left == right
 end
 
 end  # module
