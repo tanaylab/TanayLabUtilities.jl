@@ -50,7 +50,7 @@ using ..Types
 
 import ..MatrixLayouts.check_efficient_action
 import ..ParallelLoops.is_serial_loop
-import ..ParallelLoops.new_scratch_per_thread
+import ..ParallelLoops.new_scratch_per_worker
 import Base.Threads.threadid
 import SparseArrays.SparseVectorUnion
 
@@ -646,12 +646,22 @@ function compute_sparse_quantile_of_matrix(
 
     if dims == Rows
         create_buffer = () -> Vector{Float64}(undef, n_rows)
-        buffer_per_thread =
-            new_scratch_per_thread(create_buffer(), create_buffer, matrix, is_serial_loop(:greedy_sticky))
-        parallel_foreach_column(matrix; name = "sparse_quantile", progress, progress_chunk) do _, column_index, column
+        buffer_per_worker = new_scratch_per_worker(
+            create_buffer(),
+            create_buffer,
+            matrix,
+            is_serial_loop(:greedy_sticky),
+            max_worker_id(n_columns),
+        )
+        parallel_foreach_column(
+            matrix;
+            name = "sparse_quantile",
+            progress,
+            progress_chunk,
+        ) do position, column_index, column
             values = stored_column_values(column)
             n_values = length(values)
-            @views buffer = buffer_per_thread[threadid()][1:n_values]
+            @views buffer = buffer_per_worker[current_worker_id(position, n_columns)][1:n_values]
             copyto!(buffer, values)
             output[column_index] = sparse_quantile_from_buffer!(buffer, n_values, n_rows - n_values, p, positive)
             return nothing

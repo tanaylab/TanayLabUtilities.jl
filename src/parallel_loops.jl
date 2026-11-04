@@ -13,7 +13,7 @@ export current_worker_id
 export fill_column!
 export is_in_parallel_loop
 export max_worker_id
-export new_column_reader_per_thread
+export new_column_reader_per_worker
 export parallel_foreach_column
 export parallel_loop_with_rng
 export parallel_loop_wo_rng
@@ -800,8 +800,8 @@ end
 """
     abstract type ColumnReader end
 
-Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each thread needs its own
-reader, from [`new_column_reader_per_thread`](@ref). The columns are read by [`read_column`](@ref).
+Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each worker of the loop needs
+its own reader, from [`new_column_reader_per_worker`](@ref). The columns are read by [`read_column`](@ref).
 """
 abstract type ColumnReader end
 
@@ -846,20 +846,22 @@ struct ViewColumnReader{
 end
 
 """
-    new_column_reader_per_thread(
+    new_column_reader_per_worker(
         matrix::AbstractMatrix;
         contiguous::Bool = false,
         policy::Symbol = :greedy_sticky,
         nested::Bool = false,
+        n_positions::Maybe{Integer} = nothing,
     )::AbstractVector{<:ColumnReader}
 
-A [`ColumnReader`](@ref) of the `matrix` for each thread, indexed by `threadid()`, for a parallel loop with the
-`policy`. This is useful when each iteration of the loop reads several columns, e.g. the columns of one group. The
-`matrix` and the `contiguous` flag are handled as in [`parallel_foreach_column`](@ref), which reads its columns through
-these readers.
+A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`: there
+are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). Without `n_positions`,
+there is one for each thread, indexed by `threadid()`. This is useful when each iteration of the loop reads several
+columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are handled as in
+[`parallel_foreach_column`](@ref), which reads its columns through these readers.
 
 The readers are created before the loop, so the `policy` must keep each task on its thread (`:greedy_sticky`, `:static`
-or `:serial`). If the loop runs serially, all threads share one reader. A loop inside another parallel loop runs
+or `:serial`). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs
 serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of such a loop. If
 this is invoked from inside another parallel loop and the readers need buffers, it invokes the
 [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref). To avoid this, create them before the other loop.
@@ -870,9 +872,9 @@ using SparseArrays
 matrix = sparse([0 1 2; 3 0 4])
 columns_per_group = [[1, 3], [2]]
 n_stored_per_group = zeros(Int, 2)
-column_reader_per_thread = new_column_reader_per_thread(matrix)
+column_reader_per_worker = new_column_reader_per_worker(matrix; n_positions = 2)
 parallel_loop_wo_rng(1:2) do group_index
-    column_reader = column_reader_per_thread[Threads.threadid()]
+    column_reader = column_reader_per_worker[current_worker_id(group_index, 2)]
     for column_index in columns_per_group[group_index]
         n_stored_per_group[group_index] += length(nonzeros(read_column(column_reader, column_index)))
     end
@@ -884,26 +886,29 @@ end
 
 ```
 """
-function new_column_reader_per_thread(
+function new_column_reader_per_worker(
     matrix::AbstractMatrix;
     contiguous::Bool = false,
     policy::Symbol = :greedy_sticky,
     nested::Bool = false,
+    n_positions::Maybe{Integer} = nothing,
 )::AbstractVector{<:ColumnReader}
     @assert policy in (:greedy_sticky, :static, :serial)
     is_serial = is_serial_loop(policy; nested)
+    n_workers = n_positions === nothing ? N_TASK_THREADS : max_worker_id(n_positions)
 
     canonical_matrix = canonical_array(matrix)
     if canonical_matrix isa SubArray && is_read_by_parent_columns(canonical_matrix)
-        parent_reader_per_thread =
-            new_parent_column_reader_per_thread(canonical_matrix, contiguous, policy, nested, is_serial)
-        if parent_reader_per_thread !== nothing
-            return new_view_column_reader_per_thread(
+        parent_reader_per_worker =
+            new_parent_column_reader_per_worker(canonical_matrix, contiguous, policy, nested, is_serial, n_positions)
+        if parent_reader_per_worker !== nothing
+            return new_view_column_reader_per_worker(
                 matrix,
                 canonical_matrix,
-                parent_reader_per_thread,
+                parent_reader_per_worker,
                 contiguous,
                 is_serial,
+                n_workers,
             )
         end
     end
@@ -912,7 +917,7 @@ function new_column_reader_per_thread(
     if scratch !== nothing
         # A lazy matrix is read through its columns, so it is column-major.
         @assert major_axis(canonical_matrix) == Columns
-        return new_lazy_column_reader_per_thread(canonical_matrix, scratch, matrix, is_serial)
+        return new_lazy_column_reader_per_worker(canonical_matrix, scratch, matrix, is_serial, n_workers)
     end
 
     if major_axis(canonical_matrix) === nothing
@@ -940,9 +945,9 @@ function new_column_reader_per_thread(
     if contiguous && !issparse(storage) && size(storage, 2) > 0 && !is_contiguous_array(view(storage, :, 1))
         create_copied_reader =
             () -> CopiedColumnReader(matrix, storage, Vector{eltype(storage)}(undef, size(storage, 1)))
-        return new_scratch_per_thread(create_copied_reader(), create_copied_reader, matrix, is_serial)
+        return new_scratch_per_worker(create_copied_reader(), create_copied_reader, matrix, is_serial, n_workers)
     end
-    return fill(PlainColumnReader(matrix, storage), N_TASK_THREADS)
+    return fill(PlainColumnReader(matrix, storage), n_workers)
 end
 
 """
@@ -990,45 +995,56 @@ end
 # The readers of the columns of the parent of a `matrix_view`, if the parent is plain storage or a lazy matrix. Reading
 # the columns of any other parent would copy all of it. Such a view is read through `plain_array` instead, which copies
 # only its entries.
-function new_parent_column_reader_per_thread(
+function new_parent_column_reader_per_worker(
     matrix_view::SubArray,
     contiguous::Bool,
     policy::Symbol,
     nested::Bool,
     is_serial::Bool,
+    n_positions::Maybe{Integer},
 )::Maybe{AbstractVector{<:ColumnReader}}
     parent_matrix = parent(matrix_view)
     if parent_matrix isa Union{Array, BitMatrix, SparseMatrixCSC}
         is_all_rows = parentindices(matrix_view)[1] isa Base.Slice
-        return new_column_reader_per_thread(parent_matrix; contiguous = contiguous && is_all_rows, policy, nested)
+        return new_column_reader_per_worker(
+            parent_matrix;
+            contiguous = contiguous && is_all_rows,
+            policy,
+            nested,
+            n_positions,
+        )
     end
     scratch = column_scratch(parent_matrix)
     if scratch === nothing
         return nothing
     end
-    return new_lazy_column_reader_per_thread(parent_matrix, scratch, parent_matrix, is_serial)
+    n_workers = n_positions === nothing ? N_TASK_THREADS : max_worker_id(n_positions)
+    return new_lazy_column_reader_per_worker(parent_matrix, scratch, parent_matrix, is_serial, n_workers)
 end
 
-# The readers of the columns of the `matrix`, whose lazy `canonical_matrix` is read, the first of them using the
-# `scratch`. The `matrix` is reported if the scratch is allocated inside another parallel loop.
-function new_lazy_column_reader_per_thread(
+# The `n_workers` readers of the columns of the `matrix`, whose lazy `canonical_matrix` is read, the first of them using
+# the `scratch`. The `matrix` is reported if the scratch is allocated inside another parallel loop.
+function new_lazy_column_reader_per_worker(
     canonical_matrix::AbstractMatrix,
     scratch::Any,
     matrix::AbstractMatrix,
     is_serial::Bool,
+    n_workers::Integer,
 )::AbstractVector{<:ColumnReader}
     create_lazy_reader = () -> LazyColumnReader(matrix, canonical_matrix, column_scratch(canonical_matrix))
     first_reader = LazyColumnReader(matrix, canonical_matrix, scratch)
-    return new_scratch_per_thread(first_reader, create_lazy_reader, matrix, is_serial)
+    return new_scratch_per_worker(first_reader, create_lazy_reader, matrix, is_serial, n_workers)
 end
 
-# The readers of the columns of the `matrix`, whose canonical `matrix_view` is read through the readers of its parent.
-function new_view_column_reader_per_thread(
+# The `n_workers` readers of the columns of the `matrix`, whose canonical `matrix_view` is read through the readers of
+# its parent.
+function new_view_column_reader_per_worker(
     matrix::AbstractMatrix,
     matrix_view::SubArray,
-    parent_reader_per_thread::AbstractVector{<:ColumnReader},
+    parent_reader_per_worker::AbstractVector{<:ColumnReader},
     contiguous::Bool,
     is_serial::Bool,
+    n_workers::Integer,
 )::AbstractVector{<:ColumnReader}
     view_row_indices, column_indices = parentindices(matrix_view)
     row_indices = view_row_indices isa Base.LogicalIndex ? collect(view_row_indices) : view_row_indices
@@ -1055,20 +1071,20 @@ function new_view_column_reader_per_thread(
         create_buffer = () -> Vector{eltype(parent_matrix)}(undef, length(row_indices))
     end
 
-    buffer_per_thread = if create_buffer === nothing
-        fill(nothing, N_TASK_THREADS)
+    buffer_per_worker = if create_buffer === nothing
+        fill(nothing, n_workers)
     else
-        new_scratch_per_thread(create_buffer(), create_buffer, matrix_view, is_serial)
+        new_scratch_per_worker(create_buffer(), create_buffer, matrix_view, is_serial, n_workers)
     end
 
     return [
         ViewColumnReader(
             matrix,
-            parent_reader_per_thread[thread_index],
+            parent_reader_per_worker[worker_id],
             reader_row_indices,
             column_indices,
-            buffer_per_thread[thread_index],
-        ) for thread_index in 1:N_TASK_THREADS
+            buffer_per_worker[worker_id],
+        ) for worker_id in 1:n_workers
     ]
 end
 
@@ -1106,7 +1122,7 @@ end
         progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
         nested::Bool = false,
-        column_reader_per_thread::Maybe{AbstractVector{<:ColumnReader}} = nothing,
+        column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
     )::Nothing
 
 Run `visit(position, column_index, column)` in parallel for each of the `columns` of the `matrix`. The `position` is the
@@ -1138,17 +1154,18 @@ handler.
 Set `contiguous` to copy each column with gaps (of a strided view or of a transpose) into a buffer, for code that needs
 contiguous memory.
 
-Buffers are allocated before the loop, one per thread, and dropped after it. They are indexed by `threadid()`, so the
-`policy` must keep each task on its thread (`:greedy_sticky`, `:static` or `:serial`). If this is invoked from inside
-another parallel loop, it runs serially (see [`parallel_loop_wo_rng`](@ref)) and allocates a single buffer. If it is
-`nested`, the idle threads help it, and it allocates a buffer per thread. Either way, this allocates inside the other
-loop, so it invokes the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+Buffers are allocated before the loop, one per worker (see [`max_worker_id`](@ref)), and dropped after it. A loop of
+more columns than threads indexes them by `threadid()`, so the `policy` must keep each task on its thread
+(`:greedy_sticky`, `:static` or `:serial`). If this is invoked from inside another parallel loop, it runs serially (see
+[`parallel_loop_wo_rng`](@ref)) and allocates a single buffer. If it is `nested`, the idle threads help it, and it
+allocates a buffer per worker. Either way, this allocates inside the other loop, so it invokes the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 A loop that runs this many times over the same `matrix` (e.g. once per group of columns) can create the readers once
-with [`new_column_reader_per_thread`](@ref), and pass them as `column_reader_per_thread`. These must be readers of this
-`matrix`, created for the same `policy` and `nested`, and `contiguous` is then ignored. A `nested` loop given readers
-created before the other loop allocates nothing. The caller runs some of its columns in its own task, through the reader
-of its own thread, so these readers must not be the ones the iteration of the other loop uses.
+with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per_worker`. These must be readers of this
+`matrix`, created for the same `policy` and `nested`, and for at least as many positions as there are `columns`, and
+`contiguous` is then ignored. A `nested` loop given readers created before the other loop allocates nothing. The caller
+runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
 
 The columns are visited in order, one at a time. So a destination written in column order (e.g. a packed matrix) holds
 few columns at a time, and lazy or memory-mapped data is read from start to end. The `name`, the `policy`, the `nested`
@@ -1179,20 +1196,22 @@ function parallel_foreach_column(
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
     nested::Bool = false,
-    column_reader_per_thread::Maybe{AbstractVector{<:ColumnReader}} = nothing,
+    column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
 )::Nothing
     @assert policy in (:greedy_sticky, :static, :serial)
-    @assert column_reader_per_thread === nothing || column_reader_per_thread[1].matrix === matrix
+    @assert column_reader_per_worker === nothing || column_reader_per_worker[1].matrix === matrix
+    @assert column_reader_per_worker === nothing || length(column_reader_per_worker) >= max_worker_id(length(columns))
     if isempty(columns)
         return nothing
     end
 
-    if column_reader_per_thread === nothing
-        column_reader_per_thread = new_column_reader_per_thread(matrix; contiguous, policy, nested)
+    if column_reader_per_worker === nothing
+        column_reader_per_worker =
+            new_column_reader_per_worker(matrix; contiguous, policy, nested, n_positions = length(columns))
     end
     foreach_column_through_readers(
         visit,
-        column_reader_per_thread,
+        column_reader_per_worker,
         columns;
         name,
         policy,
@@ -1209,14 +1228,15 @@ function is_serial_loop(policy::Symbol; nested::Bool = false)::Bool
     return policy == :serial || nthreads() == 1 || (is_in_parallel_loop() && !nested)
 end
 
-# The scratch of each thread, starting with the `first_scratch`, the rest made by `create_scratch`. A serial loop shares
-# the `first_scratch` between all threads. Inside another parallel loop, this allocation is inside that loop, which
-# invokes the `GLOBAL_INEFFICIENT_ACTION_HANDLER`.
-function new_scratch_per_thread(
+# The scratch of each of the `n_workers`, starting with the `first_scratch`, the rest made by `create_scratch`. A serial
+# loop shares the `first_scratch` between all workers. Inside another parallel loop, this allocation is inside that
+# loop, which invokes the `GLOBAL_INEFFICIENT_ACTION_HANDLER`.
+function new_scratch_per_worker(
     first_scratch::Any,
     create_scratch::Function,
     matrix::AbstractMatrix,
     is_serial::Bool,
+    n_workers::Integer,
 )::AbstractVector
     if is_in_parallel_loop()
         handle_abnormal(GLOBAL_INEFFICIENT_ACTION_HANDLER) do
@@ -1227,17 +1247,17 @@ function new_scratch_per_thread(
         end
     end
     if is_serial
-        return fill(first_scratch, N_TASK_THREADS)
+        return fill(first_scratch, n_workers)
     else
-        return [thread_index == 1 ? first_scratch : create_scratch() for thread_index in 1:N_TASK_THREADS]
+        return [worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
     end
 end
 
 # Run `visit(position, column_index, column)` for each of the `columns`, reading the column through the reader of the
-# current thread.
+# current worker.
 function foreach_column_through_readers(
     visit::Function,
-    column_reader_per_thread::AbstractVector{<:ColumnReader},
+    column_reader_per_worker::AbstractVector{<:ColumnReader},
     columns::AbstractVector{<:Integer};
     name::AbstractString,
     policy::Symbol,
@@ -1245,9 +1265,11 @@ function foreach_column_through_readers(
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::Nothing
-    parallel_loop_wo_rng(1:length(columns); name, policy, nested, progress, progress_chunk) do position
+    n_columns = length(columns)
+    parallel_loop_wo_rng(1:n_columns; name, policy, nested, progress, progress_chunk) do position
         column_index = columns[position]
-        visit(position, column_index, read_column(column_reader_per_thread[threadid()], column_index))
+        column_reader = column_reader_per_worker[current_worker_id(position, n_columns)]
+        visit(position, column_index, read_column(column_reader, column_index))
         return nothing
     end
     return nothing
@@ -1715,13 +1737,13 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     # Each task counts the entries of every destination column, so there are no more tasks than entries per column.
     n_tasks = min(n_tasks, max(1, n_entries ÷ n_destination_columns))
     chunks = relayout_chunks(source_colptr, n_tasks)
-    column_reader_per_thread = new_column_reader_per_thread(source)
+    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
 
     n_entries_per_row_per_chunk = zeros(Int, n_destination_columns, n_tasks)
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.count") do chunk_index
         count_sparse_relayout_chunk!(
             view(n_entries_per_row_per_chunk, :, chunk_index),
-            column_reader_per_thread[threadid()],
+            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
             chunks[chunk_index],
         )
         return nothing
@@ -1754,7 +1776,7 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
         fill_sparse_relayout_bands!(
             destination,
-            column_reader_per_thread[threadid()],
+            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
             chunks[chunk_index],
             band_first_columns,
             band_of_column,
@@ -1986,11 +2008,11 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
     destination_values = vec(destination)
 
     chunks = relayout_chunks(0:n_destination_rows, n_tasks)
-    column_reader_per_thread = new_column_reader_per_thread(source)
+    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
         fill_dense_relayout_bands!(
             destination_values,
-            column_reader_per_thread[threadid()],
+            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
             size(source, 1),
             chunks[chunk_index],
             band_width,
