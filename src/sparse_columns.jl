@@ -28,7 +28,6 @@ using ..Types
 using Base.Threads
 using SparseArrays
 
-import Base.Threads.maxthreadid
 import SparseArrays.SparseVectorUnion
 
 """
@@ -326,9 +325,9 @@ function gathered_sorted_rows(
 )::SparseMatrixCSC{T} where {T}
     I = SparseArrays.indtype(matrix)
     n_columns = size(matrix, 2)
-    position_per_stored_per_thread = [I[] for _ in 1:maxthreadid()]
-    value_per_stored_per_thread = [T[] for _ in 1:maxthreadid()]
-    renumbered_per_thread = [Tuple{I, T}[] for _ in 1:maxthreadid()]
+    position_per_stored_per_thread = [I[] for _ in 1:N_TASK_THREADS]
+    value_per_stored_per_thread = [T[] for _ in 1:N_TASK_THREADS]
+    renumbered_per_thread = [Tuple{I, T}[] for _ in 1:N_TASK_THREADS]
     thread_per_column = Vector{Int}(undef, n_columns)
     first_stored_per_column = Vector{Int}(undef, n_columns)
     n_stored_per_column = Vector{Int}(undef, n_columns)

@@ -65,7 +65,6 @@ using SparseArrays
 import ..MatrixLayouts.is_flipped_matrix
 import ..ParallelLoops.copy_stored_columns!
 import ..ParallelLoops.stored_colptr
-import Base.Threads.maxthreadid
 
 function Brief.brief(array::AbstractArray)::String
     return brief_array(array, String[]; transposed = false)

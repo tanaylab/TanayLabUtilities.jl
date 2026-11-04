@@ -6,10 +6,13 @@ module ParallelLoops
 export ColumnReader
 export DebugProgress
 export DebugProgressUnknown
+export N_TASK_THREADS
 export column_scratch
 export copy_columns!
+export current_worker_id
 export fill_column!
 export is_in_parallel_loop
+export max_worker_id
 export new_column_reader_per_thread
 export parallel_foreach_column
 export parallel_loop_with_rng
@@ -32,12 +35,72 @@ using SparseArrays
 
 import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
-import Base.Threads.maxthreadid
 import ProgressMeter.AbstractProgress  # NOLINT
 using Random
 
 import Random.default_rng
 import SparseArrays.AbstractSparseMatrixCSC  # NOLINT
+
+"""
+The number of threads that run tasks: those of the interactive and of the default thread pools, whose ids are
+`1:N_TASK_THREADS`. An array of per-thread data, indexed by `threadid()`, has this length. Julia also has threads that
+never run tasks (those of the garbage collector), so `maxthreadid()` is about twice as large. This is set when the
+package is loaded.
+"""
+N_TASK_THREADS::Int = 1
+
+function __init__()::Nothing
+    global N_TASK_THREADS
+    N_TASK_THREADS = nthreads(:interactive) + nthreads(:default)
+    @assert sort!(vcat(Threads.threadpooltids(:interactive), Threads.threadpooltids(:default))) == 1:N_TASK_THREADS
+    return nothing
+end
+
+"""
+    max_worker_id(n_positions::Integer)::Int
+
+The number of per-worker buffers to allocate before a parallel loop of `n_positions`, for use with
+[`current_worker_id`](@ref). This is the number of positions if there are no more than [`N_TASK_THREADS`](@ref), and
+[`N_TASK_THREADS`](@ref) otherwise.
+
+```jldoctest
+@assert max_worker_id(1) == 1
+@assert max_worker_id(1_000_000) == N_TASK_THREADS
+
+# output
+
+```
+"""
+@inline function max_worker_id(n_positions::Integer)::Int
+    return min(n_positions, N_TASK_THREADS)
+end
+
+"""
+    current_worker_id(position::Integer, n_positions::Integer)::Int
+
+The index of the per-worker buffer (allocated for [`max_worker_id`](@ref) workers) to use in a parallel loop of
+`n_positions`, in the iteration at the `position`. This is the position in `1:n_positions`, not the value of the
+iteration's index. If there are no more positions than [`N_TASK_THREADS`](@ref), each position has its own buffer.
+Otherwise, each thread has its own buffer, so the task using it must not move to another thread (use a sticky policy,
+and don't yield while using the buffer).
+
+```jldoctest
+@assert current_worker_id(1, 1) == 1
+@assert 1 <= current_worker_id(2, 3) <= max_worker_id(3)
+
+# output
+
+```
+"""
+@inline function current_worker_id(position::Integer, n_positions::Integer)::Int
+    @assert 1 <= position <= n_positions
+    if n_positions <= N_TASK_THREADS
+        return position
+    end
+    worker_id = threadid()
+    @assert worker_id <= N_TASK_THREADS
+    return worker_id
+end
 
 """
     is_in_parallel_loop()::Bool
@@ -879,7 +942,7 @@ function new_column_reader_per_thread(
             () -> CopiedColumnReader(matrix, storage, Vector{eltype(storage)}(undef, size(storage, 1)))
         return new_scratch_per_thread(create_copied_reader(), create_copied_reader, matrix, is_serial)
     end
-    return fill(PlainColumnReader(matrix, storage), maxthreadid())
+    return fill(PlainColumnReader(matrix, storage), N_TASK_THREADS)
 end
 
 """
@@ -993,7 +1056,7 @@ function new_view_column_reader_per_thread(
     end
 
     buffer_per_thread = if create_buffer === nothing
-        fill(nothing, maxthreadid())
+        fill(nothing, N_TASK_THREADS)
     else
         new_scratch_per_thread(create_buffer(), create_buffer, matrix_view, is_serial)
     end
@@ -1005,7 +1068,7 @@ function new_view_column_reader_per_thread(
             reader_row_indices,
             column_indices,
             buffer_per_thread[thread_index],
-        ) for thread_index in 1:maxthreadid()
+        ) for thread_index in 1:N_TASK_THREADS
     ]
 end
 
@@ -1164,9 +1227,9 @@ function new_scratch_per_thread(
         end
     end
     if is_serial
-        return fill(first_scratch, maxthreadid())
+        return fill(first_scratch, N_TASK_THREADS)
     else
-        return [thread_index == 1 ? first_scratch : create_scratch() for thread_index in 1:maxthreadid()]
+        return [thread_index == 1 ? first_scratch : create_scratch() for thread_index in 1:N_TASK_THREADS]
     end
 end
 

@@ -51,6 +51,27 @@ nested_test("parallel_loops") do
         @test !is_in_parallel_loop()
     end
 
+    nested_test("worker ids") do
+        @test N_TASK_THREADS == Threads.nthreads(:interactive) + Threads.nthreads(:default)
+        @test N_TASK_THREADS <= Threads.maxthreadid()
+
+        for n_positions in (1, N_TASK_THREADS, N_TASK_THREADS + 1, 10 * N_TASK_THREADS)
+            @test max_worker_id(n_positions) == min(n_positions, N_TASK_THREADS)
+            worker_id_per_position = zeros(Int, n_positions)
+            parallel_loop_wo_rng(1:n_positions) do position
+                worker_id_per_position[position] = current_worker_id(position, n_positions)
+                return nothing
+            end
+            @test all(1 .<= worker_id_per_position .<= max_worker_id(n_positions))
+            if n_positions <= N_TASK_THREADS
+                @test worker_id_per_position == 1:n_positions
+            end
+        end
+
+        @test_throws AssertionError current_worker_id(0, 3)
+        @test_throws AssertionError current_worker_id(4, 3)
+    end
+
     nested_test("debug progress exists only when its group is debugged") do
         withenv("JULIA_DEBUG" => "") do
             @test DebugProgress(3; group = :tlu_test) === nothing
@@ -380,7 +401,7 @@ nested_test("parallel_loops") do
         nested_test("lazy matrices are read through one scratch per thread") do
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
             @test column_sums(lazy_values) == expected_sums
-            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : Threads.maxthreadid())
+            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : N_TASK_THREADS)
             lazy_values.n_scratches[] = 0
             @test column_sums(lazy_values; policy = :serial) == expected_sums
             @test lazy_values.n_scratches[] == 1
@@ -612,11 +633,11 @@ nested_test("parallel_loops") do
         nested_test("lazy matrices get one scratch per thread") do
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
             @test group_sums(lazy_values) ≈ [sum(values[:, columns]) for columns in columns_per_group]
-            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : Threads.maxthreadid())
+            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : N_TASK_THREADS)
             lazy_values.n_scratches[] = 0
             column_reader_per_thread = new_column_reader_per_thread(lazy_values; policy = :serial)
             @test lazy_values.n_scratches[] == 1
-            @test length(column_reader_per_thread) == Threads.maxthreadid()
+            @test length(column_reader_per_thread) == N_TASK_THREADS
         end
     end
 
