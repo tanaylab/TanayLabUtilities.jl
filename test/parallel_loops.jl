@@ -1,0 +1,741 @@
+nested_test("parallel_loops") do
+    nested_test("weights derives heaviest-first order and validates inputs") do
+        weights = [3, 1, 5, 2, 4]
+        # `:serial` deterministically iterates in derived order, so we observe the dispatch sequence.
+        visits = Int[]
+        parallel_loop_wo_rng(1:5; weights, policy = :serial) do index
+            return push!(visits, index)
+        end
+        @test visits == sortperm(weights; rev = true)
+        # Length mismatch on weights.
+        @test_throws AssertionError parallel_loop_wo_rng(_ -> nothing, 1:5; weights = [1, 2, 3])
+    end
+
+    nested_test("explicit order kwarg is validated and respected") do
+        explicit_order = [5, 4, 3, 2, 1]
+        visits = Int[]
+        parallel_loop_wo_rng(1:5; order = copy(explicit_order), policy = :serial) do index
+            return push!(visits, index)
+        end
+        @test visits == explicit_order
+        # Length mismatch on order.
+        @test_throws AssertionError parallel_loop_wo_rng(_ -> nothing, 1:5; order = [1, 2, 3])
+        # A single position has nothing to balance under `:static`.
+        single_order = [1]
+        parallel_loop_wo_rng(1:1; order = single_order, policy = :static) do _
+            return nothing
+        end
+        @test single_order == [1]
+    end
+
+    nested_test(":greedy_sticky degrades to :static when work fits in one chunk") do
+        # Smaller than `nthreads()` items: the `:greedy_sticky → :static` path takes over.
+        n_items = max(1, Threads.nthreads() ÷ 2)
+        results = zeros(Int, n_items)
+        parallel_loop_wo_rng(1:n_items; policy = :greedy_sticky) do index
+            results[index] = index
+            return nothing
+        end
+        @test results == collect(1:n_items)
+    end
+
+    nested_test("is_in_parallel_loop is true only inside a threaded loop") do
+        @test !is_in_parallel_loop()
+        n_items = 2 * Threads.nthreads()
+        is_in_loop_per_item = fill(false, n_items)
+        parallel_loop_wo_rng(1:n_items; policy = :static) do index
+            is_in_loop_per_item[index] = is_in_parallel_loop()
+            return nothing
+        end
+        @test all(is_in_loop_per_item) == (Threads.nthreads() > 1)
+        @test !is_in_parallel_loop()
+    end
+
+    nested_test("debug progress exists only when its group is debugged") do
+        withenv("JULIA_DEBUG" => "") do
+            @test DebugProgress(3; group = :tlu_test) === nothing
+            @test DebugProgressUnknown(; group = :tlu_test) === nothing
+        end
+        withenv("JULIA_DEBUG" => "tlu_other") do
+            @test DebugProgress(3; group = :tlu_test) === nothing
+        end
+        withenv("JULIA_DEBUG" => "tlu_test") do
+            @test DebugProgress(3; group = :tlu_test) isa Progress
+            @test DebugProgressUnknown(; group = :tlu_test) isa ProgressUnknown
+        end
+        withenv("JULIA_DEBUG" => "tlu_other") do
+            with_logger(ConsoleLogger(stderr, Logging.Debug)) do
+                @test DebugProgress(3; group = :tlu_test) isa Progress
+            end
+        end
+    end
+
+    nested_test(":static with order shuffles via round-robin") do
+        # `:static` + `order` triggers `round_robin_for_static_chunks!` on a copy of the user's order.
+        weights = collect(10:-1:1)
+        results = zeros(Int, length(weights))
+        parallel_loop_wo_rng(1:length(weights); policy = :static, order = sortperm(weights; rev = true)) do index
+            results[index] = index
+            return nothing
+        end
+        @test results == collect(1:length(weights))
+    end
+
+    nested_test("progress advances one per iteration when no weights or chunk are given") do
+        n_items = 20
+        progress = Progress(n_items)
+        parallel_loop_wo_rng(1:n_items; policy = :serial, progress) do _
+            return nothing
+        end
+        @test progress.counter == n_items
+    end
+
+    nested_test("progress weighted step matches sum(weights)") do
+        weights = [3, 1, 5, 2, 4]
+        progress = Progress(sum(weights))
+        parallel_loop_wo_rng(1:length(weights); weights, policy = :serial, progress) do _
+            return nothing
+        end
+        @test progress.counter == sum(weights)
+    end
+
+    nested_test("progress_chunk throttles to one update per chunk") do
+        n_items = 25
+        progress_chunk = 10
+        progress = Progress(n_items)
+        parallel_loop_wo_rng(1:n_items; policy = :serial, progress, progress_chunk) do _
+            return nothing
+        end
+        @test progress.counter == n_items
+    end
+
+    nested_test("nested loops") do
+        # Busy-wait, so that a position takes long enough for idle workers to join.
+        function busy_wait(n_ns::Integer)::Nothing
+            start_ns = time_ns()
+            while time_ns() - start_ns < n_ns
+            end
+            return nothing
+        end
+
+        n_outer = 3 * Threads.nthreads()
+        n_inner = 40
+
+        nested_test("results are right under every policy") do
+            for policy in (:static, :greedy_sticky, :greedy, :dynamic)
+                results = zeros(Int, n_outer, n_inner)
+                parallel_loop_wo_rng(1:n_outer; policy) do outer_index
+                    parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
+                        results[outer_index, inner_index] = outer_index * inner_index
+                        return nothing
+                    end
+                    return nothing
+                end
+                @test results == [outer_index * inner_index for outer_index in 1:n_outer, inner_index in 1:n_inner]
+            end
+        end
+
+        nested_test("idle workers help the heavy outer iteration, and no task is added") do
+            thread_per_inner = zeros(Int, n_inner)
+            tasks = Set{UInt}()
+            tasks_lock = ReentrantLock()
+            parallel_loop_wo_rng(
+                1:n_outer;
+                weights = [outer_index == 1 ? 100 : 1 for outer_index in 1:n_outer],
+            ) do outer_index
+                lock(tasks_lock) do
+                    return push!(tasks, objectid(current_task()))
+                end
+                if outer_index == 1
+                    parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
+                        busy_wait(1_000_000)
+                        thread_per_inner[inner_index] = Threads.threadid()
+                        lock(tasks_lock) do
+                            return push!(tasks, objectid(current_task()))
+                        end
+                        return nothing
+                    end
+                end
+                return nothing
+            end
+            @test (length(unique(thread_per_inner)) > 1) == (Threads.nthreads() > 1)
+            @test length(tasks) <= Threads.nthreads()
+        end
+
+        nested_test("the thread is stable inside a nested position under a sticky policy") do
+            for policy in (:static, :greedy_sticky)
+                is_stable_per_inner = fill(false, n_outer, n_inner)
+                parallel_loop_wo_rng(1:n_outer; policy) do outer_index
+                    parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
+                        thread_before = Threads.threadid()
+                        yield()
+                        is_stable_per_inner[outer_index, inner_index] = Threads.threadid() == thread_before
+                        return nothing
+                    end
+                    return nothing
+                end
+                @test all(is_stable_per_inner)
+            end
+        end
+
+        nested_test("a failure in a nested position reaches the top level") do
+            # Fail in a position the caller runs, and in a position a helping worker runs.
+            for is_failing_in_helper in (false, true)
+                failure = nothing
+                try
+                    parallel_loop_wo_rng(1:n_outer) do outer_index
+                        if outer_index == 1
+                            caller_thread = Threads.threadid()
+                            parallel_loop_wo_rng(1:n_inner; nested = true) do inner_index
+                                busy_wait(1_000_000)
+                                is_helper = Threads.threadid() != caller_thread
+                                if is_helper == is_failing_in_helper
+                                    error("nested failure")
+                                end
+                                return nothing
+                            end
+                        end
+                        return nothing
+                    end
+                catch exception
+                    failure = exception
+                end
+                if Threads.nthreads() > 1 || !is_failing_in_helper
+                    @test failure !== nothing && contains(sprint(showerror, failure), "nested failure")
+                end
+            end
+        end
+
+        nested_test("the caller keeps its random generator") do
+            is_kept_per_outer = fill(false, n_outer)
+            parallel_loop_wo_rng(1:n_outer) do outer_index
+                Random.seed!(outer_index)
+                expected = rand(copy(Random.default_rng()))
+                parallel_loop_with_rng(1:n_inner; nested = true) do _, rng
+                    rand(rng)
+                    return nothing
+                end
+                is_kept_per_outer[outer_index] = rand() == expected
+                return nothing
+            end
+            @test all(is_kept_per_outer)
+        end
+
+        nested_test("progress counts every nested position") do
+            progress = Progress(n_inner)
+            parallel_loop_wo_rng(1:n_outer) do outer_index
+                if outer_index == 1
+                    parallel_loop_wo_rng(1:n_inner; nested = true, progress) do _
+                        busy_wait(100_000)
+                        return nothing
+                    end
+                end
+                return nothing
+            end
+            @test progress.counter == n_inner
+        end
+    end
+
+    nested_test("parallel_foreach_column") do
+        values = Float64[row + column / 10 for row in 1:7, column in 1:5]
+        expected_sums = vec(sum(values; dims = 1))
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        expected_sparse_sums = vec(sum(sparse_values; dims = 1))
+
+        nested_test("dense columns are views of the storage") do
+            @test column_sums(values) == expected_sums
+            @test column_sums(read_only_array(values)) == expected_sums
+            is_view_per_column = fill(false, 5)
+            parallel_foreach_column(read_only_array(values)) do _, column_index, column
+                is_view_per_column[column_index] = parent(column) === values
+                return nothing
+            end
+            @test all(is_view_per_column)
+        end
+
+        nested_test("sparse columns are views of the storage") do
+            @test column_sums(sparse_values) == expected_sparse_sums
+            is_view_per_column = fill(false, 5)
+            parallel_foreach_column(sparse_values) do _, column_index, column
+                is_view_per_column[column_index] = parent(nonzeros(column)) === nonzeros(sparse_values)
+                return nothing
+            end
+            @test all(is_view_per_column)
+        end
+
+        nested_test("sparse columns are visited in order") do
+            growing_values = sparse(Float64[row <= column ? 1 : 0 for row in 1:7, column in 1:5])
+            visited_columns = Int[]
+            parallel_foreach_column(growing_values; policy = :serial) do _, column_index, _
+                push!(visited_columns, column_index)
+                return nothing
+            end
+            @test visited_columns == 1:5
+        end
+
+        nested_test("column subsets are visited by position") do
+            @test column_sums(values; columns = [4, 2]) == expected_sums[[4, 2]]
+            @test column_sums(sparse_values; columns = [5, 1, 3]) == expected_sparse_sums[[5, 1, 3]]
+        end
+
+        nested_test("no columns visit nothing") do
+            @test column_sums(values; columns = Int[]) == Float64[]
+        end
+
+        nested_test("no rows visit empty columns") do
+            @test column_sums(zeros(0, 3)) == zeros(3)
+        end
+
+        nested_test("bit matrices are copied only if contiguous") do
+            bits = BitMatrix([row % column == 0 for row in 1:7, column in 1:5])
+            expected_bit_sums = vec(sum(bits; dims = 1))
+            @test column_sums(bits) == expected_bit_sums
+            @test column_sums(bits; contiguous = true) == expected_bit_sums
+            @test column_sums(view(bits, [1, 3, 6], [5, 2])) == vec(sum(bits[[1, 3, 6], [5, 2]]; dims = 1))
+            is_view_per_column = fill(false, 5)
+            parallel_foreach_column(bits) do _, column_index, column
+                is_view_per_column[column_index] = parent(column) === bits
+                return nothing
+            end
+            @test all(is_view_per_column)
+            is_vector_per_column = fill(false, 5)
+            parallel_foreach_column(bits; contiguous = true) do _, column_index, column
+                is_vector_per_column[column_index] = column isa Vector{Bool}
+                return nothing
+            end
+            @test all(is_vector_per_column)
+        end
+
+        nested_test("matrices without a layout are copied") do
+            values_3d = reshape(collect(1.0:60.0), 3, 4, 5)
+            strided_view = view(values_3d,:,1,:)
+            @test major_axis(strided_view) == Columns
+            @test column_sums(strided_view) == vec(sum(Array(strided_view); dims = 1))
+
+            for matrix in (
+                reshape(1.0:35.0, 7, 5),
+                view(values_3d, [1, 3], 2, :),
+                view(CountingMatrix(rand(7, 5), Ref(0)), :, 2:4),
+            )
+                @test major_axis(matrix) === nothing
+                @test_throws "copying a matrix without a layout" column_sums(matrix)
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+                try
+                    @test column_sums(matrix) == vec(sum(Array(matrix); dims = 1))
+                finally
+                    TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+                end
+            end
+        end
+
+        nested_test("strided views are kept unless contiguous") do
+            strided_values = view(values, 1:2:7, :)
+            expected_strided_sums = vec(sum(strided_values; dims = 1))
+            @test column_sums(strided_values) == expected_strided_sums
+            @test column_sums(strided_values; contiguous = true) == expected_strided_sums
+            is_vector_per_column = fill(false, 5)
+            parallel_foreach_column(strided_values; contiguous = true) do _, column_index, column
+                is_vector_per_column[column_index] = column isa Vector{Float64}
+                return nothing
+            end
+            @test all(is_vector_per_column)
+        end
+
+        nested_test("rows are read against the grain") do
+            transposed_values = transpose(Matrix(transpose(values)))
+            transposed_sparse_values = transpose(SparseMatrixCSC(transpose(sparse_values)))
+            @test_throws "inefficient major axis: Rows" column_sums(transposed_values)
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                @test column_sums(transposed_values) == expected_sums
+                @test column_sums(transposed_values; contiguous = true) == expected_sums
+                @test column_sums(transposed_sparse_values) == expected_sparse_sums
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
+
+        nested_test("flips of lazy matrices are relayouted through their columns") do
+            flipped_lazy_values = flip(LazyColumnsMatrix(Matrix(transpose(values)), Threads.Atomic{Int}(0)))
+            @test_throws "inefficient major axis: Rows" column_sums(flipped_lazy_values)
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                @test column_sums(flipped_lazy_values) == expected_sums
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
+
+        nested_test("readers are reused by repeated loops") do
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            column_reader_per_thread = new_column_reader_per_thread(lazy_values)
+            n_scratches = lazy_values.n_scratches[]
+            for columns in (1:5, [4, 2], 3:3)
+                @test column_sums(lazy_values; columns, column_reader_per_thread) == expected_sums[columns]
+            end
+            @test lazy_values.n_scratches[] == n_scratches
+            @test_throws "column_reader_per_thread === nothing" column_sums(values; column_reader_per_thread)
+        end
+
+        nested_test("lazy matrices are read through one scratch per thread") do
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            @test column_sums(lazy_values) == expected_sums
+            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : Threads.maxthreadid())
+            lazy_values.n_scratches[] = 0
+            @test column_sums(lazy_values; policy = :serial) == expected_sums
+            @test lazy_values.n_scratches[] == 1
+        end
+
+        nested_test("views are read through the columns of their parent") do
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            for (rows, columns) in ((:, [4, 2, 5]), ([1, 3, 6], :), ([2, 7], [5, 1]))
+                expected_view_sums = vec(sum(values[rows, columns]; dims = 1))
+                expected_sparse_view_sums = vec(sum(sparse_values[rows, columns]; dims = 1))
+                for matrix in (values, lazy_values)
+                    @test column_sums(view(matrix, rows, columns)) ≈ expected_view_sums
+                    @test column_sums(view(matrix, rows, columns); contiguous = true) ≈ expected_view_sums
+                end
+                @test column_sums(view(sparse_values, rows, columns)) ≈ expected_sparse_view_sums
+            end
+
+            is_view_per_column = fill(false, 3)
+            parallel_foreach_column(view(values, :, [4, 2, 5])) do position, _, column
+                is_view_per_column[position] = parent(column) === values
+                return nothing
+            end
+            @test all(is_view_per_column)
+
+            is_view_per_column = fill(false, 3)
+            parallel_foreach_column(view(sparse_values, :, [5, 1, 3])) do position, _, column
+                is_view_per_column[position] = parent(nonzeros(column)) === nonzeros(sparse_values)
+                return nothing
+            end
+            @test all(is_view_per_column)
+
+            gathered_columns = Vector{SparseVector{Float64, Int}}(undef, 2)
+            parallel_foreach_column(view(sparse_values, [2, 5, 7], [5, 2]); policy = :serial) do position, _, column
+                gathered_columns[position] = copy(column)
+                return nothing
+            end
+            @test gathered_columns == [sparse_values[[2, 5, 7], 5], sparse_values[[2, 5, 7], 2]]
+
+            @test column_sums(view(sparse_values, [7, 2], :)) ≈ vec(sum(sparse_values[[7, 2], :]; dims = 1))
+        end
+
+        nested_test("sparse views of unsorted rows are read through the columns of their parent") do
+            large = sprand(Random.MersenneTwister(4), 2000, 500, 0.1)
+            unsorted_rows = Random.shuffle(Random.MersenneTwister(5), collect(1:2:2000))
+            gathered_columns = Vector{SparseVector{Float64, Int}}(undef, 500)
+            parallel_foreach_column(view(large, unsorted_rows, :); policy = :serial) do position, _, column
+                gathered_columns[position] = copy(column)
+                return nothing
+            end
+            @test all(gathered_columns[position] == large[unsorted_rows, position] for position in 1:500)
+            @test all(issorted(SparseArrays.nonzeroinds(column)) for column in gathered_columns)
+            @test column_sums(view(large, [9, 1, 9], [3, 2])) ≈ vec(sum(large[[9, 1, 9], [3, 2]]; dims = 1))
+
+            # A copy of the view would take about 870 KB.
+            sums = zeros(500)
+            unsorted_view = view(large, unsorted_rows, :)
+            sum_columns!(sums, unsorted_view, 1:500)
+            @test @allocated(sum_columns!(sums, unsorted_view, 1:500)) < 300_000
+        end
+
+        nested_test("views of rows are read against the grain") do
+            transposed_values = transpose(Matrix(transpose(values)))
+            transposed_sparse_values = transpose(SparseMatrixCSC(transpose(sparse_values)))
+            for (rows, columns) in ((:, [4, 2, 5]), ([2, 7], [5, 1]))
+                @test_throws "inefficient major axis: Rows" column_sums(view(transposed_values, rows, columns))
+                @test_throws "inefficient major axis: Rows" column_sums(view(transposed_sparse_values, rows, columns))
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+                try
+                    @test column_sums(view(transposed_values, rows, columns)) ≈
+                          vec(sum(values[rows, columns]; dims = 1))
+                    @test column_sums(view(transposed_sparse_values, rows, columns)) ≈
+                          vec(sum(sparse_values[rows, columns]; dims = 1))
+                finally
+                    TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+                end
+            end
+        end
+
+        nested_test("nested loops run serially and report only when they allocate") do
+            n_outer = 2 * Threads.nthreads()
+            is_reported_per_outer = fill(false, n_outer)
+            sums_per_outer = Vector{Vector{Float64}}(undef, n_outer)
+            parallel_loop_wo_rng(1:n_outer; policy = :static) do outer_index
+                sums_per_outer[outer_index] = column_sums(values)
+                try
+                    column_sums(LazyColumnsMatrix(values, Threads.Atomic{Int}(0)))
+                catch exception
+                    is_reported_per_outer[outer_index] = contains(exception.msg, "allocating column scratch")
+                end
+                return nothing
+            end
+            @test all(sums == expected_sums for sums in sums_per_outer)
+            @test all(is_reported_per_outer) == (Threads.nthreads() > 1)
+        end
+
+        nested_test("nested loops reuse readers created before the outer loop") do
+            n_outer = 2 * Threads.nthreads()
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            column_reader_per_thread = new_column_reader_per_thread(lazy_values; nested = true)
+            n_scratches = lazy_values.n_scratches[]
+            sums_per_outer = Vector{Vector{Float64}}(undef, n_outer)
+            is_reported_per_outer = fill(false, n_outer)
+            parallel_loop_wo_rng(1:n_outer; policy = :static) do outer_index
+                sums_per_outer[outer_index] = column_sums(lazy_values; nested = true, column_reader_per_thread)
+                try
+                    column_sums(LazyColumnsMatrix(values, Threads.Atomic{Int}(0)); nested = true)
+                catch exception
+                    is_reported_per_outer[outer_index] = contains(exception.msg, "allocating column scratch")
+                end
+                return nothing
+            end
+            @test all(sums == expected_sums for sums in sums_per_outer)
+            @test lazy_values.n_scratches[] == n_scratches
+            @test all(is_reported_per_outer) == (Threads.nthreads() > 1)
+        end
+
+        nested_test("nothing is allocated per parallel position") do
+            function run_loop(n_positions::Integer, policy::Symbol)::Nothing
+                parallel_loop_wo_rng(1:n_positions; policy) do _
+                    return nothing
+                end
+                return nothing
+            end
+            for policy in (:static, :greedy_sticky, :greedy)
+                run_loop(100, policy)
+                run_loop(10_100, policy)
+                n_few_bytes = @allocated run_loop(100, policy)
+                n_many_bytes = @allocated run_loop(10_100, policy)
+                @test (n_many_bytes - n_few_bytes) / 10_000 < 8
+            end
+        end
+
+        nested_test("the hang watchdog reports a stall once") do
+            report = mktemp() do path, io
+                redirect_stderr(io) do
+                    watchdog = start_hang_watchdog(; idle_seconds = 1, check_seconds = 0.1)
+                    sleep(3)
+                    close(watchdog)
+                    return nothing
+                end
+                close(io)
+                return read(path, String)
+            end
+            @test count("It may be hung", report) == 1
+            @test contains(report, "Open nested loops: 0")
+            @test contains(report, "==== Thread")
+        end
+
+        nested_test("the hang watchdog reports the open nested loops") do
+            report = mktemp() do path, io
+                redirect_stderr(io) do
+                    watchdog = start_hang_watchdog(; idle_seconds = 1, check_seconds = 0.1)
+                    parallel_loop_wo_rng(1:1) do _
+                        parallel_loop_wo_rng(1:2; nested = true) do _
+                            sleep(3)
+                            return nothing
+                        end
+                        return nothing
+                    end
+                    close(watchdog)
+                    return nothing
+                end
+                close(io)
+                return read(path, String)
+            end
+            @test contains(report, "Open nested loops: 1")
+            @test contains(report, "Open nested loop 1: ")
+        end
+
+        nested_test("nothing is allocated per column") do
+            wide_values = rand(7, 200)
+            lazy_wide_values = LazyColumnsMatrix(wide_values, Threads.Atomic{Int}(0))
+            sparse_wide_values = sparse(wide_values .* (wide_values .> 0.5))
+            sums = zeros(200)
+
+            # The bytes allocated for reading 190 more columns of the `matrix`.
+            function n_more_columns_bytes(matrix::AbstractMatrix)::Int
+                sum_columns!(sums, matrix, 1:10)
+                sum_columns!(sums, matrix, 1:200)
+                n_few_bytes = @allocated sum_columns!(sums, matrix, 1:10)
+                n_many_bytes = @allocated sum_columns!(sums, matrix, 1:200)
+                return n_many_bytes - n_few_bytes
+            end
+
+            for matrix in (wide_values, lazy_wide_values, view(lazy_wide_values, [1, 3, 6], :))
+                @test n_more_columns_bytes(matrix) < 1000
+            end
+
+            # The views of a sparse matrix allocate nothing more than the matrix.
+            for sparse_view in (view(sparse_wide_values, [1, 3, 6], :), view(sparse_wide_values, [6, 1, 3], :))
+                @test n_more_columns_bytes(sparse_view) - n_more_columns_bytes(sparse_wide_values) < 1000
+            end
+        end
+    end
+
+    nested_test("new_column_reader_per_thread") do
+        values = Float64[row + column / 10 for row in 1:7, column in 1:5]
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        columns_per_group = [[1, 4], [5, 2, 3]]
+
+        # The sum of the columns of each group, read through one reader per thread.
+        function group_sums(matrix::AbstractMatrix; kwargs...)::Vector{Float64}
+            sums = zeros(length(columns_per_group))
+            column_reader_per_thread = new_column_reader_per_thread(matrix; kwargs...)
+            parallel_loop_wo_rng(1:length(columns_per_group)) do group_index
+                column_reader = column_reader_per_thread[Threads.threadid()]
+                for column_index in columns_per_group[group_index]
+                    sums[group_index] += sum(read_column(column_reader, column_index))
+                end
+                return nothing
+            end
+            return sums
+        end
+
+        nested_test("groups of columns") do
+            for matrix in (values, sparse_values, view(values, 1:2:7, :))
+                expected_sums = [sum(matrix[:, columns]) for columns in columns_per_group]
+                @test group_sums(matrix) ≈ expected_sums
+                @test group_sums(matrix; contiguous = true) ≈ expected_sums
+            end
+        end
+
+        nested_test("columns with gaps are copied only when contiguous") do
+            strided_values = view(values, 1:2:7, :)
+            @test !(read_column(only(unique(new_column_reader_per_thread(strided_values))), 2) isa Vector)
+            @test read_column(new_column_reader_per_thread(strided_values; contiguous = true)[1], 2) == values[1:2:7, 2]
+        end
+
+        nested_test("lazy matrices get one scratch per thread") do
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            @test group_sums(lazy_values) ≈ [sum(values[:, columns]) for columns in columns_per_group]
+            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : Threads.maxthreadid())
+            lazy_values.n_scratches[] = 0
+            column_reader_per_thread = new_column_reader_per_thread(lazy_values; policy = :serial)
+            @test lazy_values.n_scratches[] == 1
+            @test length(column_reader_per_thread) == Threads.maxthreadid()
+        end
+    end
+
+    nested_test("copy_columns!") do
+        values = Float64[row + column / 10 for row in 1:7, column in 1:5]
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        dense_sparse_values = Matrix(sparse_values)
+
+        nested_test("dense destinations") do
+            for (source, expected) in (
+                (values, values),
+                (read_only_array(values), values),
+                (LazyColumnsMatrix(values, Threads.Atomic{Int}(0)), values),
+                (sparse_values, dense_sparse_values),
+            )
+                destination = fill(Float32(-1), 7, 5)
+                copy_columns!(destination, source)
+                @test destination == Float32.(expected)
+            end
+        end
+
+        nested_test("dense destinations are written through fill_column!") do
+            destination = FilledColumnsMatrix(zeros(Float32, 7, 5), Threads.Atomic{Int}(0))
+            copy_columns!(destination, values)
+            @test destination.values == Float32.(values)
+            @test destination.n_filled[] == 5
+        end
+
+        nested_test("strided row-major destinations") do
+            destination = transpose(view(zeros(5, 14), :, 1:2:14))
+            @test major_axis(destination) == Rows
+            copy_columns!(destination, values)
+            @test destination == values
+        end
+
+        nested_test("consecutive parts of dense destinations") do
+            destination = zeros(Float32, 7, 10)
+            copy_columns!(destination, values)
+            copy_columns!(destination, sparse_values; column_offset = 5)
+            @test destination == Float32.(hcat(values, dense_sparse_values))
+        end
+
+        nested_test("dense destinations of any layout") do
+            for destination_axis in (Columns, Rows),
+                source in (values, relayout(values), LazyColumnsMatrix(values, Threads.Atomic{Int}(0))),
+                column_offset in (0, 5)
+
+                n_columns = column_offset + 5
+                if destination_axis == Columns
+                    destination = zeros(Float32, 7, n_columns)
+                else
+                    destination = flip(zeros(Float32, n_columns, 7))
+                end
+                copy_columns!(destination, source; column_offset)
+                @test major_axis(destination) == destination_axis
+                @test destination == Float32.(hcat(zeros(7, column_offset), values))
+            end
+        end
+
+        nested_test("sparse destinations") do
+            colptr = zeros(Int32, 6)
+            rowval = zeros(Int32, nnz(sparse_values))
+            nzval = zeros(Float32, nnz(sparse_values))
+            copy_columns!(colptr, rowval, nzval, read_only_array(sparse_values))
+            @test SparseMatrixCSC(7, 5, colptr, rowval, nzval) == Float32.(sparse_values)
+        end
+
+        nested_test("sparse destinations of any sparse source") do
+            for source in (
+                view(sparse_values, :, [4, 2]),
+                view(sparse_values, [1, 3, 7], 2:5),
+                view(sparse_values, [7, 1, 3], :),
+                transpose(sparse(transpose(sparse_values))),
+            )
+                expected = sparse(Matrix(source))
+                colptr = zeros(Int, size(source, 2) + 1)
+                rowval = zeros(Int, nnz(expected))
+                nzval = zeros(Float64, nnz(expected))
+                copy_columns!(colptr, rowval, nzval, source)
+                @test SparseMatrixCSC(size(source)..., colptr, rowval, nzval) == expected
+            end
+        end
+
+        nested_test("consecutive parts of sparse destinations") do
+            expected = hcat(sparse_values, sparse_values[:, [2, 4]])
+            colptr = zeros(Int, 8)
+            rowval = zeros(Int, nnz(expected))
+            nzval = zeros(Float64, nnz(expected))
+            copy_columns!(
+                colptr,
+                rowval,
+                nzval,
+                sparse_values[:, [2, 4]];
+                column_offset = 5,
+                nnz_offset = nnz(sparse_values),
+            )
+            copy_columns!(colptr, rowval, nzval, sparse_values)
+            @test SparseMatrixCSC(7, 7, colptr, rowval, nzval) == expected
+        end
+
+        nested_test("sparse matrix destinations") do
+            destination = copy(sparse_values)
+            fill!(nonzeros(destination), 0)
+            fill!(rowvals(destination), 1)
+            copy_columns!(destination, sparse_values)
+            @test destination == sparse_values
+        end
+
+        nested_test("sizes are checked") do
+            @test_throws "size(destination, 1)" copy_columns!(zeros(6, 5), values)
+            @test_throws "column_offset" copy_columns!(zeros(7, 5), values; column_offset = 1)
+            @test_throws "issparse(source)" copy_columns!(zeros(Int, 6), zeros(Int, 9), zeros(9), values)
+            @test_throws "nnz_offset" copy_columns!(
+                zeros(Int, 6),
+                zeros(Int, 10),
+                zeros(10),
+                sparse_values;
+                nnz_offset = 1,
+            )
+        end
+    end
+end

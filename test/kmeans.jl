@@ -1,0 +1,110 @@
+nested_test("kmeans") do
+    # Two well separated clouds of five points each, so every correct clustering splits them the same way.
+    values_of_points = Float64[
+        0.0 0.1 0.2 0.1 0.0 10.0 10.1 10.2 10.1 10.0
+        0.0 0.1 0.0 0.2 0.1 10.0 10.1 10.0 10.2 10.1
+    ]
+
+    function is_split_by_cloud(assignments::AbstractVector{<:Integer})::Bool
+        return allequal(assignments[1:5]) && allequal(assignments[6:10]) && assignments[1] != assignments[6]
+    end
+
+    function make_buffers()::KMeansBuffers
+        return KMeansBuffers{Float64}(; n_dims = 2, max_k = 4, n_points = 20)
+    end
+
+    nested_test("kmeans_in_buffers") do
+        nested_test("without buffers") do
+            result = kmeans_in_buffers(values_of_points, 2; rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("with buffers") do
+            buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 2, n_points = 10)
+            result = kmeans_in_buffers(values_of_points, 2; buffers, rng = Random.Xoshiro(1))
+            @test result isa KmeansResultView
+            @test is_split_by_cloud(result.assignments)
+            @test sort(collect(result.counts)) == [5, 5]
+        end
+    end
+
+    nested_test("kmeans_in_buffers!") do
+        nested_test("without buffers") do
+            centers = Float64[0.0 10.0; 0.0 10.0]
+            result = kmeans_in_buffers!(values_of_points, centers; rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("repicks a center with no points") do
+            buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 2, n_points = 10)
+            centers = Float64[0.0 100.0; 0.0 100.0]
+            result = kmeans_in_buffers!(values_of_points, centers; buffers, rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("one cluster per point") do
+            two_points = values_of_points[:, [1, 6]]
+            buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 2, n_points = 2)
+            result = kmeans_in_buffers!(two_points, zeros(2, 2); buffers, rng = Random.Xoshiro(1))
+            @test result.assignments == [1, 2]
+            @test result.centers == two_points
+            @test result.totalcost == 0
+        end
+
+        nested_test("a single cluster") do
+            buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 1, n_points = 10)
+            result = kmeans_in_buffers!(values_of_points, zeros(2, 1); buffers, rng = Random.Xoshiro(1))
+            @test all(==(1), result.assignments)
+            @test vec(result.centers) ≈ vec(sum(values_of_points; dims = 2) ./ 10)
+        end
+    end
+
+    nested_test("kmeans_in_rounds") do
+        nested_test("default") do
+            result = kmeans_in_rounds(values_of_points, 2; rounds = 3, rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("buffers") do
+            result = kmeans_in_rounds(
+                values_of_points,
+                2;
+                buffers = (make_buffers(), make_buffers()),
+                rounds = 3,
+                rng = Random.Xoshiro(1),
+            )
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("buffer_pool") do
+            buffer_pool = Channel{KMeansBuffers}(Threads.nthreads())
+            for _ in 1:Threads.nthreads()
+                put!(buffer_pool, make_buffers())
+            end
+            result = kmeans_in_rounds(values_of_points, 2; buffer_pool, rounds = 3, rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+
+            centers = Float64[0.0 10.0; 0.0 10.0]
+            result = kmeans_in_rounds(values_of_points, 2; centers, buffer_pool, rounds = 2, rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("centers") do
+            centers = Float64[0.0 10.0; 0.0 10.0]
+            result = kmeans_in_rounds(
+                values_of_points,
+                2;
+                centers,
+                buffers = (make_buffers(), make_buffers()),
+                rounds = 2,
+                rng = Random.Xoshiro(1),
+            )
+            @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("min_size") do
+            result = kmeans_in_rounds(values_of_points, 2; min_size = 3, rounds = 3, rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+        end
+    end
+end
