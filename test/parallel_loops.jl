@@ -461,7 +461,7 @@ nested_test("parallel_loops") do
 
         nested_test("readers are reused by repeated loops") do
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
-            column_reader_per_worker = new_column_reader_per_worker(lazy_values)
+            column_reader_per_worker = new_column_reader_per_worker(lazy_values; n_positions = 5)
             n_scratches = lazy_values.n_scratches[]
             for columns in (1:5, [4, 2], 3:3)
                 @test column_sums(lazy_values; columns, column_reader_per_worker) == expected_sums[columns]
@@ -579,7 +579,7 @@ nested_test("parallel_loops") do
         nested_test("nested loops reuse readers created before the outer loop") do
             n_outer = 2 * Threads.nthreads()
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
-            column_reader_per_worker = new_column_reader_per_worker(lazy_values; nested = true)
+            column_reader_per_worker = new_column_reader_per_worker(lazy_values; nested = true, n_positions = 5)
             n_scratches = lazy_values.n_scratches[]
             sums_per_outer = Vector{Vector{Float64}}(undef, n_outer)
             is_reported_per_outer = fill(false, n_outer)
@@ -681,12 +681,13 @@ nested_test("parallel_loops") do
         sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
         columns_per_group = [[1, 4], [5, 2, 3]]
 
-        # The sum of the columns of each group, read through one reader per thread.
+        # The sum of the columns of each group, read through one reader per worker.
         function group_sums(matrix::AbstractMatrix; kwargs...)::Vector{Float64}
-            sums = zeros(length(columns_per_group))
-            column_reader_per_worker = new_column_reader_per_worker(matrix; kwargs...)
-            parallel_loop_wo_rng(1:length(columns_per_group)) do group_index
-                column_reader = column_reader_per_worker[Threads.threadid()]
+            n_groups = length(columns_per_group)
+            sums = zeros(n_groups)
+            column_reader_per_worker = new_column_reader_per_worker(matrix; n_positions = n_groups, kwargs...)
+            parallel_loop_wo_rng(1:n_groups) do group_index
+                column_reader = column_reader_per_worker[current_worker_id(group_index, n_groups)]
                 for column_index in columns_per_group[group_index]
                     sums[group_index] += sum(read_column(column_reader, column_index))
                 end
@@ -705,18 +706,27 @@ nested_test("parallel_loops") do
 
         nested_test("columns with gaps are copied only when contiguous") do
             strided_values = view(values, 1:2:7, :)
-            @test !(read_column(only(unique(new_column_reader_per_worker(strided_values))), 2) isa Vector)
-            @test read_column(new_column_reader_per_worker(strided_values; contiguous = true)[1], 2) == values[1:2:7, 2]
+            n_columns = size(strided_values, 2)
+            @test !(
+                read_column(only(unique(new_column_reader_per_worker(strided_values; n_positions = n_columns))), 2) isa
+                Vector
+            )
+            @test read_column(
+                new_column_reader_per_worker(strided_values; contiguous = true, n_positions = n_columns)[1],
+                2,
+            ) == values[1:2:7, 2]
         end
 
-        nested_test("lazy matrices get one scratch per thread") do
+        nested_test("lazy matrices get one scratch per worker") do
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            n_groups = length(columns_per_group)
             @test group_sums(lazy_values) ≈ [sum(values[:, columns]) for columns in columns_per_group]
-            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : N_TASK_THREADS)
+            @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : max_worker_id(n_groups))
             lazy_values.n_scratches[] = 0
-            column_reader_per_worker = new_column_reader_per_worker(lazy_values; policy = :serial)
+            column_reader_per_worker =
+                new_column_reader_per_worker(lazy_values; policy = :serial, n_positions = n_groups)
             @test lazy_values.n_scratches[] == 1
-            @test length(column_reader_per_worker) == N_TASK_THREADS
+            @test length(column_reader_per_worker) == max_worker_id(n_groups)
         end
     end
 

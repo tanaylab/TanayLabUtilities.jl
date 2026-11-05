@@ -966,14 +966,13 @@ end
         contiguous::Bool = false,
         policy::Symbol = :greedy_sticky,
         nested::Bool = false,
-        n_positions::Maybe{Integer} = nothing,
+        n_positions::Integer,
     )::AbstractVector{<:ColumnReader}
 
 A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`: there
-are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). Without `n_positions`,
-there is one for each thread, indexed by `threadid()`. This is useful when each iteration of the loop reads several
-columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are handled as in
-[`parallel_foreach_column`](@ref), which reads its columns through these readers.
+are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). This is useful when each
+iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are
+handled as in [`parallel_foreach_column`](@ref), which reads its columns through these readers.
 
 The readers are created before the loop, so the `policy` must keep each task on its thread (`:greedy_sticky`, `:static`
 or `:serial`). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs
@@ -1006,11 +1005,11 @@ function new_column_reader_per_worker(
     contiguous::Bool = false,
     policy::Symbol = :greedy_sticky,
     nested::Bool = false,
-    n_positions::Maybe{Integer} = nothing,
+    n_positions::Integer,
 )::AbstractVector{<:ColumnReader}
     @assert policy in (:greedy_sticky, :static, :serial)
     is_serial = is_serial_loop(policy; nested)
-    n_workers = n_positions === nothing ? N_TASK_THREADS : max_worker_id(n_positions)
+    n_workers = max_worker_id(n_positions)
 
     canonical_matrix = canonical_array(matrix)
     if canonical_matrix isa SubArray && is_read_by_parent_columns(canonical_matrix)
@@ -1116,7 +1115,7 @@ function new_parent_column_reader_per_worker(
     policy::Symbol,
     nested::Bool,
     is_serial::Bool,
-    n_positions::Maybe{Integer},
+    n_positions::Integer,
 )::Maybe{AbstractVector{<:ColumnReader}}
     parent_matrix = parent(matrix_view)
     if parent_matrix isa Union{Array, BitMatrix, SparseMatrixCSC}
@@ -1133,8 +1132,13 @@ function new_parent_column_reader_per_worker(
     if scratch === nothing
         return nothing
     end
-    n_workers = n_positions === nothing ? N_TASK_THREADS : max_worker_id(n_positions)
-    return new_lazy_column_reader_per_worker(parent_matrix, scratch, parent_matrix, is_serial, n_workers)
+    return new_lazy_column_reader_per_worker(
+        parent_matrix,
+        scratch,
+        parent_matrix,
+        is_serial,
+        max_worker_id(n_positions),
+    )
 end
 
 # The `n_workers` readers of the columns of the `matrix`, whose lazy `canonical_matrix` is read, the first of them using
@@ -1808,8 +1812,9 @@ function relayout_tasks_and_budget(data_bytes::Integer)::Tuple{Int, Int}
     return (n_tasks, max(budget_bytes, n_tasks * task_bytes))
 end
 
-# Split the entries `1:(length(cumulative_weights) - 1)` into `n_chunks` contiguous ranges with about the same total
-# weight. The `cumulative_weights` are like a sparse matrix `colptr`.
+# Split the entries `1:(length(cumulative_weights) - 1)` into at most `n_chunks` contiguous ranges with about the same
+# total weight. None of the ranges is empty, so there are no more of them than entries. The `cumulative_weights` are
+# like a sparse matrix `colptr`.
 function relayout_chunks(cumulative_weights::AbstractVector{<:Integer}, n_chunks::Integer)::Vector{UnitRange{Int}}
     n_entries = length(cumulative_weights) - 1
     total_weight = cumulative_weights[end] - cumulative_weights[1]
@@ -1820,7 +1825,10 @@ function relayout_chunks(cumulative_weights::AbstractVector{<:Integer}, n_chunks
         push!(chunk_firsts, clamp(chunk_first, chunk_firsts[end], n_entries + 1))
     end
     push!(chunk_firsts, n_entries + 1)
-    return [chunk_firsts[chunk_index]:(chunk_firsts[chunk_index + 1] - 1) for chunk_index in 1:n_chunks]
+    unique!(chunk_firsts)
+    return [
+        chunk_firsts[chunk_index]:(chunk_firsts[chunk_index + 1] - 1) for chunk_index in 1:(length(chunk_firsts) - 1)
+    ]
 end
 
 # The number of bits needed to hold the non-negative `value`.
@@ -1855,7 +1863,9 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     n_tasks, budget_bytes = relayout_tasks_and_budget(n_entries * entry_bytes)
     # Each task counts the entries of every destination column, so there are no more tasks than entries per column.
     n_tasks = min(n_tasks, max(1, n_entries ÷ n_destination_columns))
+    # A task for each chunk, so there are no more tasks than `source` columns.
     chunks = relayout_chunks(source_colptr, n_tasks)
+    n_tasks = length(chunks)
     column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
 
     n_entries_per_row_per_chunk = zeros(Int, n_destination_columns, n_tasks)
@@ -2120,13 +2130,15 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
     end
 
     n_tasks, budget_bytes = relayout_tasks_and_budget(data_bytes)
+    # A task for each chunk, so there are no more tasks than `destination` rows.
+    chunks = relayout_chunks(0:n_destination_rows, n_tasks)
+    n_tasks = length(chunks)
     column_bytes = n_destination_rows * element_bytes
     band_width = max(1, budget_bytes ÷ (2 * n_tasks * column_bytes))
     n_bands = cld(n_destination_columns, band_width)
     buffer_rows = max(1, budget_bytes ÷ (n_tasks * n_bands * band_width * element_bytes))
     destination_values = vec(destination)
 
-    chunks = relayout_chunks(0:n_destination_rows, n_tasks)
     column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
         fill_dense_relayout_bands!(
@@ -2140,16 +2152,20 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
         return nothing
     end
 
-    next_band_index = Atomic{Int}(1)
-    parallel_loop_wo_rng(1:n_tasks; name = "relayout.transpose_bands") do _
-        transpose_dense_relayout_bands!(
-            destination_values,
-            n_destination_rows,
-            n_destination_columns,
-            band_width,
-            next_band_index,
-        )
-        return nothing
+    # A band of a single column is already in place. Each task allocates the scratch of a band, so there are no more
+    # tasks than bands.
+    if band_width > 1
+        next_band_index = Atomic{Int}(1)
+        parallel_loop_wo_rng(1:min(n_tasks, n_bands); name = "relayout.transpose_bands") do _
+            transpose_dense_relayout_bands!(
+                destination_values,
+                n_destination_rows,
+                n_destination_columns,
+                band_width,
+                next_band_index,
+            )
+            return nothing
+        end
     end
 
     return true

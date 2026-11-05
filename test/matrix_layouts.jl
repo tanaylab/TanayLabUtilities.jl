@@ -185,6 +185,20 @@ nested_test("matrix_layouts") do
             source = rand(rng, Float64, 5000, 1)
             @test is_same_as_transpose(relayout_with(source; budget_kb = 1), source)
         end
+
+        # With bands of a single column there is nothing to transpose, so the bands get no scratch.
+        nested_test("few large columns allocate by their size") do
+            source = rand(rng, Float32, 2, 2_000_000)
+            @test is_same_as_transpose(relayout_with(source; budget_kb = 1024), source)
+            @test @allocated(relayout_with(source; budget_kb = 1024)) < 2 * sizeof(source)
+        end
+
+        # Each task buffers whole rows of the destination, so there are no more tasks than rows.
+        nested_test("few large rows allocate by their size") do
+            source = rand(rng, Float32, 2_000_000, 2)
+            @test is_same_as_transpose(relayout_with(source; budget_kb = 1024), source)
+            @test @allocated(relayout_with(source; budget_kb = 1024)) < 2.5 * sizeof(source)
+        end
     end
 
     nested_test("dense relayout of strings") do

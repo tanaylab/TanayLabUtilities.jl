@@ -794,7 +794,7 @@ If the data is larger than [`RELAYOUT_BUDGET_KB`](@ref), it is relayouted in ban
 first pass reads the `source` in order, and appends each value to its band. The second pass rearranges each band in
 memory. Both passes write the `destination` sequentially, in chunks of at least [`RELAYOUT_MIN_WRITE_KB`](@ref). This is
 much faster than `transpose!` when the `destination` is memory-mapped to a file, especially on a network file system.
-The passes use up to `nthreads()` tasks, as many as the budget allows.
+The passes use up to `nthreads()` tasks, as many as the budget allows, and no more than they have work for.
 
 !!! note
 
