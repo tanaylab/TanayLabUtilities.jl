@@ -269,7 +269,7 @@ function _kmeans_buffered!(
 
     dist_scratch = buffers.tcosts
 
-    _update_assignments!(centers, X, true, assignments, costs, counts, to_update, unused, dist_scratch)
+    _update_assignments!(centers, X, assignments, costs, counts, to_update, unused, dist_scratch; is_init = true)
     objv = sum(costs)
 
     t = 0
@@ -287,7 +287,7 @@ function _kmeans_buffered!(
             end
         end
 
-        _update_assignments!(centers, X, false, assignments, costs, counts, to_update, unused, dist_scratch)
+        _update_assignments!(centers, X, assignments, costs, counts, to_update, unused, dist_scratch; is_init = false)
 
         prev_objv = objv
         objv = sum(costs)
@@ -304,13 +304,13 @@ end
 function _update_assignments!(
     centers::AbstractMatrix{<:AbstractFloat},
     X::AbstractMatrix{<:Real},
-    is_init::Bool,
     assignments::AbstractVector{Int},
     costs::AbstractVector{<:AbstractFloat},
     counts::AbstractVector{Int},
     to_update::AbstractVector{Bool},
     unused::Vector{Int},
-    dist_scratch::AbstractVector{<:AbstractFloat},
+    dist_scratch::AbstractVector{<:AbstractFloat};
+    is_init::Bool,
 )::Nothing
     d = size(X, 1)
     n = size(X, 2)

@@ -202,7 +202,7 @@ function sparse_quantile!(
     positive::Bool = false,
 )::Float64
     @assert 0 <= p <= 1 "quantile p: $(p) is not in [0, 1]"
-    return sparse_quantile_from_buffer!(values, length(values), n_implicit_zero, p, positive)
+    return sparse_quantile_from_buffer!(values, length(values), n_implicit_zero, p; positive)
 end
 
 """
@@ -348,7 +348,7 @@ sparse_var(matrix; dims = Rows)
 """
 function sparse_var(vector::AbstractVector{<:Real}; corrected::Bool = true)::Float64
     return flame_timed("sparse_var") do
-        return compute_sparse_var_of_vector(vector, corrected)
+        return compute_sparse_var_of_vector(vector; corrected)
     end
 end
 
@@ -365,12 +365,12 @@ function sparse_var(
         @assert progress === nothing "progress is only valid with dims"
         @assert progress_chunk === nothing "progress_chunk is only valid with dims"
         return flame_timed("sparse_var") do
-            return compute_sparse_var_of_flat_matrix(matrix, corrected)
+            return compute_sparse_var_of_flat_matrix(matrix; corrected)
         end
     end
     @assert dims == Rows || dims == Columns "invalid dims: $(dims)"
     return flame_timed("sparse_var") do
-        return compute_sparse_var_of_matrix(matrix, corrected; dims, result, progress, progress_chunk)
+        return compute_sparse_var_of_matrix(matrix; corrected, dims, result, progress, progress_chunk)
     end
 end
 
@@ -409,7 +409,7 @@ sparse_std(matrix; dims = Rows)
 """
 function sparse_std(vector::AbstractVector{<:Real}; corrected::Bool = true)::Float64
     return flame_timed("sparse_std") do
-        return sqrt(compute_sparse_var_of_vector(vector, corrected))
+        return sqrt(compute_sparse_var_of_vector(vector; corrected))
     end
 end
 
@@ -426,36 +426,36 @@ function sparse_std(
         @assert progress === nothing "progress is only valid with dims"
         @assert progress_chunk === nothing "progress_chunk is only valid with dims"
         return flame_timed("sparse_std") do
-            return sqrt(compute_sparse_var_of_flat_matrix(matrix, corrected))
+            return sqrt(compute_sparse_var_of_flat_matrix(matrix; corrected))
         end
     end
     @assert dims == Rows || dims == Columns "invalid dims: $(dims)"
     return flame_timed("sparse_std") do
-        variances = compute_sparse_var_of_matrix(matrix, corrected; dims, result, progress, progress_chunk)
+        variances = compute_sparse_var_of_matrix(matrix; corrected, dims, result, progress, progress_chunk)
         variances .= sqrt.(variances)
         return variances
     end
 end
 
-function compute_sparse_var_of_vector(vector::AbstractVector{<:Real}, corrected::Bool)::Float64
+function compute_sparse_var_of_vector(vector::AbstractVector{<:Real}; corrected::Bool)::Float64
     if issparse(vector)
-        return welford_variance(nzval(plain_array(vector)), length(vector), corrected)
+        return welford_variance(nzval(plain_array(vector)), length(vector); corrected)
     else
-        return welford_variance(plain_array(vector), length(vector), corrected)
+        return welford_variance(plain_array(vector), length(vector); corrected)
     end
 end
 
-function compute_sparse_var_of_flat_matrix(matrix::AbstractMatrix{<:Real}, corrected::Bool)::Float64
+function compute_sparse_var_of_flat_matrix(matrix::AbstractMatrix{<:Real}; corrected::Bool)::Float64
     if issparse(matrix)
-        return welford_variance(nzval(plain_array(matrix)), length(matrix), corrected)
+        return welford_variance(nzval(plain_array(matrix)), length(matrix); corrected)
     else
-        return welford_variance(vec(plain_array(matrix)), length(matrix), corrected)
+        return welford_variance(vec(plain_array(matrix)), length(matrix); corrected)
     end
 end
 
 function compute_sparse_var_of_matrix(
-    matrix::AbstractMatrix{<:Real},
-    corrected::Bool;
+    matrix::AbstractMatrix{<:Real};
+    corrected::Bool,
     dims::Integer,
     result::Maybe{AbstractVector{<:AbstractFloat}},
     progress::Maybe{AbstractProgress},
@@ -466,7 +466,7 @@ function compute_sparse_var_of_matrix(
 
     if dims == Rows
         parallel_foreach_column(matrix; name = "sparse_var", progress, progress_chunk) do _, column_index, column
-            output[column_index] = welford_variance(stored_column_values(column), n_rows, corrected)
+            output[column_index] = welford_variance(stored_column_values(column), n_rows; corrected)
             return nothing
         end
         return output
@@ -476,9 +476,9 @@ function compute_sparse_var_of_matrix(
         check_efficient_action(@source_location()..., "matrix", matrix, Rows)
     end
     if issparse(matrix) && major_axis(matrix) == Rows
-        compute_sparse_var_of_sparse_rows!(output, plain_array(matrix), corrected; progress, progress_chunk)
+        compute_sparse_var_of_sparse_rows!(output, plain_array(matrix); corrected, progress, progress_chunk)
     else
-        compute_sparse_var_of_dense_rows!(output, matrix, corrected; progress, progress_chunk)
+        compute_sparse_var_of_dense_rows!(output, matrix; corrected, progress, progress_chunk)
     end
     return output
 end
@@ -507,8 +507,8 @@ end
 
 function compute_sparse_var_of_sparse_rows!(
     result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real},
-    corrected::Bool;
+    matrix::AbstractMatrix{<:Real};
+    corrected::Bool,
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::Nothing
@@ -521,7 +521,7 @@ function compute_sparse_var_of_sparse_rows!(
         slice_first = Int(column_offsets[row_index])
         slice_last = Int(column_offsets[row_index + 1]) - 1
         @views slice = nonzero_values[slice_first:slice_last]
-        result[row_index] = welford_variance(slice, n_columns, corrected)
+        result[row_index] = welford_variance(slice, n_columns; corrected)
         return nothing
     end
 
@@ -530,21 +530,21 @@ end
 
 function compute_sparse_var_of_dense_rows!(
     result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real},
-    corrected::Bool;
+    matrix::AbstractMatrix{<:Real};
+    corrected::Bool,
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::Nothing
     n_rows, n_columns = size(matrix)
     parallel_loop_wo_rng(1:n_rows; name = "sparse_var", progress, progress_chunk) do row_index
         @views slice = matrix[row_index, :]
-        result[row_index] = welford_variance(slice, n_columns, corrected)
+        result[row_index] = welford_variance(slice, n_columns; corrected)
         return nothing
     end
     return nothing
 end
 
-function welford_variance(values, n_total::Integer, corrected::Bool)::Float64
+function welford_variance(values, n_total::Integer; corrected::Bool)::Float64
     n_a = 0
     mean_a = 0.0
     m2_a = 0.0
@@ -600,7 +600,7 @@ function compute_sparse_quantile_of_vector(
 
     @views scratch[1:n_nonzero] .= nonzero_values
 
-    return sparse_quantile_from_buffer!(scratch, n_nonzero, n_implicit_zero, p, positive)
+    return sparse_quantile_from_buffer!(scratch, n_nonzero, n_implicit_zero, p; positive)
 end
 
 function compute_sparse_quantile_of_flat_matrix(
@@ -627,7 +627,7 @@ function compute_sparse_quantile_of_flat_matrix(
 
     @views scratch[1:n_nonzero] .= nonzero_values
 
-    return sparse_quantile_from_buffer!(scratch, n_nonzero, n_implicit_zero, p, positive)
+    return sparse_quantile_from_buffer!(scratch, n_nonzero, n_implicit_zero, p; positive)
 end
 
 function compute_sparse_quantile_of_matrix(
@@ -650,8 +650,8 @@ function compute_sparse_quantile_of_matrix(
             create_buffer(),
             create_buffer,
             matrix,
-            is_serial_loop(:greedy_sticky),
-            max_worker_id(n_columns),
+            max_worker_id(n_columns);
+            is_serial = is_serial_loop(:greedy_sticky),
         )
         parallel_foreach_column(
             matrix;
@@ -663,7 +663,7 @@ function compute_sparse_quantile_of_matrix(
             n_values = length(values)
             @views buffer = buffer_per_worker[current_worker_id(position, n_columns)][1:n_values]
             copyto!(buffer, values)
-            output[column_index] = sparse_quantile_from_buffer!(buffer, n_values, n_rows - n_values, p, positive)
+            output[column_index] = sparse_quantile_from_buffer!(buffer, n_values, n_rows - n_values, p; positive)
             return nothing
         end
         return output
@@ -699,7 +699,7 @@ function compute_sparse_quantile_of_sparse_rows!(
         slice_length = slice_last - slice_first + 1
         @views slice = scratch[slice_first:slice_last]
         n_implicit_zero = n_columns - slice_length
-        result[row_index] = sparse_quantile_from_buffer!(slice, slice_length, n_implicit_zero, p, positive)
+        result[row_index] = sparse_quantile_from_buffer!(slice, slice_length, n_implicit_zero, p; positive)
         return nothing
     end
 
@@ -720,7 +720,7 @@ function compute_sparse_quantile_of_dense_rows!(
 
     parallel_loop_wo_rng(1:n_rows; name = "sparse_quantile", progress, progress_chunk) do row_index
         @views slice = scratch[:, row_index]
-        result[row_index] = sparse_quantile_from_buffer!(slice, n_columns, 0, p, positive)
+        result[row_index] = sparse_quantile_from_buffer!(slice, n_columns, 0, p; positive)
         return nothing
     end
 
@@ -731,7 +731,7 @@ function sparse_quantile_from_buffer!(
     buffer::AbstractVector{<:AbstractFloat},
     n_in_buffer::Integer,
     n_implicit_zero::Integer,
-    p::Real,
+    p::Real;
     positive::Bool,
 )::Float64
     n_total = n_in_buffer + n_implicit_zero

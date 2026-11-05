@@ -388,14 +388,14 @@ end
 
 # The number of workers of a top-level loop of `n_positions`: one per thread if it is `nesting`, otherwise no more than
 # the positions.
-function n_top_level_workers(n_positions::Integer, nesting::Bool)::Int
+function n_top_level_workers(n_positions::Integer; nesting::Bool)::Int
     return nesting ? nthreads() : min(nthreads(), n_positions)
 end
 
 # Run a top-level loop. A worker runs its own positions. In a `nesting` loop, it then helps the open nested loops until
 # all the positions of the top-level loop are done.
-function run_top_level_loop(run_position::Function, n_positions::Integer, policy::Symbol, nesting::Bool)::Nothing
-    n_workers = n_top_level_workers(n_positions, nesting)
+function run_top_level_loop(run_position::Function, n_positions::Integer, policy::Symbol; nesting::Bool)::Nothing
+    n_workers = n_top_level_workers(n_positions; nesting)
     is_static = policy == :static
     loop = ClaimedLoop(run_position, n_positions, is_static ? n_workers : 0)
     is_done = Atomic{Bool}(false)
@@ -780,7 +780,7 @@ function parallel_loop_wo_rng(
                     saved_blas_threads = BLAS.get_num_threads()
                     BLAS.set_num_threads(1)
                     try
-                        run_top_level_loop(iteration_body, n_index_positions, loop_policy, nesting)
+                        run_top_level_loop(iteration_body, n_index_positions, loop_policy; nesting)
                     finally
                         BLAS.set_num_threads(saved_blas_threads)
                     end
@@ -1014,15 +1014,15 @@ function new_column_reader_per_worker(
     canonical_matrix = canonical_array(matrix)
     if canonical_matrix isa SubArray && is_read_by_parent_columns(canonical_matrix)
         parent_reader_per_worker =
-            new_parent_column_reader_per_worker(canonical_matrix, contiguous, policy, nested, is_serial, n_positions)
+            new_parent_column_reader_per_worker(canonical_matrix, policy, n_positions; contiguous, nested, is_serial)
         if parent_reader_per_worker !== nothing
             return new_view_column_reader_per_worker(
                 matrix,
                 canonical_matrix,
                 parent_reader_per_worker,
+                n_workers;
                 contiguous,
                 is_serial,
-                n_workers,
             )
         end
     end
@@ -1031,7 +1031,7 @@ function new_column_reader_per_worker(
     if scratch !== nothing
         # A lazy matrix is read through its columns, so it is column-major.
         @assert major_axis(canonical_matrix) == Columns
-        return new_lazy_column_reader_per_worker(canonical_matrix, scratch, matrix, is_serial, n_workers)
+        return new_lazy_column_reader_per_worker(canonical_matrix, scratch, matrix, n_workers; is_serial)
     end
 
     if major_axis(canonical_matrix) === nothing
@@ -1059,7 +1059,7 @@ function new_column_reader_per_worker(
     if contiguous && !issparse(storage) && size(storage, 2) > 0 && !is_contiguous_array(view(storage, :, 1))
         create_copied_reader =
             () -> CopiedColumnReader(matrix, storage, Vector{eltype(storage)}(undef, size(storage, 1)))
-        return new_scratch_per_worker(create_copied_reader(), create_copied_reader, matrix, is_serial, n_workers)
+        return new_scratch_per_worker(create_copied_reader(), create_copied_reader, matrix, n_workers; is_serial)
     end
     return fill(PlainColumnReader(matrix, storage), n_workers)
 end
@@ -1111,11 +1111,11 @@ end
 # only its entries.
 function new_parent_column_reader_per_worker(
     matrix_view::SubArray,
-    contiguous::Bool,
     policy::Symbol,
+    n_positions::Integer;
+    contiguous::Bool,
     nested::Bool,
     is_serial::Bool,
-    n_positions::Integer,
 )::Maybe{AbstractVector{<:ColumnReader}}
     parent_matrix = parent(matrix_view)
     if parent_matrix isa Union{Array, BitMatrix, SparseMatrixCSC}
@@ -1136,8 +1136,8 @@ function new_parent_column_reader_per_worker(
         parent_matrix,
         scratch,
         parent_matrix,
+        max_worker_id(n_positions);
         is_serial,
-        max_worker_id(n_positions),
     )
 end
 
@@ -1147,12 +1147,12 @@ function new_lazy_column_reader_per_worker(
     canonical_matrix::AbstractMatrix,
     scratch::Any,
     matrix::AbstractMatrix,
+    n_workers::Integer;
     is_serial::Bool,
-    n_workers::Integer,
 )::AbstractVector{<:ColumnReader}
     create_lazy_reader = () -> LazyColumnReader(matrix, canonical_matrix, column_scratch(canonical_matrix))
     first_reader = LazyColumnReader(matrix, canonical_matrix, scratch)
-    return new_scratch_per_worker(first_reader, create_lazy_reader, matrix, is_serial, n_workers)
+    return new_scratch_per_worker(first_reader, create_lazy_reader, matrix, n_workers; is_serial)
 end
 
 # The `n_workers` readers of the columns of the `matrix`, whose canonical `matrix_view` is read through the readers of
@@ -1161,9 +1161,9 @@ function new_view_column_reader_per_worker(
     matrix::AbstractMatrix,
     matrix_view::SubArray,
     parent_reader_per_worker::AbstractVector{<:ColumnReader},
+    n_workers::Integer;
     contiguous::Bool,
     is_serial::Bool,
-    n_workers::Integer,
 )::AbstractVector{<:ColumnReader}
     view_row_indices, column_indices = parentindices(matrix_view)
     row_indices = view_row_indices isa Base.LogicalIndex ? collect(view_row_indices) : view_row_indices
@@ -1193,7 +1193,7 @@ function new_view_column_reader_per_worker(
     buffer_per_worker = if create_buffer === nothing
         fill(nothing, n_workers)
     else
-        new_scratch_per_worker(create_buffer(), create_buffer, matrix_view, is_serial, n_workers)
+        new_scratch_per_worker(create_buffer(), create_buffer, matrix_view, n_workers; is_serial)
     end
 
     return [
@@ -1357,8 +1357,8 @@ function new_scratch_per_worker(
     first_scratch::Any,
     create_scratch::Function,
     matrix::AbstractMatrix,
+    n_workers::Integer;
     is_serial::Bool,
-    n_workers::Integer,
 )::AbstractVector
     if is_in_parallel_loop()
         handle_abnormal(GLOBAL_INEFFICIENT_ACTION_HANDLER) do

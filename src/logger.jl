@@ -51,7 +51,7 @@ function setup_logger(
     show_location::Bool = false,
 )::Nothing
     global_logger(
-        ConsoleLogger(io, level; meta_formatter = (args...) -> metafmt(show_time, show_module, show_location, args...)),
+        ConsoleLogger(io, level; meta_formatter = (args...) -> metafmt(args...; show_time, show_module, show_location)),
     )
     return nothing
 end
@@ -137,11 +137,11 @@ function do_logged(debug_group, _source_, _module_, definition)
             $function_name,
             $full_name,
             $arg_names,
-            $has_result,
-            $(ExprTools.combinedef(inner_definition)),
+            $(ExprTools.combinedef(inner_definition));
+            has_result = $has_result,
         )),
-        pass_args(false, get(outer_definition, :args, []))...,
-        pass_args(true, get(outer_definition, :kwargs, []))...,
+        pass_args(get(outer_definition, :args, []); is_named = false)...,
+        pass_args(get(outer_definition, :kwargs, []); is_named = true)...,
     )
 
     return esc(ExprTools.combinedef(outer_definition))
@@ -163,8 +163,8 @@ function logged_wrapper(  # UNTESTED
     function_name::AbstractString,
     full_name::AbstractString,
     arg_names::AbstractVector{<:AbstractString},
+    inner_function;
     has_result::Bool,
-    inner_function,
 )
     return (args...; kwargs...) -> (
         @debug "$(full_name) {" _module = _module _file = _file _line = _line _group = _group;
@@ -190,15 +190,15 @@ end
 const NEXT_TASK_ID = Atomic{Int}(1)
 
 function metafmt(
-    show_time::Bool,
-    show_module::Bool,
-    show_location::Bool,
     level::LogLevel,
     _module,
     ::Any,
     ::Any,
     file::AbstractString,
-    line::Maybe{Integer},
+    line::Maybe{Integer};
+    show_time::Bool,
+    show_module::Bool,
+    show_location::Bool,
 )::Tuple{Symbol, AbstractString, AbstractString}
     @nospecialize
     color = Logging.default_logcolor(level)
@@ -231,11 +231,11 @@ function metafmt(
     return color, prefix, ""
 end
 
-function pass_args(is_named::Bool, args)::Vector{Union{Expr, Symbol}}
-    return [pass_arg(is_named, arg) for arg in args]  # NOJET
+function pass_args(args; is_named::Bool)::Vector{Union{Expr, Symbol}}
+    return [pass_arg(arg; is_named) for arg in args]  # NOJET
 end
 
-function pass_arg(is_named::Bool, arg::Symbol)::Union{Expr, Symbol}
+function pass_arg(arg::Symbol; is_named::Bool)::Union{Expr, Symbol}
     arg = Symbol(parse_arg(arg))
     if is_named
         return Expr(:kw, arg, arg)
@@ -244,8 +244,8 @@ function pass_arg(is_named::Bool, arg::Symbol)::Union{Expr, Symbol}
     end
 end
 
-function pass_arg(is_named::Bool, arg::Expr)::Union{Expr, Symbol}
-    return pass_arg(is_named, arg.args[1])
+function pass_arg(arg::Expr; is_named::Bool)::Union{Expr, Symbol}
+    return pass_arg(arg.args[1]; is_named)
 end
 
 end  # module

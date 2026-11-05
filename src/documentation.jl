@@ -120,8 +120,8 @@ macro documented(definition)
     outer_definition[:body] = Expr(
         :call,
         :($(@__MODULE__).documented_wrapper($full_name, $(ExprTools.combinedef(inner_definition)))),
-        pass_args(false, get(outer_definition, :args, []))...,
-        pass_args(true, get(outer_definition, :kwargs, []))...,
+        pass_args(get(outer_definition, :args, []); is_named = false)...,
+        pass_args(get(outer_definition, :kwargs, []); is_named = true)...,
     )
 
     return esc(ExprTools.combinedef(outer_definition))

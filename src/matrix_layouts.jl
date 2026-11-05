@@ -1362,7 +1362,7 @@ function plain_array(
 )::AbstractArray
     canonical = canonical_array(array; flip_as)
     if is_flipped_matrix(canonical)
-        return flipped_plain_array(parent(canonical), flip_as, contiguous)
+        return flipped_plain_array(parent(canonical), flip_as; contiguous)
     elseif canonical !== array
         return plain_array(canonical; flip_as, contiguous)
     else
@@ -1444,7 +1444,7 @@ function is_costly_to_read(::DiskArrays.AbstractDiskArray)::Bool
 end
 
 # The flip of the `matrix`, wrapping its plain storage. A flipped plain storage is flipped back to the storage.
-function flipped_plain_array(matrix::AbstractMatrix, flip_as::Maybe{Type}, contiguous::Bool)::AbstractMatrix
+function flipped_plain_array(matrix::AbstractMatrix, flip_as::Maybe{Type}; contiguous::Bool)::AbstractMatrix
     plain_matrix = plain_array(matrix; contiguous)
     if is_flipped_matrix(plain_matrix)
         return parent(plain_matrix)
