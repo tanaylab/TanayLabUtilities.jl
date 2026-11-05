@@ -1459,7 +1459,9 @@ used). The `source` must be sparse too. It may be a view of a sparse matrix, or 
 first. Its stored values are written after the first `nnz_offset` stored values of the
 `destination`, and its `colptr` is offset to match. This also writes the `colptr` entry after the last column of the
 `source`. That entry is where the next part of the `destination` starts, so copying several sources into consecutive
-parts of the `destination` fills all of its `colptr`.
+parts of the `destination` fills all of its `colptr`. The `colptr` is written first. Then the stored values of each
+column are written by one `copyto!` into the `rowval` and one into the `nzval`, so a destination that streams its
+writes gets each column as a whole.
 
 The `destination` must have the same number of rows as the `source`, and room for its columns (and stored values) after
 the offsets.
@@ -1582,9 +1584,9 @@ function copy_stored_columns!(
     copy_colptr!(colptr, source_colptr, column_offset, nnz_offset)
     parallel_foreach_column(source; name = "copy_columns!") do _, column_index, column
         first_stored = nnz_offset + source_colptr[column_index]
-        last_stored = nnz_offset + source_colptr[column_index + 1] - 1
-        rowval[first_stored:last_stored] .= SparseArrays.nonzeroinds(column)
-        nzval[first_stored:last_stored] .= nonzeros(column)
+        n_stored = source_colptr[column_index + 1] - source_colptr[column_index]
+        copyto!(rowval, first_stored, SparseArrays.nonzeroinds(column), 1, n_stored)
+        copyto!(nzval, first_stored, nonzeros(column), 1, n_stored)
         return nothing
     end
     return nothing

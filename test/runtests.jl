@@ -160,6 +160,35 @@ function TanayLabUtilities.ParallelLoops.fill_column!(
     return nothing
 end
 
+# A vector written only through `copyto!` of ranges, like a destination that streams its writes. It counts the ranges,
+# from any thread.
+struct RangesWrittenVector{T} <: AbstractVector{T}
+    values::Vector{T}
+    n_written_ranges::Threads.Atomic{Int}
+end
+
+Base.size(vector::RangesWrittenVector) = size(vector.values)
+
+function Base.getindex(vector::RangesWrittenVector{T}, index::Int)::T where {T}  # UNTESTED
+    return vector.values[index]
+end
+
+function Base.setindex!(::RangesWrittenVector, ::Any, ::Int)::Nothing  # UNTESTED
+    return error("wrote a vector element by element")
+end
+
+function Base.copyto!(
+    destination::RangesWrittenVector,
+    destination_offset::Integer,
+    source::AbstractVector,
+    source_offset::Integer,
+    n_elements::Integer,
+)::RangesWrittenVector
+    copyto!(destination.values, destination_offset, source, source_offset, n_elements)
+    Threads.atomic_add!(destination.n_written_ranges, 1)
+    return destination
+end
+
 # The sum of each of the `columns` of the `matrix`, computed by `parallel_foreach_column`.
 function column_sums(
     matrix::AbstractMatrix;

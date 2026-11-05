@@ -794,6 +794,16 @@ nested_test("parallel_loops") do
             @test SparseMatrixCSC(7, 5, colptr, rowval, nzval) == Float32.(sparse_values)
         end
 
+        nested_test("sparse destinations are written one range per column") do
+            colptr = zeros(Int, 6)
+            rowval = RangesWrittenVector(zeros(Int, nnz(sparse_values)), Threads.Atomic{Int}(0))
+            nzval = RangesWrittenVector(zeros(Float64, nnz(sparse_values)), Threads.Atomic{Int}(0))
+            copy_columns!(colptr, rowval, nzval, sparse_values)
+            @test SparseMatrixCSC(7, 5, colptr, rowval.values, nzval.values) == sparse_values
+            @test rowval.n_written_ranges[] == 5
+            @test nzval.n_written_ranges[] == 5
+        end
+
         nested_test("sparse destinations of any sparse source") do
             for source in (
                 view(sparse_values, :, [4, 2]),
