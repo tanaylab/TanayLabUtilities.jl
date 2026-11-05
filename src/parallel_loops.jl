@@ -84,6 +84,9 @@ iteration's index. If there are no more positions than [`N_TASK_THREADS`](@ref),
 Otherwise, each thread has its own buffer, so the task using it must not move to another thread (use a sticky policy,
 and don't yield while using the buffer).
 
+Inside a parallel loop, the task holds the worker id until the end of its iteration. It is asserted that no other task
+holds the same worker id of the same loop at the same time.
+
 ```jldoctest
 @assert current_worker_id(1, 1) == 1
 @assert 1 <= current_worker_id(2, 3) <= max_worker_id(3)
@@ -95,11 +98,74 @@ and don't yield while using the buffer).
 @inline function current_worker_id(position::Integer, n_positions::Integer)::Int
     @assert 1 <= position <= n_positions
     if n_positions <= N_TASK_THREADS
-        return position
+        worker_id = position
+    else
+        worker_id = threadid()
+        @assert worker_id <= N_TASK_THREADS
     end
-    worker_id = threadid()
-    @assert worker_id <= N_TASK_THREADS
+    claim_worker_id(worker_id)
     return worker_id
+end
+
+# The task holding a worker id of a parallel loop (by its address), or zero. The padding puts the worker ids on
+# different cache lines, so the workers don't contend for them.
+mutable struct WorkerIdOwner
+    @atomic task_address::UInt  # NOLINT
+    padding::NTuple{7, UInt}
+end
+
+function WorkerIdOwner()::WorkerIdOwner
+    return WorkerIdOwner(UInt(0), ntuple(_ -> UInt(0), 7))
+end
+
+# The owners of the worker ids of a new parallel loop.
+function new_owner_per_worker_id()::Vector{WorkerIdOwner}
+    return [WorkerIdOwner() for _ in 1:N_TASK_THREADS]
+end
+
+# Mark the current task as holding the `worker_id` of the current parallel loop, and assert that no other task holds it.
+# Outside a parallel loop, or in a serial one, only one task uses the worker ids, so this does nothing.
+function claim_worker_id(worker_id::Integer)::Nothing
+    private_storage = task_local_storage()
+    owner_per_worker_id = get(private_storage, :owner_per_worker_id, nothing)
+    if owner_per_worker_id !== nothing
+        owner = (owner_per_worker_id::Vector{WorkerIdOwner})[worker_id]
+        task_address = UInt(pointer_from_objref(current_task()))
+        previous_task_address, is_claimed = @atomicreplace owner.task_address UInt(0) => task_address
+        if is_claimed
+            push!(private_storage[:claimed_worker_id_owners]::Vector{WorkerIdOwner}, owner)
+        else
+            @assert previous_task_address == task_address "worker id: $(worker_id) is used by two tasks at once"
+        end
+    end
+    return nothing
+end
+
+# Run the `body` of an iteration of a parallel loop whose worker ids are in `owner_per_worker_id` (`nothing` for a
+# serial loop), then release the worker ids it claimed. The task may be in the middle of an iteration of another loop
+# (e.g., it is the caller of a nested loop), so the worker ids of that loop are kept, and are current again after the
+# `body`.
+function with_worker_ids(
+    body::Function,
+    private_storage::IdDict,
+    owner_per_worker_id::Maybe{Vector{WorkerIdOwner}},
+)::Nothing
+    saved_owner_per_worker_id = get(private_storage, :owner_per_worker_id, nothing)
+    claimed_owners = get!(() -> WorkerIdOwner[], private_storage, :claimed_worker_id_owners)::Vector{WorkerIdOwner}
+    n_saved_claims = length(claimed_owners)
+    private_storage[:owner_per_worker_id] = owner_per_worker_id
+    try
+        body()
+    finally
+        task_address = UInt(pointer_from_objref(current_task()))
+        while length(claimed_owners) > n_saved_claims
+            owner = pop!(claimed_owners)
+            previous_task_address = @atomicswap owner.task_address = UInt(0)
+            @assert previous_task_address == task_address
+        end
+        private_storage[:owner_per_worker_id] = saved_owner_per_worker_id
+    end
+    return nothing
 end
 
 """
@@ -647,9 +713,11 @@ function parallel_loop_wo_rng(
                     base_private_storage[:is_in_parallel_loop] = true
                 end
                 try
-                    for position in 1:n_index_positions
-                        body(iteration_indices[position])
-                        advance_progress(position)
+                    with_worker_ids(base_private_storage, nothing) do
+                        for position in 1:n_index_positions
+                            body(iteration_indices[position])
+                            advance_progress(position)
+                        end
                     end
                 finally
                     if is_run_in_caller
@@ -657,6 +725,8 @@ function parallel_loop_wo_rng(
                     end
                 end
             else
+                owner_per_worker_id = new_owner_per_worker_id()
+
                 @inline function iteration_body(position::Integer)::Nothing
                     index_private_storage = task_local_storage()
                     @assert index_private_storage !== base_private_storage
@@ -672,10 +742,12 @@ function parallel_loop_wo_rng(
                         index_private_storage[:flame_stack] = Maybe{AbstractString}[base_flame_stack]
                     end
 
-                    flame_timed(loop_name) do
-                        body(iteration_indices[position])
-                        advance_progress(position)
-                        return nothing
+                    with_worker_ids(index_private_storage, owner_per_worker_id) do
+                        flame_timed(loop_name) do
+                            body(iteration_indices[position])
+                            advance_progress(position)
+                            return nothing
+                        end
                     end
 
                     return nothing
@@ -688,10 +760,12 @@ function parallel_loop_wo_rng(
                         saved_rng = copy(default_rng())
                         try
                             base_private_storage[:flame_stack] = [base_flame_stack]
-                            flame_timed(loop_name) do
-                                body(iteration_indices[position])
-                                advance_progress(position)
-                                return nothing
+                            with_worker_ids(base_private_storage, owner_per_worker_id) do
+                                flame_timed(loop_name) do
+                                    body(iteration_indices[position])
+                                    advance_progress(position)
+                                    return nothing
+                                end
                             end
                         finally
                             base_private_storage[:flame_stack] = saved_flame_stack

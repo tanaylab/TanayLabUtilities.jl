@@ -72,6 +72,43 @@ nested_test("parallel_loops") do
         @test_throws AssertionError current_worker_id(4, 3)
     end
 
+    nested_test("a worker id is used by one task at a time") do
+        if Threads.nthreads() > 1
+            # The worker of position 1 takes the worker id of position 2 while the worker of position 2 holds it.
+            is_held = Base.Event()
+            is_taken = Base.Event()
+            @test_throws "worker id: 2 is used by two tasks at once" parallel_loop_wo_rng(1:2) do position
+                if position == 2
+                    current_worker_id(2, 2)
+                    notify(is_held)
+                    wait(is_taken)
+                else
+                    wait(is_held)
+                    try
+                        current_worker_id(2, 2)
+                    finally
+                        notify(is_taken)
+                    end
+                end
+                return nothing
+            end
+        end
+
+        # The caller of a nested loop runs some of its positions, and keeps its own worker id across them.
+        worker_id_per_position = zeros(Int, 2)
+        parallel_loop_wo_rng(1:2; nesting = true) do position
+            worker_id = current_worker_id(position, 2)
+            parallel_loop_wo_rng(1:(10 * N_TASK_THREADS); nested = true) do nested_position
+                current_worker_id(nested_position, 10 * N_TASK_THREADS)
+                return nothing
+            end
+            @test current_worker_id(position, 2) == worker_id
+            worker_id_per_position[position] = worker_id
+            return nothing
+        end
+        @test worker_id_per_position == 1:2
+    end
+
     nested_test("a loop of one position runs in the caller") do
         caller_task = current_task()
         is_in_caller = Ref(false)
