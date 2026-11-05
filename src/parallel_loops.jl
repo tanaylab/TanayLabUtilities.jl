@@ -1862,11 +1862,10 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     @assert length(destination.rowval) >= n_entries
     @assert length(destination.nzval) >= n_entries
 
-    n_tasks, budget_bytes = relayout_tasks_and_budget(n_entries * entry_bytes)
-    # Each task counts the entries of every destination column, so there are no more tasks than entries per column.
-    n_tasks = min(n_tasks, max(1, n_entries ÷ n_destination_columns))
-    # A task for each chunk, so there are no more tasks than `source` columns.
-    chunks = relayout_chunks(source_colptr, n_tasks)
+    n_budget_tasks, budget_bytes = relayout_tasks_and_budget(n_entries * entry_bytes)
+    # Each task counts the entries of every destination column, so there are no more tasks than entries per column. A
+    # task for each chunk, so there are no more tasks than `source` columns.
+    chunks = relayout_chunks(source_colptr, min(n_budget_tasks, max(1, n_entries ÷ n_destination_columns)))
     n_tasks = length(chunks)
     column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
 
@@ -2131,9 +2130,9 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
         return false
     end
 
-    n_tasks, budget_bytes = relayout_tasks_and_budget(data_bytes)
+    n_budget_tasks, budget_bytes = relayout_tasks_and_budget(data_bytes)
     # A task for each chunk, so there are no more tasks than `destination` rows.
-    chunks = relayout_chunks(0:n_destination_rows, n_tasks)
+    chunks = relayout_chunks(0:n_destination_rows, n_budget_tasks)
     n_tasks = length(chunks)
     column_bytes = n_destination_rows * element_bytes
     band_width = max(1, budget_bytes ÷ (2 * n_tasks * column_bytes))
