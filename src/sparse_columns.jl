@@ -314,7 +314,7 @@ function gathered_rows(matrix::AbstractMatrix, row_indices::AbstractVector{<:Int
     end
 end
 
-# The rows of a sparse `matrix` at the sorted `row_indices`. Each thread appends the stored values it gathers from its
+# The rows of a sparse `matrix` at the sorted `row_indices`. Each worker appends the stored values it gathers from its
 # columns to its own buffers, and the buffers are then copied into the result. If the rows were sorted by an `order`,
 # each column's stored values are renumbered by it as they are gathered, so the result has the rows in the original
 # order.
@@ -325,17 +325,18 @@ function gathered_sorted_rows(
 )::SparseMatrixCSC{T} where {T}
     I = SparseArrays.indtype(matrix)
     n_columns = size(matrix, 2)
-    position_per_stored_per_thread = [I[] for _ in 1:N_TASK_THREADS]
-    value_per_stored_per_thread = [T[] for _ in 1:N_TASK_THREADS]
-    renumbered_per_thread = [Tuple{I, T}[] for _ in 1:N_TASK_THREADS]
-    thread_per_column = Vector{Int}(undef, n_columns)
+    n_workers = max_worker_id(n_columns)
+    position_per_stored_per_worker = [I[] for _ in 1:n_workers]
+    value_per_stored_per_worker = [T[] for _ in 1:n_workers]
+    renumbered_per_worker = [Tuple{I, T}[] for _ in 1:n_workers]
+    worker_per_column = Vector{Int}(undef, n_columns)
     first_stored_per_column = Vector{Int}(undef, n_columns)
     n_stored_per_column = Vector{Int}(undef, n_columns)
 
-    parallel_foreach_column(matrix; name = "gathered_rows") do _, column_index, column
-        thread = threadid()
-        position_per_stored = position_per_stored_per_thread[thread]
-        value_per_stored = value_per_stored_per_thread[thread]
+    parallel_foreach_column(matrix; name = "gathered_rows") do column_position, column_index, column
+        worker_id = current_worker_id(column_position, n_columns)
+        position_per_stored = position_per_stored_per_worker[worker_id]
+        value_per_stored = value_per_stored_per_worker[worker_id]
         first_stored = length(position_per_stored) + 1
         for (position, value) in stored_values_at_sorted_rows(column, row_indices)
             push!(position_per_stored, position)
@@ -347,10 +348,10 @@ function gathered_sorted_rows(
                 view(position_per_stored, stored_range),
                 view(value_per_stored, stored_range),
                 order,
-                renumbered_per_thread[thread],
+                renumbered_per_worker[worker_id],
             )
         end
-        thread_per_column[column_index] = thread
+        worker_per_column[column_index] = worker_id
         first_stored_per_column[column_index] = first_stored
         n_stored_per_column[column_index] = length(position_per_stored) - first_stored + 1
         return nothing
@@ -363,11 +364,11 @@ function gathered_sorted_rows(
     rowval = Vector{I}(undef, colptr[end] - 1)
     nzval = Vector{T}(undef, colptr[end] - 1)
     parallel_loop_wo_rng(1:n_columns; name = "gathered_rows") do column_index
-        thread = thread_per_column[column_index]
+        worker_id = worker_per_column[column_index]
         first_stored = first_stored_per_column[column_index]
         n_stored = n_stored_per_column[column_index]
-        copyto!(rowval, colptr[column_index], position_per_stored_per_thread[thread], first_stored, n_stored)
-        copyto!(nzval, colptr[column_index], value_per_stored_per_thread[thread], first_stored, n_stored)
+        copyto!(rowval, colptr[column_index], position_per_stored_per_worker[worker_id], first_stored, n_stored)
+        copyto!(nzval, colptr[column_index], value_per_stored_per_worker[worker_id], first_stored, n_stored)
         return nothing
     end
     return SparseMatrixCSC(length(row_indices), n_columns, colptr, rowval, nzval)
