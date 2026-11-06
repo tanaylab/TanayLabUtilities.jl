@@ -1025,7 +1025,7 @@ function auc_per_category(
     n_groups = length(category_per_group)
     group_index_per_category =
         Dict(category => group_index for (group_index, category) in enumerate(category_per_group))
-    group_index_per_sample = [group_index_per_category[category] for category in category_per_sample]
+    group_index_per_sample = Int[group_index_per_category[category] for category in category_per_sample]
     n_samples_per_group = zeros(Int, n_groups)
     for group_index in group_index_per_sample
         n_samples_per_group[group_index] += 1

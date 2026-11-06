@@ -96,7 +96,7 @@ function brief(value::Type)::AbstractString
 end
 
 function brief(value::Tuple)::AbstractString
-    return "(" * join([brief(entry) for entry in value], ", ") * ")"
+    return "(" * join(AbstractString[brief(entry) for entry in value], ", ") * ")"
 end
 
 function brief(value::Pair)::AbstractString

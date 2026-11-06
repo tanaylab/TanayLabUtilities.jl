@@ -124,7 +124,7 @@ function do_logged(debug_group, _source_, _module_, definition)
     full_name = "$(function_module).$(function_name)"
 
     has_result = get(inner_definition, :rtype, :Any) != :Nothing
-    arg_names = [parse_arg(arg) for arg in get(outer_definition, :args, [])]
+    arg_names = AbstractString[parse_arg(arg) for arg in get(outer_definition, :args, [])]
     inner_definition[:name] = Symbol(function_name, :_logged)
     function_name = string(function_name)
     outer_definition[:body] = Expr(
@@ -232,7 +232,7 @@ function metafmt(
 end
 
 function pass_args(args; is_named::Bool)::Vector{Union{Expr, Symbol}}
-    return [pass_arg(arg; is_named) for arg in args]  # NOJET
+    return Union{Expr, Symbol}[pass_arg(arg; is_named) for arg in args]
 end
 
 function pass_arg(arg::Symbol; is_named::Bool)::Union{Expr, Symbol}

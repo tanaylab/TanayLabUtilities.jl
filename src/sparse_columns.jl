@@ -326,9 +326,9 @@ function gathered_sorted_rows(
     I = SparseArrays.indtype(matrix)
     n_columns = size(matrix, 2)
     n_workers = max_worker_id(n_columns)
-    position_per_stored_per_worker = [I[] for _ in 1:n_workers]
-    value_per_stored_per_worker = [T[] for _ in 1:n_workers]
-    renumbered_per_worker = [Tuple{I, T}[] for _ in 1:n_workers]
+    position_per_stored_per_worker = Vector{I}[I[] for _ in 1:n_workers]
+    value_per_stored_per_worker = Vector{T}[T[] for _ in 1:n_workers]
+    renumbered_per_worker = Vector{Tuple{I, T}}[Tuple{I, T}[] for _ in 1:n_workers]
     worker_per_column = Vector{Int}(undef, n_columns)
     first_stored_per_column = Vector{Int}(undef, n_columns)
     n_stored_per_column = Vector{Int}(undef, n_columns)

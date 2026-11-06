@@ -509,7 +509,9 @@ function finalize_flameview(;
         end
     end
 
-    saved = [(stack, copy(measurement)) for (stack, measurement) in self_measurements_dict]
+    saved = Tuple{AbstractString, Union{SerialMeasurement, ParallelMeasurement}}[
+        (stack, copy(measurement)) for (stack, measurement) in self_measurements_dict
+    ]
     for (stack, measurement) in saved
         semicolon_index = findlast(';', stack)
         if semicolon_index !== nothing

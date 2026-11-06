@@ -120,7 +120,7 @@ end
 
 # The owners of the worker ids of a new parallel loop.
 function new_owner_per_worker_id()::Vector{WorkerIdOwner}
-    return [WorkerIdOwner() for _ in 1:N_TASK_THREADS]
+    return WorkerIdOwner[WorkerIdOwner() for _ in 1:N_TASK_THREADS]
 end
 
 # Mark the current task as holding the `worker_id` of the current parallel loop, and assert that no other task holds it.
@@ -1213,7 +1213,14 @@ function new_view_column_reader_per_worker(
         new_scratch_per_worker(create_buffer(), create_buffer, matrix_view, n_workers; is_serial)
     end
 
-    return [
+    reader_type = ViewColumnReader{
+        typeof(matrix),
+        eltype(parent_reader_per_worker),
+        typeof(reader_row_indices),
+        typeof(column_indices),
+        eltype(buffer_per_worker),
+    }
+    return reader_type[
         ViewColumnReader(
             matrix,
             parent_reader_per_worker[worker_id],
@@ -1381,7 +1388,7 @@ function new_scratch_per_worker(
     if is_serial
         return fill(first_scratch, n_workers)
     else
-        return [worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
+        return typeof(first_scratch)[worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
     end
 end
 
@@ -1852,7 +1859,7 @@ function relayout_chunks(cumulative_weights::AbstractVector{<:Integer}, n_chunks
     end
     push!(chunk_firsts, n_entries + 1)
     unique!(chunk_firsts)
-    return [
+    return UnitRange{Int}[
         chunk_firsts[chunk_index]:(chunk_firsts[chunk_index + 1] - 1) for chunk_index in 1:(length(chunk_firsts) - 1)
     ]
 end
@@ -2210,7 +2217,7 @@ function fill_dense_relayout_bands!(
 )::Nothing where {Td}
     n_destination_rows = length(destination_values) ÷ n_destination_columns
     n_bands = cld(n_destination_columns, band_width)
-    buffers = [Vector{Td}(undef, band_width * buffer_rows) for _ in 1:n_bands]
+    buffers = Vector{Td}[Vector{Td}(undef, band_width * buffer_rows) for _ in 1:n_bands]
     n_buffered_rows = 0
 
     for destination_row in destination_rows
