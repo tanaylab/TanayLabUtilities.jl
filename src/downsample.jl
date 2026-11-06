@@ -204,7 +204,7 @@ counts are copied as-is, so for them this is identical to calling [`downsample`]
 
 This uses the ordered pivotal method (Deville and Tillé, 1998). It takes `O(N)` time and uses one random number per
 fractional entry. For sparse data, it only examines the non-zero entries. If `output` is not specified, it is
-allocated automatically with an `Int` element type.
+allocated automatically with a `UInt32` element type.
 
 When rounding a `matrix`, then `dims` must be specified to be `1`/`Rows` to separately round each row, or `2`/`Columns`
 to separately round each column.
@@ -248,7 +248,7 @@ function round_counts(
     output::Maybe{AbstractVector{<:Integer}} = nothing,
 )::AbstractVector
     if output === nothing
-        output = similar_array(vector; eltype = Int)
+        output = similar_array(vector; eltype = UInt32)
     end
 
     @assert length(output) == length(vector)
@@ -276,7 +276,7 @@ function round_counts(
     end
 
     if output === nothing
-        output = similar_array(matrix; eltype = Int, default_major_axis = dims)
+        output = similar_array(matrix; eltype = UInt32, default_major_axis = dims)
     else
         @assert size(output) == size(matrix)
         if major_axis(output) !== nothing

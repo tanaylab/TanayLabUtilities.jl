@@ -14,6 +14,11 @@ using StatsBase
 using ..FlameTime
 using ..Types
 
+# The element type of the correlations of values of type `T`: their own float type, or `Float32` for integers.
+function correlation_eltype(::Type{T})::Type{<:AbstractFloat} where {T <: Real}
+    return T <: AbstractFloat ? T : Float32
+end
+
 """
     zero_cor_between_matrix_columns(
         matrix::AbstractMatrix{<:Real};
@@ -33,7 +38,7 @@ zero_cor_between_matrix_columns(m)
 
 # output
 
-4×4 Matrix{Float64}:
+4×4 Matrix{Float32}:
  0.0   0.0   0.0   0.0
  0.0   1.0  -1.0   1.0
  0.0  -1.0   1.0  -1.0
@@ -48,15 +53,16 @@ function zero_cor_between_matrix_columns(
 )::AbstractMatrix{<:AbstractFloat}
     return flame_timed("zero_cor_between_matrix_columns") do
         n_rows, n_columns = size(matrix)
+        T = correlation_eltype(eltype(matrix))
 
         @assert result === nothing || size(result) == (n_columns, n_columns)
-        output = result === nothing ? Matrix{Float64}(undef, n_columns, n_columns) : result
+        output = result === nothing ? Matrix{T}(undef, n_columns, n_columns) : result
 
         @assert scratch_matrix === nothing || size(scratch_matrix) == size(matrix)
-        normalized = scratch_matrix === nothing ? Matrix{Float64}(undef, n_rows, n_columns) : scratch_matrix
+        normalized = scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_columns) : scratch_matrix
 
         @assert scratch_row === nothing || length(scratch_row) == n_columns
-        norms = scratch_row === nothing ? Vector{Float64}(undef, n_columns) : scratch_row
+        norms = scratch_row === nothing ? Vector{T}(undef, n_columns) : scratch_row
 
         for column_index in 1:n_columns
             @views column = matrix[:, column_index]
@@ -107,7 +113,7 @@ zero_cor_between_matrices_columns(m, n)
 
 # output
 
-4×3 Matrix{Float64}:
+4×3 Matrix{Float32}:
  0.0   0.0   0.0
  0.0   1.0  -1.0
  0.0  -1.0   1.0
@@ -127,23 +133,24 @@ function zero_cor_between_matrices_columns(
         n_rows, n_left_columns = size(left_matrix)
         n_right_columns = size(right_matrix, 2)
         @assert size(right_matrix, 1) == n_rows
+        T = correlation_eltype(promote_type(eltype(left_matrix), eltype(right_matrix)))
 
         @assert result === nothing || size(result) == (n_left_columns, n_right_columns)
-        output = result === nothing ? Matrix{Float64}(undef, n_left_columns, n_right_columns) : result
+        output = result === nothing ? Matrix{T}(undef, n_left_columns, n_right_columns) : result
 
         @assert left_scratch_matrix === nothing || size(left_scratch_matrix) == size(left_matrix)
         left_normalized =
-            left_scratch_matrix === nothing ? Matrix{Float64}(undef, n_rows, n_left_columns) : left_scratch_matrix
+            left_scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_left_columns) : left_scratch_matrix
 
         @assert right_scratch_matrix === nothing || size(right_scratch_matrix) == size(right_matrix)
         right_normalized =
-            right_scratch_matrix === nothing ? Matrix{Float64}(undef, n_rows, n_right_columns) : right_scratch_matrix
+            right_scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_right_columns) : right_scratch_matrix
 
         @assert left_scratch_row === nothing || length(left_scratch_row) == n_left_columns
-        left_column_norms = left_scratch_row === nothing ? Vector{Float64}(undef, n_left_columns) : left_scratch_row
+        left_column_norms = left_scratch_row === nothing ? Vector{T}(undef, n_left_columns) : left_scratch_row
 
         @assert right_scratch_row === nothing || length(right_scratch_row) == n_right_columns
-        right_column_norms = right_scratch_row === nothing ? Vector{Float64}(undef, n_right_columns) : right_scratch_row
+        right_column_norms = right_scratch_row === nothing ? Vector{T}(undef, n_right_columns) : right_scratch_row
 
         for column_index in 1:n_left_columns
             @views left_column = left_matrix[:, column_index]
@@ -275,18 +282,19 @@ function zero_cor_between_vector_and_matrix_columns(
     return flame_timed("zero_cor_between_vector_and_matrix_columns") do
         n_rows, n_columns = size(right_matrix)
         @assert length(left_vector) == n_rows
+        T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_matrix)))
 
         @assert result === nothing || length(result) == n_columns
-        output = result === nothing ? Vector{Float64}(undef, n_columns) : result
+        output = result === nothing ? Vector{T}(undef, n_columns) : result
 
         @assert result_scratch === nothing || length(result_scratch) == n_columns
-        right_column_norms = result_scratch === nothing ? Vector{Float64}(undef, n_columns) : result_scratch
+        right_column_norms = result_scratch === nothing ? Vector{T}(undef, n_columns) : result_scratch
 
         @assert left_scratch === nothing || length(left_scratch) == n_rows
-        left_normalized = left_scratch === nothing ? Vector{Float64}(undef, n_rows) : left_scratch
+        left_normalized = left_scratch === nothing ? Vector{T}(undef, n_rows) : left_scratch
 
         @assert right_scratch === nothing || size(right_scratch) == (n_rows, n_columns)
-        right_normalized = right_scratch === nothing ? Matrix{Float64}(undef, n_rows, n_columns) : right_scratch
+        right_normalized = right_scratch === nothing ? Matrix{T}(undef, n_rows, n_columns) : right_scratch
 
         mean_left = sum(left_vector) / n_rows
         left_normalized .= left_vector .- mean_left

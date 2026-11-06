@@ -17,12 +17,12 @@ using ..Types
         first_column::AbstractVector{<:Real},
         second_column::AbstractVector{<:Real};
         yates::Bool = true,
-    )::Matrix{Float64}
+    )::Matrix{Float32}
 
     chi_squared(
         matrix::AbstractMatrix{<:Real};
         yates::Bool = true,
-    )::Matrix{Float64}
+    )::Matrix{Float32}
 
 Compute chi-squared statistics and p-values for 2x2 contingency tables. The two input vectors (or the two columns of
 the input matrix) contain non-negative counts. Each entry defines one 2x2 table together with the column sums:
@@ -74,7 +74,7 @@ function chi_squared(
     first_column::AbstractVector{<:Real},
     second_column::AbstractVector{<:Real};
     yates::Bool = true,
-)::Matrix{Float64}
+)::Matrix{Float32}
     return flame_timed("chi_squared") do
         n_rows = length(first_column)
         @assert length(second_column) == n_rows "vectors must have the same length"
@@ -82,15 +82,15 @@ function chi_squared(
         @assert all(first_column .>= 0) "first vector must contain non-negative counts"
         @assert all(second_column .>= 0) "second vector must contain non-negative counts"
 
-        first_values = LoopVectorization.check_args(first_column) ? first_column : Vector{Float64}(first_column)
-        second_values = LoopVectorization.check_args(second_column) ? second_column : Vector{Float64}(second_column)
+        first_values = LoopVectorization.check_args(first_column) ? first_column : Vector(first_column)
+        second_values = LoopVectorization.check_args(second_column) ? second_column : Vector(second_column)
 
         first_column_sum = Float64(sum(first_values))
         second_column_sum = Float64(sum(second_values))
         n_total = first_column_sum + second_column_sum
         half_n_total = n_total / 2.0
 
-        result = Matrix{Float64}(undef, n_rows, 3)
+        result = Matrix{Float32}(undef, n_rows, 3)
         @views result_chi_squared = result[:, 1]
         @views result_p_values = result[:, 2]
         @views result_fdr = result[:, 3]
@@ -133,7 +133,7 @@ function chi_squared(
         end
 
         order = sortperm(result_p_values)
-        sorted_fdr = Vector{Float64}(undef, n_rows)
+        sorted_fdr = Vector{Float32}(undef, n_rows)
         n_rows_float = Float64(n_rows)
 
         @inbounds for rank in 1:n_rows
@@ -157,7 +157,7 @@ function chi_squared(
     end
 end
 
-function chi_squared(matrix::AbstractMatrix{<:Real}; yates::Bool = true)::Matrix{Float64}
+function chi_squared(matrix::AbstractMatrix{<:Real}; yates::Bool = true)::Matrix{Float32}
     n_columns = size(matrix, 2)
     @assert n_columns == 2 "matrix must have exactly 2 columns, not $(n_columns)"
     @views return chi_squared(matrix[:, 1], matrix[:, 2]; yates)

@@ -59,7 +59,7 @@ import SparseArrays.SparseVectorUnion
         vector::AbstractVector{<:Real},
         p::Real;
         positive::Bool = false,
-        scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        scratch::Maybe{AbstractVector{<:Real}} = nothing,
     )::Float64
 
     sparse_quantile(
@@ -68,7 +68,7 @@ import SparseArrays.SparseVectorUnion
         dims::Maybe{Integer} = nothing,
         positive::Bool = false,
         result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        scratch::Maybe{AbstractVector{<:Real}} = nothing,
         progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
     )::Union{Float64, AbstractVector{<:AbstractFloat}}
@@ -121,7 +121,7 @@ sparse_quantile(matrix, 0.5; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
+3-element Vector{Float32}:
  1.0
  0.5
  1.5
@@ -132,7 +132,7 @@ sparse_quantile([1.0 4.0; 2.0 5.0; 3.0 6.0], 0.5; dims = Rows)
 
 # output
 
-2-element Vector{Float64}:
+2-element Vector{Float32}:
  2.0
  5.0
 ```
@@ -141,7 +141,7 @@ function sparse_quantile(
     vector::AbstractVector{<:Real},
     p::Real;
     positive::Bool = false,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{<:Real}} = nothing,
 )::Float64
     @assert 0 <= p <= 1 "quantile p: $(p) is not in [0, 1]"
     return flame_timed("sparse_quantile") do
@@ -155,7 +155,7 @@ function sparse_quantile(
     dims::Maybe{Integer} = nothing,
     positive::Bool = false,
     result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{<:Real}} = nothing,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Union{Float64, AbstractVector{<:AbstractFloat}}
@@ -176,7 +176,7 @@ end
 
 """
     sparse_quantile!(
-        values::AbstractVector{<:AbstractFloat},
+        values::AbstractVector{<:Real},
         p::Real;
         n_implicit_zero::Integer = 0,
         positive::Bool = false,
@@ -196,7 +196,7 @@ println(sparse_quantile!(values, 0.5; n_implicit_zero = 2))
 ```
 """
 function sparse_quantile!(
-    values::AbstractVector{<:AbstractFloat},
+    values::AbstractVector{<:Real},
     p::Real;
     n_implicit_zero::Integer = 0,
     positive::Bool = false,
@@ -209,7 +209,7 @@ end
     sparse_median(
         vector::AbstractVector{<:Real};
         positive::Bool = false,
-        scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        scratch::Maybe{AbstractVector{<:Real}} = nothing,
     )::Float64
 
     sparse_median(
@@ -217,7 +217,7 @@ end
         dims::Maybe{Integer} = nothing,
         positive::Bool = false,
         result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        scratch::Maybe{AbstractVector{<:Real}} = nothing,
         progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
     )::Union{Float64, AbstractVector{<:AbstractFloat}}
@@ -248,7 +248,7 @@ sparse_median(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
+3-element Vector{Float32}:
  1.0
  0.5
  1.5
@@ -257,7 +257,7 @@ sparse_median(matrix; dims = Rows)
 function sparse_median(
     vector::AbstractVector{<:Real};
     positive::Bool = false,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{<:Real}} = nothing,
 )::Float64
     return flame_timed("sparse_median") do
         return compute_sparse_quantile_of_vector(vector, 0.5; positive, scratch)
@@ -269,7 +269,7 @@ function sparse_median(
     dims::Maybe{Integer} = nothing,
     positive::Bool = false,
     result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{<:Real}} = nothing,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Union{Float64, AbstractVector{<:AbstractFloat}}
@@ -340,9 +340,9 @@ sparse_var(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
- 5.583333333333333
- 3.5833333333333335
+3-element Vector{Float32}:
+ 5.5833335
+ 3.5833333
  8.25
 ```
 """
@@ -401,10 +401,10 @@ sparse_std(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
- 2.362907813126304
- 1.8929694486000912
- 2.8722813232690143
+3-element Vector{Float32}:
+ 2.362908
+ 1.8929694
+ 2.8722813
 ```
 """
 function sparse_std(vector::AbstractVector{<:Real}; corrected::Bool = true)::Float64
@@ -489,7 +489,7 @@ function result_or_new_vector(
     result_length::Integer,
 )::AbstractVector{<:AbstractFloat}
     if result === nothing
-        return Vector{Float64}(undef, result_length)
+        return Vector{Float32}(undef, result_length)
     end
     @assert length(result) == result_length "result length: $(length(result)) is not the expected: $(result_length)"
     return result
@@ -580,7 +580,7 @@ function compute_sparse_quantile_of_vector(
     vector::AbstractVector{<:Real},
     p::Real;
     positive::Bool,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}},
+    scratch::Maybe{AbstractVector{<:Real}},
 )::Float64
     if issparse(vector)
         nonzero_values = nzval(plain_array(vector))
@@ -593,7 +593,7 @@ function compute_sparse_quantile_of_vector(
     end
 
     if scratch === nothing
-        scratch = Vector{Float64}(undef, n_nonzero)
+        scratch = Vector{eltype(nonzero_values)}(undef, n_nonzero)
     else
         @assert length(scratch) >= n_nonzero "scratch length: $(length(scratch)) is below required: $(n_nonzero)"
     end
@@ -607,7 +607,7 @@ function compute_sparse_quantile_of_flat_matrix(
     matrix::AbstractMatrix{<:Real},
     p::Real;
     positive::Bool,
-    scratch::Maybe{AbstractVector{<:AbstractFloat}},
+    scratch::Maybe{AbstractVector{<:Real}},
 )::Float64
     if issparse(matrix)
         nonzero_values = nzval(plain_array(matrix))
@@ -620,7 +620,7 @@ function compute_sparse_quantile_of_flat_matrix(
     end
 
     if scratch === nothing
-        scratch = Vector{Float64}(undef, n_nonzero)
+        scratch = Vector{eltype(nonzero_values)}(undef, n_nonzero)
     else
         @assert length(scratch) >= n_nonzero "scratch length: $(length(scratch)) is below required: $(n_nonzero)"
     end
@@ -636,7 +636,7 @@ function compute_sparse_quantile_of_matrix(
     dims::Integer,
     positive::Bool,
     result::Maybe{AbstractVector{<:AbstractFloat}},
-    scratch::Maybe{AbstractVector{<:AbstractFloat}},
+    scratch::Maybe{AbstractVector{<:Real}},
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::AbstractVector{<:AbstractFloat}
@@ -645,7 +645,7 @@ function compute_sparse_quantile_of_matrix(
     output = result_or_new_vector(result, dims == Rows ? n_columns : n_rows)
 
     if dims == Rows
-        create_buffer = () -> Vector{Float64}(undef, n_rows)
+        create_buffer = () -> Vector{eltype(matrix)}(undef, n_rows)
         buffer_per_worker = new_scratch_per_worker(
             create_buffer(),
             create_buffer,
@@ -691,7 +691,7 @@ function compute_sparse_quantile_of_sparse_rows!(
     n_rows, n_columns = size(matrix)
     column_major_matrix = flip(matrix)
     column_offsets = colptr(column_major_matrix)
-    scratch = Vector{Float64}(nzval(column_major_matrix))
+    scratch = copy(nzval(column_major_matrix))
 
     parallel_loop_wo_rng(1:n_rows; name = "sparse_quantile", progress, progress_chunk) do row_index
         slice_first = Int(column_offsets[row_index])
@@ -715,7 +715,7 @@ function compute_sparse_quantile_of_dense_rows!(
     progress_chunk::Maybe{Integer},
 )::Nothing
     n_rows, n_columns = size(matrix)
-    scratch = Matrix{Float64}(undef, n_columns, n_rows)
+    scratch = Matrix{eltype(matrix)}(undef, n_columns, n_rows)
     transpose!(scratch, matrix)
 
     parallel_loop_wo_rng(1:n_rows; name = "sparse_quantile", progress, progress_chunk) do row_index
@@ -728,7 +728,7 @@ function compute_sparse_quantile_of_dense_rows!(
 end
 
 function sparse_quantile_from_buffer!(
-    buffer::AbstractVector{<:AbstractFloat},
+    buffer::AbstractVector{<:Real},
     n_in_buffer::Integer,
     n_implicit_zero::Integer,
     p::Real;
@@ -810,7 +810,7 @@ end
 end
 
 function value_at_conceptual_position!(
-    buffer::AbstractVector{<:AbstractFloat},
+    buffer::AbstractVector{<:Real},
     position::Integer,
     n_in_buffer::Integer,
     n_negative::Integer,
@@ -826,7 +826,7 @@ function value_at_conceptual_position!(
 end
 
 function values_at_conceptual_positions!(
-    buffer::AbstractVector{<:AbstractFloat},
+    buffer::AbstractVector{<:Real},
     lower_position::Integer,
     upper_position::Integer,
     n_in_buffer::Integer,
@@ -858,12 +858,7 @@ function values_at_conceptual_positions!(
     return (Float64(buffer[lower_buffer_index]), Float64(buffer[upper_buffer_index]))
 end
 
-function quickselect!(
-    buffer::AbstractVector{<:AbstractFloat},
-    target_index::Integer,
-    low::Integer,
-    high::Integer,
-)::Nothing
+function quickselect!(buffer::AbstractVector{<:Real}, target_index::Integer, low::Integer, high::Integer)::Nothing
     @assert low <= target_index <= high
     while low < high
         if high - low < 16
@@ -913,7 +908,7 @@ function quickselect!(
     return nothing
 end
 
-function insertion_sort!(buffer::AbstractVector{<:AbstractFloat}, low::Integer, high::Integer)::Nothing
+function insertion_sort!(buffer::AbstractVector{<:Real}, low::Integer, high::Integer)::Nothing
     @inbounds for outer_index in (low + 1):high
         value = buffer[outer_index]
         inner_index = outer_index - 1

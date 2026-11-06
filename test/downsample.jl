@@ -85,6 +85,11 @@ nested_test("downsample") do
             @test abs(total / n_draws - 0.7) < 0.02
         end
 
+        nested_test("real input gives uint32 counts") do
+            @test eltype(round_counts([0.5, 1.5, 2.0])) == UInt32
+            @test eltype(round_counts([0.5 1.5; 2.0 0.25]; dims = 2)) == UInt32
+        end
+
         nested_test("integer input is copied") do
             values = [3, 0, 5, 1]
             @test round_counts(values) == values

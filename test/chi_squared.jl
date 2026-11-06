@@ -48,28 +48,28 @@ nested_test("chi_squared") do
         x = [10 20; 30 40; 50 60; 5 15; 25 35]
         result = chi_squared(x; yates = true)
         expected = chi2_expected(x; yates = true)
-        @test result ≈ expected atol = 1e-12
+        @test result ≈ expected rtol = 1e-6
     end
 
     nested_test("matches manual reference without Yates") do
         x = [10 20; 30 40; 50 60; 5 15; 25 35]
         result = chi_squared(x; yates = false)
         expected = chi2_expected(x; yates = false)
-        @test result ≈ expected atol = 1e-12
+        @test result ≈ expected rtol = 1e-6
     end
 
     nested_test("integer matrix") do
         x = Int[10 20; 30 40; 50 60]
         result = chi_squared(x)
         expected = chi2_expected(x)
-        @test result ≈ expected atol = 1e-12
+        @test result ≈ expected rtol = 1e-6
     end
 
     nested_test("float matrix") do
         x = Float64[10 20; 30 40; 50 60]
         result = chi_squared(x)
         expected = chi2_expected(x)
-        @test result ≈ expected atol = 1e-12
+        @test result ≈ expected rtol = 1e-6
     end
 
     nested_test("sparse matrix") do
@@ -77,7 +77,7 @@ nested_test("chi_squared") do
         x_sparse = sparse(x_dense)
         result_dense = chi_squared(x_dense)
         result_sparse = chi_squared(x_sparse)
-        @test result_dense ≈ result_sparse atol = 1e-12
+        @test result_dense ≈ result_sparse rtol = 1e-6
     end
 
     nested_test("zero row gives chi2=0, pval=1") do
@@ -127,7 +127,12 @@ nested_test("chi_squared") do
         x = [1_000_000 1_000_100; 500_000 500_100; 10_000_000 9_999_950]
         result = chi_squared(x; yates = false)
         expected = chi2_expected(x; yates = false)
-        @test result ≈ expected atol = 1e-8
+        @test result ≈ expected rtol = 1e-3
+    end
+
+    nested_test("results are float32") do
+        @test eltype(chi_squared(Int[10 20; 30 40; 50 60])) == Float32
+        @test eltype(chi_squared(Float32[10 20; 30 40; 50 60])) == Float32
     end
 
     nested_test("errors on wrong number of columns") do

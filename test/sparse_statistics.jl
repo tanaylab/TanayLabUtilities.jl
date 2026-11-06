@@ -210,6 +210,21 @@ nested_test("sparse_statistics") do
         end
     end
 
+    nested_test("per-slice results are float32") do
+        matrix = Float32[1 2 3 4; 5 6 7 8; 9 10 11 12]
+        for (dims, values) in ((Rows, matrix), (Columns, flip(matrix)))
+            @test eltype(sparse_quantile(values, 0.5; dims)) == Float32
+            @test eltype(sparse_var(values; dims)) == Float32
+            @test eltype(sparse_std(values; dims)) == Float32
+        end
+    end
+
+    nested_test("a scratch may hold integers") do
+        sparse_vector = sparse(UInt32[0, 0, 1, 2, 3])
+        scratch = Vector{UInt32}(undef, nnz(sparse_vector))
+        @test sparse_quantile(sparse_vector, 0.5; scratch) ≈ quantile([0, 0, 1, 2, 3], 0.5)
+    end
+
     nested_test("lazy matrices are read one column at a time") do
         values = Float64[(row + column) % 3 == 0 ? row + column / 10 : 0 for row in 1:9, column in 1:6]
         lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
