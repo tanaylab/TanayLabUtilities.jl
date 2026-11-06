@@ -728,6 +728,15 @@ nested_test("parallel_loops") do
             @test lazy_values.n_scratches[] == 1
             @test length(column_reader_per_worker) == max_worker_id(n_groups)
         end
+
+        nested_test("a matrix materialized while its readers are created") do
+            materializing_values = MaterializingColumnsMatrix(values, Threads.Atomic{Int}(0))
+            column_reader_per_worker = new_column_reader_per_worker(materializing_values; n_positions = 4)
+            @test isconcretetype(eltype(column_reader_per_worker))
+            for column_reader in column_reader_per_worker
+                @test read_column(column_reader, 2) == values[:, 2]
+            end
+        end
     end
 
     nested_test("copy_columns!") do

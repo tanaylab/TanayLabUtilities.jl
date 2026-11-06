@@ -135,6 +135,47 @@ function TanayLabUtilities.ParallelLoops.read_column!(
     return copyto!(scratch, view(matrix.values, :, column_index))
 end
 
+# A lazy matrix which is materialized right after its first column scratch is taken, as if by another task. Like a
+# materialized lazy matrix, it then has no column scratch.
+struct MaterializingColumnsMatrix <: AbstractMatrix{Float64}
+    values::Matrix{Float64}
+    n_scratches::Threads.Atomic{Int}
+end
+
+Base.size(matrix::MaterializingColumnsMatrix) = size(matrix.values)
+
+function Base.getindex(::MaterializingColumnsMatrix, ::Int, ::Int)::Float64  # UNTESTED
+    return error("read a lazy matrix element by element")
+end
+
+function TanayLabUtilities.MatrixLayouts.major_axis(::MaterializingColumnsMatrix)::Maybe{Int8}
+    return Columns
+end
+
+function TanayLabUtilities.ParallelLoops.column_scratch(matrix::MaterializingColumnsMatrix)::Maybe{Vector{Float64}}
+    if Threads.atomic_add!(matrix.n_scratches, 1) == 0
+        return Vector{Float64}(undef, size(matrix, 1))
+    else
+        return nothing
+    end
+end
+
+function TanayLabUtilities.ParallelLoops.read_column!(
+    scratch::Vector{Float64},
+    matrix::MaterializingColumnsMatrix,
+    column_index::Integer,
+)::Vector{Float64}
+    return copyto!(scratch, view(matrix.values, :, column_index))
+end
+
+function TanayLabUtilities.MatrixLayouts.plain_array(
+    matrix::MaterializingColumnsMatrix;
+    flip_as::Maybe{Type} = nothing,  # NOLINT
+    contiguous::Bool = false,  # NOLINT
+)::Matrix{Float64}
+    return matrix.values
+end
+
 # A matrix written one column at a time through `fill_column!`, which counts the columns it writes. Writing it element
 # by element fails.
 struct FilledColumnsMatrix <: AbstractMatrix{Float32}

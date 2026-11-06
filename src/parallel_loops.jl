@@ -1031,7 +1031,11 @@ function new_column_reader_per_worker(
     if scratch !== nothing
         # A lazy matrix is read through its columns, so it is column-major.
         @assert major_axis(canonical_matrix) == Columns
-        return new_lazy_column_reader_per_worker(canonical_matrix, scratch, matrix, n_workers; is_serial)
+        lazy_reader_per_worker =
+            new_lazy_column_reader_per_worker(canonical_matrix, scratch, matrix, n_workers; is_serial)
+        if lazy_reader_per_worker !== nothing
+            return lazy_reader_per_worker
+        end
     end
 
     if major_axis(canonical_matrix) === nothing
@@ -1142,17 +1146,30 @@ function new_parent_column_reader_per_worker(
 end
 
 # The `n_workers` readers of the columns of the `matrix`, whose lazy `canonical_matrix` is read, the first of them using
-# the `scratch`. The `matrix` is reported if the scratch is allocated inside another parallel loop.
+# the `scratch`. The `matrix` is reported if the scratch is allocated inside another parallel loop. Returns `nothing` if
+# the `canonical_matrix` was materialized meanwhile (by another task), so it has no more column scratches.
 function new_lazy_column_reader_per_worker(
     canonical_matrix::AbstractMatrix,
     scratch::Any,
     matrix::AbstractMatrix,
     n_workers::Integer;
     is_serial::Bool,
-)::AbstractVector{<:ColumnReader}
-    create_lazy_reader = () -> LazyColumnReader(matrix, canonical_matrix, column_scratch(canonical_matrix))
+)::Maybe{AbstractVector{<:ColumnReader}}
+    report_scratch_in_parallel_loop(matrix)
     first_reader = LazyColumnReader(matrix, canonical_matrix, scratch)
-    return new_scratch_per_worker(first_reader, create_lazy_reader, matrix, n_workers; is_serial)
+    if is_serial
+        return fill(first_reader, n_workers)
+    end
+    reader_per_worker = Vector{typeof(first_reader)}(undef, n_workers)
+    reader_per_worker[1] = first_reader
+    for worker_id in 2:n_workers
+        worker_scratch = column_scratch(canonical_matrix)
+        if worker_scratch === nothing
+            return nothing
+        end
+        reader_per_worker[worker_id] = LazyColumnReader(matrix, canonical_matrix, worker_scratch)
+    end
+    return reader_per_worker
 end
 
 # The `n_workers` readers of the columns of the `matrix`, whose canonical `matrix_view` is read through the readers of
@@ -1360,6 +1377,17 @@ function new_scratch_per_worker(
     n_workers::Integer;
     is_serial::Bool,
 )::AbstractVector
+    report_scratch_in_parallel_loop(matrix)
+    if is_serial
+        return fill(first_scratch, n_workers)
+    else
+        return [worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
+    end
+end
+
+# Report the `matrix` to the `GLOBAL_INEFFICIENT_ACTION_HANDLER` if its column scratches are allocated inside a parallel
+# loop.
+function report_scratch_in_parallel_loop(matrix::AbstractMatrix)::Nothing
     if is_in_parallel_loop()
         handle_abnormal(GLOBAL_INEFFICIENT_ACTION_HANDLER) do
             return """
@@ -1368,11 +1396,7 @@ function new_scratch_per_worker(
                 """
         end
     end
-    if is_serial
-        return fill(first_scratch, n_workers)
-    else
-        return [worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
-    end
+    return nothing
 end
 
 # Run `visit(position, column_index, column)` for each of the `columns`, reading the column through the reader of the
