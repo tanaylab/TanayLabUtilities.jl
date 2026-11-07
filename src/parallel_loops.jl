@@ -1278,14 +1278,26 @@ function new_view_column_reader_per_worker(
         new_scratch_per_worker(create_buffer(), create_buffer, matrix_view, n_workers; is_serial)
     end
 
-    reader_type = ViewColumnReader{
-        typeof(matrix),
-        eltype(parent_reader_per_worker),
-        typeof(reader_row_indices),
-        typeof(column_indices),
-        eltype(buffer_per_worker),
-    }
-    return reader_type[
+    return new_view_column_readers(
+        matrix,
+        parent_reader_per_worker,
+        reader_row_indices,
+        column_indices,
+        buffer_per_worker,
+        n_workers,
+    )
+end
+
+# The view column reader of each of the `n_workers`, given the parent reader and the buffer of each worker.
+function new_view_column_readers(
+    matrix::M,
+    parent_reader_per_worker::AbstractVector{P},
+    reader_row_indices::R,
+    column_indices::C,
+    buffer_per_worker::AbstractVector{B},
+    n_workers::Integer,
+)::Vector{ViewColumnReader{M, P, R, C, B}} where {M, P, R, C, B}
+    return ViewColumnReader{M, P, R, C, B}[
         ViewColumnReader(
             matrix,
             parent_reader_per_worker[worker_id],
@@ -1443,17 +1455,17 @@ end
 # loop shares the `first_scratch` between all workers. Inside another parallel loop, this allocation is inside that
 # loop, which invokes the `GLOBAL_INEFFICIENT_ACTION_HANDLER`.
 function new_scratch_per_worker(
-    first_scratch::Any,
+    first_scratch::S,
     create_scratch::Function,
     matrix::AbstractMatrix,
     n_workers::Integer;
     is_serial::Bool,
-)::AbstractVector
+)::Vector{S} where {S}
     report_scratch_in_parallel_loop(matrix)
     if is_serial
         return fill(first_scratch, n_workers)
     else
-        return typeof(first_scratch)[worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
+        return S[worker_id == 1 ? first_scratch : create_scratch() for worker_id in 1:n_workers]
     end
 end
 

@@ -323,7 +323,15 @@ function gathered_sorted_rows(
     row_indices::AbstractVector{<:Integer},
     order::Maybe{AbstractVector{<:Integer}},
 )::SparseMatrixCSC{T} where {T}
-    I = SparseArrays.indtype(matrix)
+    return gathered_sorted_rows(matrix, row_indices, order, SparseArrays.indtype(matrix))
+end
+
+function gathered_sorted_rows(
+    matrix::AbstractMatrix{T},
+    row_indices::AbstractVector{<:Integer},
+    order::Maybe{AbstractVector{<:Integer}},
+    ::Type{I},
+)::SparseMatrixCSC{T, I} where {T, I <: Integer}
     n_columns = size(matrix, 2)
     n_workers = max_worker_id(n_columns)
     position_per_stored_per_worker = Vector{I}[I[] for _ in 1:n_workers]
