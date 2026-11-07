@@ -11,6 +11,7 @@ export column_scratch
 export copy_columns!
 export current_worker_id
 export fill_column!
+export filled_vectors_per_worker
 export global_rng_state
 export is_global_rng
 export is_in_parallel_loop
@@ -22,6 +23,7 @@ export parallel_loop_wo_rng
 export read_column
 export read_column!
 export start_hang_watchdog
+export undef_vectors_per_worker
 export with_global_rng
 
 using ..Brief
@@ -76,6 +78,43 @@ The number of per-worker buffers to allocate before a parallel loop of `n_positi
 """
 @inline function max_worker_id(n_positions::Integer)::Int
     return min(n_positions, N_TASK_THREADS)
+end
+
+"""
+    undef_vectors_per_worker(::Type{T}, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+
+A vector of `n_elements` undefined values of type `T` for each of the `n_workers` (see [`max_worker_id`](@ref)).
+
+```jldoctest
+vectors = undef_vectors_per_worker(Float32, 3, 2)
+@assert length(vectors) == 2
+@assert all(vector -> vector isa Vector{Float32} && length(vector) == 3, vectors)
+@assert vectors[1] !== vectors[2]
+
+# output
+
+```
+"""
+function undef_vectors_per_worker(::Type{T}, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+    return Vector{T}[Vector{T}(undef, n_elements) for _ in 1:n_workers]
+end
+
+"""
+    filled_vectors_per_worker(value::T, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+
+A vector of `n_elements` copies of the `value` for each of the `n_workers` (see [`max_worker_id`](@ref)).
+
+```jldoctest
+vectors = filled_vectors_per_worker(UInt32(0), 3, 2)
+@assert vectors == [UInt32[0, 0, 0], UInt32[0, 0, 0]]
+@assert vectors[1] !== vectors[2]
+
+# output
+
+```
+"""
+function filled_vectors_per_worker(value::T, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+    return Vector{T}[fill(value, n_elements) for _ in 1:n_workers]
 end
 
 """

@@ -1435,6 +1435,89 @@ copy_columns!(colptr, rowval, nzval, source)
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
+<code>TanayLabUtilities.ParallelLoops.undef_vectors_per_worker
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">undef_vectors_per_worker(::Type{T}, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+</code>
+</pre>
+<p>A vector of 
+<code>n_elements
+</code> undefined values of type 
+<code>T
+</code> for each of the 
+<code>n_workers
+</code> (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a>).
+</p>
+<pre>
+<code class="language-julia hljs">vectors = undef_vectors_per_worker(Float32, 3, 2)
+@assert length(vectors) == 2
+@assert all(vector -&gt; vector isa Vector{Float32} &amp;&amp; length(vector) == 3, vectors)
+@assert vectors[1] !== vectors[2]
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.filled_vectors_per_worker">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.filled_vectors_per_worker">
+<code>TanayLabUtilities.ParallelLoops.filled_vectors_per_worker
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">filled_vectors_per_worker(value::T, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
+</code>
+</pre>
+<p>A vector of 
+<code>n_elements
+</code> copies of the 
+<code>value
+</code> for each of the 
+<code>n_workers
+</code> (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a>).
+</p>
+<pre>
+<code class="language-julia hljs">vectors = filled_vectors_per_worker(UInt32(0), 3, 2)
+@assert vectors == [UInt32[0, 0, 0], UInt32[0, 0, 0]]
+@assert vectors[1] !== vectors[2]
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.current_worker_id">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.current_worker_id">
 <code>TanayLabUtilities.ParallelLoops.current_worker_id
@@ -1635,6 +1718,12 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.filled_vectors_per_worker">
+<code>TanayLabUtilities.ParallelLoops.filled_vectors_per_worker
+</code>
+</a>
+</li>
+<li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.global_rng_state">
 <code>TanayLabUtilities.ParallelLoops.global_rng_state
 </code>
@@ -1697,6 +1786,12 @@ copy_columns!(colptr, rowval, nzval, source)
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.start_hang_watchdog">
 <code>TanayLabUtilities.ParallelLoops.start_hang_watchdog
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
+<code>TanayLabUtilities.ParallelLoops.undef_vectors_per_worker
 </code>
 </a>
 </li>
