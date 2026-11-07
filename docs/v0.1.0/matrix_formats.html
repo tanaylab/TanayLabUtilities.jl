@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -292,10 +292,10 @@
 <li>To inspect it (element type, sparsity, number of non-zeros, 
 <code>brief
 </code>), use 
-<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.base_array">
-<code>base_array
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.canonical_array">
+<code>canonical_array
 </code>
-</a>. It removes the read-only and named wrappers. It never copies and never reads the data.
+</a>. It removes the read-only and named wrappers, and moves any flip outside the views. It never copies and never reads the data.
 </li>
 <li>To read all of its values, use 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.plain_array">

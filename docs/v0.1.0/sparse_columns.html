@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -415,6 +415,64 @@ destination = Vector{Int}(undef, 1)
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.SparseColumns.gather_sparse_column_at_sorted_rows!">
+<a class="docstring-binding" href="#TanayLabUtilities.SparseColumns.gather_sparse_column_at_sorted_rows!">
+<code>TanayLabUtilities.SparseColumns.gather_sparse_column_at_sorted_rows!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">gather_sparse_column_at_sorted_rows!(
+    destination::AbstractVector,
+    matrix::SparseMatrixCSC,
+    column_index::Integer,
+    row_indices::AbstractVector{&lt;:Integer},
+)::Bool
+
+gather_sparse_column_at_sorted_rows!(
+    destination::AbstractVector,
+    column::SparseArrays.SparseVectorUnion,
+    row_indices::AbstractVector{&lt;:Integer},
+)::Bool
+</code>
+</pre>
+<p>Like 
+<a href="sparse_columns.html#TanayLabUtilities.SparseColumns.gather_sparse_column!">
+<code>gather_sparse_column!
+</code>
+</a>, but doesn&#39;t check that the 
+<code>row_indices
+</code> are sorted in increasing order, with no repetitions. The check reads all of them. A caller that gathers many columns at the same rows checks them once, and then calls this for each column.
+</p>
+<pre>
+<code class="language-julia hljs">using SparseArrays
+using TanayLabUtilities.SparseColumns
+
+matrix = sparse([0 1; 2 0; 3 4])
+row_indices = [2, 3]
+@assert issorted(row_indices; lt = &lt;=)
+destination = Vector{Int}(undef, 2)
+
+@assert gather_sparse_column_at_sorted_rows!(destination, matrix, 1, row_indices)
+@assert destination == [2, 3]
+
+@assert gather_sparse_column_at_sorted_rows!(destination, view(matrix, :, 2), row_indices)
+@assert destination == [0, 4]
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.SparseColumns.gathered_rows">
 <a class="docstring-binding" href="#TanayLabUtilities.SparseColumns.gathered_rows">
 <code>TanayLabUtilities.SparseColumns.gathered_rows
@@ -445,7 +503,7 @@ destination = Vector{Int}(undef, 1)
 <code>matrix
 </code> is read one column at a time. The 
 <code>row_indices
-</code> must have no repetitions. If they aren&#39;t sorted in increasing order, a sparse result has its rows reordered at the end.
+</code> must have no repetitions. If they aren&#39;t sorted in increasing order, the stored values of each sparse column are reordered as they are gathered.
 </p>
 <pre>
 <code class="language-julia hljs">using SparseArrays
@@ -538,6 +596,12 @@ sum_sparse_columns_per_group!(destination, matrix, [1, 3], [[1, 3], [2]])
 <li>
 <a href="sparse_columns.html#TanayLabUtilities.SparseColumns.gather_sparse_column!">
 <code>TanayLabUtilities.SparseColumns.gather_sparse_column!
+</code>
+</a>
+</li>
+<li>
+<a href="sparse_columns.html#TanayLabUtilities.SparseColumns.gather_sparse_column_at_sorted_rows!">
+<code>TanayLabUtilities.SparseColumns.gather_sparse_column_at_sorted_rows!
 </code>
 </a>
 </li>

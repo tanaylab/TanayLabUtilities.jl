@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -246,7 +246,7 @@
 </summary>
 <section>
 <div>
-<p>Functions for finding duplicate values.
+<p>Functions for finding duplicate or equal values.
 </p>
 </div>
 </section>
@@ -322,6 +322,49 @@ true
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.Duplicates.is_equal_array">
+<a class="docstring-binding" href="#TanayLabUtilities.Duplicates.is_equal_array">
+<code>TanayLabUtilities.Duplicates.is_equal_array
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">is_equal_array(left::AbstractArray, right::AbstractArray)::Bool
+</code>
+</pre>
+<p>Whether the 
+<code>left
+</code> and 
+<code>right
+</code> arrays are equal. This is 
+<code>left == right
+</code>, except that an array is always equal to itself, even if it contains 
+<code>NaN
+</code> values. Comparing an array with itself takes no time, while 
+<code>==
+</code> compares all the elements, even of the same array.
+</p>
+<pre>
+<code class="language-julia hljs">using TanayLabUtilities.Duplicates
+
+values = [1.0, NaN]
+(is_equal_array(values, values), is_equal_array(values, copy(values)), is_equal_array([1, 2], [1, 2]))
+
+# output
+
+(true, false, true)
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -340,6 +383,12 @@ true
 <li>
 <a href="duplicates.html#TanayLabUtilities.Duplicates.indices_of_duplicates">
 <code>TanayLabUtilities.Duplicates.indices_of_duplicates
+</code>
+</a>
+</li>
+<li>
+<a href="duplicates.html#TanayLabUtilities.Duplicates.is_equal_array">
+<code>TanayLabUtilities.Duplicates.is_equal_array
 </code>
 </a>
 </li>

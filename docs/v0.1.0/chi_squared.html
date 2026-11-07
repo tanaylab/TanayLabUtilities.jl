@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -269,12 +269,12 @@
     first_column::AbstractVector{&lt;:Real},
     second_column::AbstractVector{&lt;:Real};
     yates::Bool = true,
-)::Matrix{Float64}
+)::Matrix{Float32}
 
 chi_squared(
     matrix::AbstractMatrix{&lt;:Real};
     yates::Bool = true,
-)::Matrix{Float64}
+)::Matrix{Float32}
 </code>
 </pre>
 <p>Compute chi-squared statistics and p-values for 2x2 contingency tables. The two input vectors (or the two columns of the input matrix) contain non-negative counts. Each entry defines one 2x2 table together with the column sums:

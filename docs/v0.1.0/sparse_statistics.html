@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -443,7 +443,7 @@ println(aucs)
 <code class="language-julia hljs">sparse_median(
     vector::AbstractVector{&lt;:Real};
     positive::Bool = false,
-    scratch::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{&lt;:Real}} = nothing,
 )::Float64
 
 sparse_median(
@@ -451,7 +451,7 @@ sparse_median(
     dims::Maybe{Integer} = nothing,
     positive::Bool = false,
     result::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
-    scratch::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{&lt;:Real}} = nothing,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Union{Float64, AbstractVector{&lt;:AbstractFloat}}
@@ -516,7 +516,7 @@ sparse_median(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
+3-element Vector{Float32}:
  1.0
  0.5
  1.5
@@ -543,7 +543,7 @@ sparse_median(matrix; dims = Rows)
     vector::AbstractVector{&lt;:Real},
     p::Real;
     positive::Bool = false,
-    scratch::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{&lt;:Real}} = nothing,
 )::Float64
 
 sparse_quantile(
@@ -552,7 +552,7 @@ sparse_quantile(
     dims::Maybe{Integer} = nothing,
     positive::Bool = false,
     result::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
-    scratch::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    scratch::Maybe{AbstractVector{&lt;:Real}} = nothing,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Union{Float64, AbstractVector{&lt;:AbstractFloat}}
@@ -720,7 +720,7 @@ sparse_quantile(matrix, 0.5; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
+3-element Vector{Float32}:
  1.0
  0.5
  1.5
@@ -731,7 +731,7 @@ sparse_quantile(matrix, 0.5; dims = Rows)
 
 # output
 
-2-element Vector{Float64}:
+2-element Vector{Float32}:
  2.0
  5.0
 </code>
@@ -754,7 +754,7 @@ sparse_quantile(matrix, 0.5; dims = Rows)
 <div>
 <pre>
 <code class="language-julia hljs">sparse_quantile!(
-    values::AbstractVector{&lt;:AbstractFloat},
+    values::AbstractVector{&lt;:Real},
     p::Real;
     n_implicit_zero::Integer = 0,
     positive::Bool = false,
@@ -852,10 +852,10 @@ sparse_std(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
- 2.362907813126304
- 1.8929694486000912
- 2.8722813232690143
+3-element Vector{Float32}:
+ 2.362908
+ 1.8929694
+ 2.8722813
 </code>
 </pre>
 </div>
@@ -1010,9 +1010,9 @@ sparse_var(matrix; dims = Rows)
 
 # output
 
-3-element Vector{Float64}:
- 5.583333333333333
- 3.5833333333333335
+3-element Vector{Float32}:
+ 5.5833335
+ 3.5833333
  8.25
 </code>
 </pre>

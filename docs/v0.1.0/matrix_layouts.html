@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -669,7 +669,7 @@ ERROR: invalid matrix axis: 3
 <code>ReadOnlyArray
 </code> and/or 
 <code>NamedArray
-</code> to cancel out an internal flip wrapper.
+</code> to cancel out an internal flip wrapper. A view of a flipped matrix flips to the view of the matrix.
 </p>
 <div class="admonition is-info" id="Note-f80986a87f301fa9">
 <header class="admonition-header">Note
@@ -794,9 +794,9 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 </article>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.MatrixLayouts.base_array">
-<a class="docstring-binding" href="#TanayLabUtilities.MatrixLayouts.base_array">
-<code>TanayLabUtilities.MatrixLayouts.base_array
+<summary id="TanayLabUtilities.MatrixLayouts.canonical_array">
+<a class="docstring-binding" href="#TanayLabUtilities.MatrixLayouts.canonical_array">
+<code>TanayLabUtilities.MatrixLayouts.canonical_array
 </code>
 </a> — 
 <span class="docstring-category">Function
@@ -805,15 +805,69 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">base_array(array::AbstractArray)::AbstractArray
+<code class="language-julia hljs">canonical_array(array::AbstractArray; flip_as::Maybe{Type} = nothing)::AbstractArray
 </code>
 </pre>
-<p>Return the simple base array of an wrapped array, as long as this array is index by the same integer indices. This removes the read-only and named wrappers. It never copies and never reads the data. See 
+<p>Return the 
+<code>array
+</code> in a canonical form, which has the same values at the same indices. It never copies and never reads the data. See 
 <a href="matrix_formats.html#TanayLabUtilities.MatrixFormats">
 <code>MatrixFormats
 </code>
 </a> for when to use which function.
 </p>
+<ul>
+<li>Read-only and named wrappers are removed. A DiskArrays view becomes the 
+<code>SubArray
+</code> it wraps.
+</li>
+<li>A flip is a 
+<code>Transpose
+</code>, an 
+<code>Adjoint
+</code>, or a 
+<code>PermutedDimsArray
+</code> that swaps the dimensions. There is at most one flip, and it is the outermost wrapper. A view of a flip becomes a flip of a view. Two flips cancel out. A 
+<code>PermutedDimsArray
+</code> that keeps the dimensions is removed.
+</li>
+<li>By default, the flip is the one 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.flip">
+<code>flip
+</code>
+</a> uses: a 
+<code>Transpose
+</code> for numbers, and a 
+<code>PermutedDimsArray
+</code> otherwise. Set 
+<code>flip_as
+</code> to 
+<code>Transpose
+</code>, 
+<code>PermutedDimsArray
+</code> or 
+<code>Adjoint
+</code> (for real numbers) to get a specific one.
+</li>
+</ul>
+<pre>
+<code class="language-julia hljs">using LinearAlgebra
+
+matrix = [1 2 3; 4 5 6]
+@assert canonical_array(read_only_array(matrix)) === matrix
+@assert canonical_array(PermutedDimsArray(transpose(matrix), (2, 1))) === matrix
+
+canonical = canonical_array(view(transpose(matrix), 2:3, 1:2))
+@assert canonical isa Transpose
+@assert parent(parent(canonical)) === matrix
+@assert canonical == view(transpose(matrix), 2:3, 1:2)
+
+@assert canonical_array(transpose(matrix); flip_as = PermutedDimsArray) isa PermutedDimsArray
+
+# output
+
+</code>
+</pre>
 </div>
 </section>
 </details>
@@ -833,7 +887,7 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 <pre>
 <code class="language-julia hljs">plain_array(
     array::AbstractArray;
-    transposed_as::Maybe{Type} = nothing,
+    flip_as::Maybe{Type} = nothing,
     contiguous::Bool = false,
 )::AbstractArray
 </code>
@@ -848,7 +902,7 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 <code>SparseVector
 </code>), a strided view of an 
 <code>Array
-</code>, or a transpose of either. It may share the storage of the 
+</code>, or a flip of either. It may share the storage of the 
 <code>array
 </code>, so it must not be modified. See 
 <a href="matrix_formats.html#TanayLabUtilities.MatrixFormats">
@@ -856,17 +910,17 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 </code>
 </a> for when to use which function.
 </p>
-<p>Read-only and named wrappers are removed without copying. A strided view is kept, since code reads it efficiently. Set 
+<p>The 
+<code>array
+</code> is first put in its 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.canonical_array">
+<code>canonical_array
+</code>
+</a> form. This removes read-only and named wrappers without copying. A strided view is kept, since code reads it efficiently. Set 
 <code>contiguous
 </code> to copy a view with gaps, for code that needs contiguous memory (e.g. HDF5 writers).
 </p>
-<p>A transpose (
-<code>Transpose
-</code>, the 
-<code>Adjoint
-</code> of a real matrix, or a 
-<code>PermutedDimsArray
-</code> that swaps the dimensions) is never copied. Instead its plain parent is wrapped again. By default this is the same wrapper 
+<p>A flip is never copied. Instead its plain parent is flipped again. By default this is the same wrapper 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.flip">
 <code>flip
 </code>
@@ -875,7 +929,7 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 </code> for numbers, and a 
 <code>PermutedDimsArray
 </code> otherwise. Set 
-<code>transposed_as
+<code>flip_as
 </code> to 
 <code>Transpose
 </code>, 
@@ -889,7 +943,7 @@ base = SparseMatrixCSC([0.0 1.0 2.0; 3.0 4.0 0.0])
 <pre>
 <code class="language-julia hljs">matrix = [1 2; 3 4]
 @assert plain_array(read_only_array(matrix)) === matrix
-@assert parent(plain_array(transpose(matrix); transposed_as = PermutedDimsArray)) === matrix
+@assert parent(plain_array(transpose(matrix); flip_as = PermutedDimsArray)) === matrix
 
 vector = [1, 2, 3, 4, 5]
 @assert plain_array(view(vector, 1:2:5)) isa SubArray
@@ -931,6 +985,50 @@ vector = [1, 2, 3, 4, 5]
 @assert is_contiguous_array(view(matrix, :, 2:3))
 @assert !is_contiguous_array(view(matrix, 1, :))
 @assert !is_contiguous_array(transpose(matrix))
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MatrixLayouts.is_costly_to_read">
+<a class="docstring-binding" href="#TanayLabUtilities.MatrixLayouts.is_costly_to_read">
+<code>TanayLabUtilities.MatrixLayouts.is_costly_to_read
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">is_costly_to_read(array::AbstractArray)::Bool
+</code>
+</pre>
+<p>Whether reading all the values of the 
+<code>array
+</code> is costly, so code that doesn&#39;t need them (e.g. 
+<a href="brief.html#TanayLabUtilities.Brief.brief">
+<code>brief
+</code>
+</a>) should avoid reading them. This is 
+<code>false
+</code> by default. It is 
+<code>true
+</code> for a DiskArrays array, which reads its values from storage on demand, and for a view or a wrapper of a costly array. A lazy array type (which reads its data on demand) may add a method, which returns 
+<code>true
+</code> until its data is in memory.
+</p>
+<pre>
+<code class="language-julia hljs">DiskArrays = TanayLabUtilities.MatrixLayouts.DiskArrays
+
+@assert !is_costly_to_read(rand(3, 4))
+@assert is_costly_to_read(view(transpose(DiskArrays.TestTypes.AccessCountDiskArray(rand(3, 4))), 1:2, :))
 
 # output
 
@@ -1039,7 +1137,7 @@ relayout!(destination::AbstractMatrix, source::NamedMatrix)::NamedMatrix
 <code>destination
 </code> is memory-mapped to a file, especially on a network file system. The passes use up to 
 <code>nthreads()
-</code> tasks, as many as the budget allows.
+</code> tasks, as many as the budget allows, and no more than they have work for.
 </p>
 <div class="admonition is-info" id="Note-baf23ab14252bc0f">
 <header class="admonition-header">Note
@@ -1514,8 +1612,8 @@ for matrix: 2 x 3 x Int64 in Columns (Dense)
 </a>
 </li>
 <li>
-<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.base_array">
-<code>TanayLabUtilities.MatrixLayouts.base_array
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.canonical_array">
+<code>TanayLabUtilities.MatrixLayouts.canonical_array
 </code>
 </a>
 </li>
@@ -1534,6 +1632,12 @@ for matrix: 2 x 3 x Int64 in Columns (Dense)
 <li>
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.is_contiguous_array">
 <code>TanayLabUtilities.MatrixLayouts.is_contiguous_array
+</code>
+</a>
+</li>
+<li>
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.is_costly_to_read">
+<code>TanayLabUtilities.MatrixLayouts.is_costly_to_read
 </code>
 </a>
 </li>

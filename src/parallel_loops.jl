@@ -11,6 +11,8 @@ export column_scratch
 export copy_columns!
 export current_worker_id
 export fill_column!
+export global_rng_state
+export is_global_rng
 export is_in_parallel_loop
 export max_worker_id
 export new_column_reader_per_worker
@@ -20,6 +22,7 @@ export parallel_loop_wo_rng
 export read_column
 export read_column!
 export start_hang_watchdog
+export with_global_rng
 
 using ..Brief
 using ..Types
@@ -565,8 +568,7 @@ Any other loop starts no more workers than positions, and its workers exit when 
 The caller is responsible for the scratch contract. Each thread runs one task at a time, so under a sticky top-level
 `:static`/`:greedy_sticky` the body of the nested loop has a stable `threadid()`. However, the caller runs some of the
 positions in its own task, in the middle of its own outer iteration, so per-thread scratch indexed by inner `threadid()`
-must not be the scratch of the outer iteration. The caller keeps its own flame stack and its own `default_rng()` state
-across the positions it runs.
+must not be the scratch of the outer iteration. The caller keeps its own flame stack across the positions it runs.
 
 The `name` is used for [`flame_timed`](@ref) for the whole loop. If the loop is parallel, the whole loop is a line in
 the serial flame file, and each iteration is a line in the parallel flame file. The serial file therefore gives a view
@@ -579,8 +581,8 @@ range `1:n`, `order` must be `nothing`, and we throttle calls to the progress ba
 
 !!! note
 
-    The code inside the loop body should not use any random number generation. Use [`parallel_loop_with_rng`](@ref) if
-    random number generation is needed.
+    The loop body must not use random number generation. This is asserted for each iteration, and for the caller at the
+    end of the loop. Use [`parallel_loop_with_rng`](@ref) if random number generation is needed.
 
 ```jldoctest
 using Random
@@ -640,6 +642,17 @@ function parallel_loop_wo_rng(
     else
         @assert !startswith(name, ".") || length(flame_stack_names) > 0
         (startswith(name, ".") ? flame_stack_names[end] * name : name, join(flame_stack_names, ";"))
+    end
+
+    caller_rng_state = global_rng_state()
+
+    # A body must not draw from its task's random generator. Its draws would depend on which positions the task runs,
+    # and so on the threads.
+    @inline function checked_body(index::Integer)::Nothing
+        rng_state = global_rng_state()
+        body(index)
+        @assert global_rng_state() == rng_state "the body of the loop: $(loop_name) used the random generator"
+        return nothing
     end
 
     # A loop nested in another parallel loop runs serially, without its own progress. With `nested`, its caller runs it
@@ -715,7 +728,7 @@ function parallel_loop_wo_rng(
                 try
                     with_worker_ids(base_private_storage, nothing) do
                         for position in 1:n_index_positions
-                            body(iteration_indices[position])
+                            checked_body(iteration_indices[position])
                             advance_progress(position)
                         end
                     end
@@ -744,7 +757,7 @@ function parallel_loop_wo_rng(
 
                     with_worker_ids(index_private_storage, owner_per_worker_id) do
                         flame_timed(loop_name) do
-                            body(iteration_indices[position])
+                            checked_body(iteration_indices[position])
                             advance_progress(position)
                             return nothing
                         end
@@ -754,22 +767,20 @@ function parallel_loop_wo_rng(
                 end
 
                 if is_helped_nested_loop
-                    # The caller runs positions in its own task. It keeps its own flame stack and random generator.
+                    # The caller runs positions in its own task. It keeps its own flame stack.
                     @inline function caller_iteration_body(position::Integer)::Nothing
                         saved_flame_stack = base_private_storage[:flame_stack]
-                        saved_rng = copy(default_rng())
                         try
                             base_private_storage[:flame_stack] = [base_flame_stack]
                             with_worker_ids(base_private_storage, owner_per_worker_id) do
                                 flame_timed(loop_name) do
-                                    body(iteration_indices[position])
+                                    checked_body(iteration_indices[position])
                                     advance_progress(position)
                                     return nothing
                                 end
                             end
                         finally
                             base_private_storage[:flame_stack] = saved_flame_stack
-                            copy!(default_rng(), saved_rng)
                         end
                         return nothing
                     end
@@ -798,7 +809,30 @@ function parallel_loop_wo_rng(
         next!(loop_progress; step = length(indices) % progress_chunk)
     end
 
+    @assert global_rng_state() == caller_rng_state "the loop: $(loop_name) changed the caller's random generator"
     return nothing
+end
+
+"""
+    global_rng_state()::NTuple{4, UInt64}
+
+The state of the current task's `default_rng()` which its draws come from, read without allocating. Comparing it
+before and after some code tells whether the code drew from the global random generator. It doesn't change when the
+task spawns another task (which updates a separate part of the state, to seed the spawned task).
+"""
+function global_rng_state()::NTuple{4, UInt64}
+    task = current_task()
+    return (task.rngState0, task.rngState1, task.rngState2, task.rngState3)
+end
+
+"""
+    is_global_rng(value::Any)::Bool
+
+Whether the `value` is the global random generator, that is, the current task's `default_rng()`. Code given it draws
+from the global generator.
+"""
+function is_global_rng(value::Any)::Bool
+    return value isa TaskLocalRNG
 end
 
 """
@@ -817,10 +851,10 @@ end
     )::Nothing
 
 Run the `body` in parallel, passing it the iteration `index` and a separate `rng` that is seeded to a reproducible
-state regardless of the allocation of tasks to threads. A copy of this `rng` is given to each iteration, after being
-reset to `seed + index` for reproducibility. If no `seed` is specified, it is just sampled `rng` before the loop starts.
-If the `rng` isn't given, then this uses (and sets for each iteration) the `default_rng()`. In this case passing it to
-the body is redundant but is still done for consistency.
+state regardless of the allocation of tasks to threads. Each iteration gets a copy of the given `rng` (or a new
+`Xoshiro` if none is given), seeded to `seed + index`. If no `seed` is specified, it is sampled from a copy of the `rng`
+(or of the `default_rng()`) before the loop starts. The body must draw only from the `rng` it is given; as in
+[`parallel_loop_wo_rng`](@ref), it is asserted that the loop doesn't change the `default_rng()` of any task.
 
 The `policy` is one of those of [`parallel_loop_wo_rng`](@ref). If it is `:serial`, then the loop is not run in parallel
 (useful for debugging).
@@ -833,9 +867,8 @@ accounting. The body still receives the same `indices[order[k]]` value at each s
 If this is invoked from inside another parallel loop and `nested` is `false` (the default), `policy` is ignored and
 the loop is executed serially. This makes functions safe to compose: parallel at the top level, serial when called
 from inside another parallel loop. Pass `nested = true` to have the caller run the loop with the help of the idle
-workers of the top-level loop - see [`parallel_loop_wo_rng`](@ref) for how, and for the scratch contract. The caller
-keeps its own `default_rng()` state, even though the positions it runs reseed it. A loop that contains `nested` loops
-declares `nesting = true`, as in [`parallel_loop_wo_rng`](@ref).
+workers of the top-level loop - see [`parallel_loop_wo_rng`](@ref) for how, and for the scratch contract. A loop that
+contains `nested` loops declares `nesting = true`, as in [`parallel_loop_wo_rng`](@ref).
 
 The `name` is used for [`flame_timed`](@ref) for the whole loop. If the loop is parallel, the whole loop is a line in
 the serial flame file, and each iteration is a line in the parallel flame file. The serial file therefore gives a view
@@ -868,8 +901,8 @@ end
 
 function collect_default_rng()::Vector{Float64}
     results = zeros(Float64, size)
-    parallel_loop_with_rng(1:size; seed = 123456, policy = :dynamic) do index, _
-        return results[index] = rand()
+    parallel_loop_with_rng(1:size; seed = 123456, policy = :dynamic) do index, rng
+        return results[index] = rand(rng)
     end
     @assert results[1] != results[2]
     return results
@@ -896,20 +929,52 @@ function parallel_loop_with_rng(
 )::Nothing
     @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
 
-    loop_seed = seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed
+    loop_seed = seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed  # NOFLOSS
 
     parallel_loop_wo_rng(indices; name, policy, order, weights, nesting, nested, progress) do index
         if rng === nothing
-            iteration_rng = default_rng()
+            iteration_rng = Xoshiro(loop_seed + index)
         else
             iteration_rng = copy(rng)
+            Random.seed!(iteration_rng, loop_seed + index)
         end
-        Random.seed!(iteration_rng, loop_seed + index)
         body(index, iteration_rng)
         return nothing
     end
 
     return nothing
+end
+
+"""
+    with_global_rng(action::Function, rng::AbstractRNG)::Any
+
+Invoke the `action` with the current task's `default_rng()` seeded from the `rng`, and return its result. Afterwards,
+the `default_rng()` is restored to its state before the call, even if the `action` failed. This makes reproducible a
+library function which draws from the global generator instead of taking one as a parameter.
+
+This may be used in the body of [`parallel_loop_with_rng`](@ref), giving it the iteration's `rng`. Each task has its own
+`default_rng()`, and the body leaves it as it found it.
+
+```jldoctest
+using Random
+
+first_draw = with_global_rng(() -> rand(), MersenneTwister(1))
+second_draw = with_global_rng(() -> rand(), MersenneTwister(1))
+@assert first_draw == second_draw
+
+# output
+
+```
+"""
+function with_global_rng(action::Function, rng::AbstractRNG)::Any
+    global_rng = default_rng()  # NOFLOSS
+    global_rng_state = copy(global_rng)
+    try
+        Random.seed!(global_rng, rand(rng, UInt64))
+        return action()
+    finally
+        copy!(global_rng, global_rng_state)
+    end
 end
 
 """

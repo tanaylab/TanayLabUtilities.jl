@@ -5,11 +5,11 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>Old Linux Mmap · TanayLabUtilities.jl v0.1.0
+<title>Memory Mappings · TanayLabUtilities.jl v0.1.0
 </title>
-<meta name="title" content="Old Linux Mmap · TanayLabUtilities.jl v0.1.0"/>
-<meta property="og:title" content="Old Linux Mmap · TanayLabUtilities.jl v0.1.0"/>
-<meta property="twitter:title" content="Old Linux Mmap · TanayLabUtilities.jl v0.1.0"/>
+<meta name="title" content="Memory Mappings · TanayLabUtilities.jl v0.1.0"/>
+<meta property="og:title" content="Memory Mappings · TanayLabUtilities.jl v0.1.0"/>
+<meta property="twitter:title" content="Memory Mappings · TanayLabUtilities.jl v0.1.0"/>
 <meta name="description" content="Documentation for TanayLabUtilities.jl v0.1.0."/>
 <meta property="og:description" content="Documentation for TanayLabUtilities.jl v0.1.0."/>
 <meta property="twitter:description" content="Documentation for TanayLabUtilities.jl v0.1.0."/>
@@ -165,7 +165,7 @@
 </a>
 </li>
 <li class="is-active">
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 <ul class="internal">
 <li>
@@ -201,13 +201,13 @@
 <nav class="breadcrumb">
 <ul class="is-hidden-mobile">
 <li class="is-active">
-<a href="old_linux_mmap.html">Old Linux Mmap
+<a href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 </ul>
 <ul class="is-hidden-tablet">
 <li class="is-active">
-<a href="old_linux_mmap.html">Old Linux Mmap
+<a href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 </ul>
@@ -226,19 +226,19 @@
 </div>
 </header>
 <article class="content" id="documenter-page">
-<h1 id="Old-Linux-Mmap">
-<a class="docs-heading-anchor" href="#Old-Linux-Mmap">Old Linux Mmap
+<h1 id="Memory-Mappings">
+<a class="docs-heading-anchor" href="#Memory-Mappings">Memory Mappings
 </a>
-<a id="Old-Linux-Mmap-1">
+<a id="Memory-Mappings-1">
 </a>
-<a class="docs-heading-anchor-permalink" href="#Old-Linux-Mmap" title="Permalink">
+<a class="docs-heading-anchor-permalink" href="#Memory-Mappings" title="Permalink">
 </a>
 </h1>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.OldLinuxMmap">
-<a class="docstring-binding" href="#TanayLabUtilities.OldLinuxMmap">
-<code>TanayLabUtilities.OldLinuxMmap
+<summary id="TanayLabUtilities.MemoryMappings">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings">
+<code>TanayLabUtilities.MemoryMappings
 </code>
 </a> — 
 <span class="docstring-category">Module
@@ -246,19 +246,9 @@
 </summary>
 <section>
 <div>
-<p>(Very partially) mitigate old Linux kernels memory mapping issues.
+<p>Memory-map files with small pages.
 </p>
-<p>Linux kernels prior to 5.7 serialize page faults from multiple threads of the same process. Which means that if we memory map a file, and different threads access different pages, triggering page faults, all the IO related code becomes serial, which butchers performance.
-</p>
-<p>A very partial and unsatisfactory workaround is to have the file in a RAM disk, and also pre-populate the page table when mapping the file. There&#39;s no I/O and serially pre-populating the page table is faster than doing this in the middle of the parallel code.
-</p>
-<p>Of course this requires enough RAM so that having the files in a RAM disk (e.g. 
-<code>/dev/shm
-</code>) is practical, and also requires manually copying the files back from/to a real disk if they need to be persistent, so this workaround only works when the stars are in alignment.
-</p>
-<p>However, if you are stuck with an ancient Linux kernel, this can dramatically increase performance of multi-threaded code that uses memory mapping (specifically, 
-<code>Metacells
-</code> code). Given 5.7 was released in 2020 and will be end-of-life in 2029, and large institute IT departments sometimes use ancient kernel versions until the last possible moment, we should probably be able to delete this module in 2030. Sigh.
+<p>A page fault reads at least its whole page. Linux may back a mapping with 2 MB transparent huge pages, so an access of a few bytes would read 2 MB. This defeats the point of memory-mapping a large file, which is to read only the bytes that are used. So every mapping made here turns off transparent huge pages.
 </p>
 </div>
 </section>
@@ -266,9 +256,9 @@
 </article>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.OldLinuxMmap.mmap_with_small_pages">
-<a class="docstring-binding" href="#TanayLabUtilities.OldLinuxMmap.mmap_with_small_pages">
-<code>TanayLabUtilities.OldLinuxMmap.mmap_with_small_pages
+<summary id="TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
+<code>TanayLabUtilities.MemoryMappings.mmap_with_small_pages
 </code>
 </a> — 
 <span class="docstring-category">Function
@@ -278,22 +268,60 @@
 <div>
 <pre>
 <code class="language-julia hljs">mmap_with_small_pages(
-    io::IO,
+    path::AbstractString,
     ::Type{ArrayT},
-    dims::Union{Integer, Tuple{Vararg{Integer}}},
-    offset::Integer;
-    grow::Bool = true,
-    shared::Bool = true,
+    dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
+    offset::Integer = 0;
+    mode::AbstractString = &quot;r&quot;,
+    reserved_bytes::Maybe{Integer} = nothing,
+)::ArrayT where {T, ArrayT &lt;: Array{T}}
+
+mmap_with_small_pages(
+    io::IOStream,
+    ::Type{ArrayT},
+    dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
+    offset::Integer = 0;
+    reserved_bytes::Maybe{Integer} = nothing,
 )::ArrayT where {T, ArrayT &lt;: Array{T}}
 </code>
 </pre>
-<p>Call 
-<code>Mmap.mmap
-</code> with the given arguments and, on Linux, immediately disable Transparent Huge Pages on the returned region via 
-<code>madvise(MADV_NOHUGEPAGE)
-</code>. Use this in place of 
-<code>Mmap.mmap
-</code> when you rely on demand paging to load only the specific bytes an access actually touches: without disabling THP, Linux can promote consecutive 4 KiB pages into 2 MiB huge pages, turning a single-byte access into a 2 MiB fault and defeating the lazy-load benefit of memory mapping a large file.
+<p>Memory-map an array of 
+<code>dims
+</code> elements from a file, starting 
+<code>offset
+</code> bytes into it. If 
+<code>dims
+</code> is 
+<code>nothing
+</code>, the array is a vector of the rest of the file. The file is given by its 
+<code>path
+</code>, and opened in the 
+<code>mode
+</code> (
+<code>&quot;r&quot;
+</code> or 
+<code>&quot;r+&quot;
+</code>), or as an open 
+<code>io
+</code>. The 
+<code>io
+</code> form avoids opening the file again, when mapping several parts of an open file. The mapping never grows the file, and turns off transparent huge pages. It is unmapped when the array is garbage collected.
+</p>
+<p>If 
+<code>reserved_bytes
+</code> is given, the array is a 
+<code>Vector{UInt8}
+</code> of 
+<code>reserved_bytes
+</code> of address space. The first 
+<code>dims
+</code> bytes of the file are mapped at its start, and the rest can&#39;t be accessed until 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.remap_with_small_pages!">
+<code>remap_with_small_pages!
+</code>
+</a> maps more of the file there. The 
+<code>offset
+</code> must be zero.
 </p>
 </div>
 </section>
@@ -301,9 +329,9 @@
 </article>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.OldLinuxMmap.mmap_populate_if_old_linux_ramdisk">
-<a class="docstring-binding" href="#TanayLabUtilities.OldLinuxMmap.mmap_populate_if_old_linux_ramdisk">
-<code>TanayLabUtilities.OldLinuxMmap.mmap_populate_if_old_linux_ramdisk
+<summary id="TanayLabUtilities.MemoryMappings.remap_with_small_pages!">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.remap_with_small_pages!">
+<code>TanayLabUtilities.MemoryMappings.remap_with_small_pages!
 </code>
 </a> — 
 <span class="docstring-category">Function
@@ -312,27 +340,22 @@
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">mmap_populate_if_old_linux_ramdisk(
-    path::AbstractString,
-    ::Type{ArrayT},
-    size::Union{Integer, Tuple{&lt;:Integer, &lt;:Integer}},
-    mode::AbstractString
-)::ArrayT where {ArrayT &lt;: Array}
+<code class="language-julia hljs">remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::Integer)::Nothing
 </code>
 </pre>
-<p>Similar to 
-<code>mmap
-</code> but pre-populate the page table if in Linux, the kernel is older than 5.7, and the 
-<code>file
-</code> is in a RAM disk. The 
-<code>mode
-</code> must be either 
-<code>r
-</code> or 
-<code>r+
-</code>. Mapping is always done with 
-<code>grow = false
-</code>.
+<p>Map the first 
+<code>n_bytes
+</code> of the file 
+<code>io
+</code> at the start of the 
+<code>array
+</code>, which 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
+<code>mmap_with_small_pages
+</code>
+</a> returned with 
+<code>reserved_bytes
+</code>. This makes the array access more of a grown file, or less of a shrunk one. The address of the array doesn&#39;t change.
 </p>
 </div>
 </section>
@@ -348,20 +371,20 @@
 </h2>
 <ul>
 <li>
-<a href="old_linux_mmap.html#TanayLabUtilities.OldLinuxMmap">
-<code>TanayLabUtilities.OldLinuxMmap
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings">
+<code>TanayLabUtilities.MemoryMappings
 </code>
 </a>
 </li>
 <li>
-<a href="old_linux_mmap.html#TanayLabUtilities.OldLinuxMmap.mmap_populate_if_old_linux_ramdisk">
-<code>TanayLabUtilities.OldLinuxMmap.mmap_populate_if_old_linux_ramdisk
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
+<code>TanayLabUtilities.MemoryMappings.mmap_with_small_pages
 </code>
 </a>
 </li>
 <li>
-<a href="old_linux_mmap.html#TanayLabUtilities.OldLinuxMmap.mmap_with_small_pages">
-<code>TanayLabUtilities.OldLinuxMmap.mmap_with_small_pages
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.remap_with_small_pages!">
+<code>TanayLabUtilities.MemoryMappings.remap_with_small_pages!
 </code>
 </a>
 </li>

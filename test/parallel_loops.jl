@@ -201,6 +201,108 @@ nested_test("parallel_loops") do
         @test progress.counter == n_items
     end
 
+    nested_test("random generators") do
+        policies = (:serial, :static, :greedy_sticky, :greedy, :dynamic)
+
+        function failure_message(loop::Function)::String
+            try
+                loop()
+            catch exception
+                return sprint(showerror, exception)
+            end
+            return ""
+        end
+
+        nested_test("a body without a generator can't draw random numbers") do
+            for policy in policies
+                @test contains(
+                    failure_message(() -> parallel_loop_wo_rng(_ -> (rand(); nothing), 1:8; policy)),
+                    "used the random generator",
+                )
+            end
+        end
+
+        nested_test("a body with a generator can't draw from the global one") do
+            for policy in policies, rng in (nothing, Random.Xoshiro(1))
+                @test contains(
+                    failure_message(() -> parallel_loop_with_rng((_, _) -> (rand(); nothing), 1:8; policy, rng)),
+                    "used the random generator",
+                )
+            end
+        end
+
+        nested_test("the draws don't depend on the policy or the caller's generator") do
+            draws_per_policy = Dict{Symbol, Vector{Float64}}()
+            for policy in policies
+                Random.seed!(policy == :serial ? 1 : 2)
+                draws = zeros(Float64, 8)
+                parallel_loop_with_rng(1:8; policy, seed = 123) do index, rng
+                    draws[index] = rand(rng)
+                    return nothing
+                end
+                draws_per_policy[policy] = draws
+            end
+            @test allunique(draws_per_policy[:serial])
+            @test all(draws == draws_per_policy[:serial] for draws in values(draws_per_policy))
+        end
+
+        nested_test("the caller's generator is left as it was") do
+            for policy in policies
+                next_draw = rand(copy(Random.default_rng()), UInt64)
+                parallel_loop_with_rng(1:8; policy) do _, rng
+                    rand(rng)
+                    return nothing
+                end
+                @test rand(copy(Random.default_rng()), UInt64) == next_draw
+            end
+        end
+
+        nested_test("global draws come from the given generator") do
+            next_draw = rand(copy(Random.default_rng()), UInt64)
+            first_draw = with_global_rng(() -> rand(UInt64), Random.Xoshiro(1))
+            second_draw = with_global_rng(() -> rand(UInt64), Random.Xoshiro(1))
+            @test first_draw == second_draw
+            @test rand(copy(Random.default_rng()), UInt64) == next_draw
+        end
+
+        nested_test("global draws in a loop come from the iteration's generator") do
+            draws_per_policy = Dict{Symbol, Vector{UInt64}}()
+            for policy in policies
+                draws = zeros(UInt64, 8)
+                parallel_loop_with_rng(1:8; policy, seed = 123) do index, rng
+                    draws[index] = with_global_rng(() -> rand(UInt64), rng)
+                    return nothing
+                end
+                draws_per_policy[policy] = draws
+            end
+            @test allunique(draws_per_policy[:serial])
+            @test all(draws == draws_per_policy[:serial] for draws in values(draws_per_policy))
+        end
+
+        nested_test("the global generator state changes only by drawing from it") do
+            rng_state = global_rng_state()
+            rand(copy(Random.default_rng()))
+            @test global_rng_state() == rng_state
+            rand()
+            @test global_rng_state() != rng_state
+        end
+
+        nested_test("only the default generator is the global one") do
+            @test is_global_rng(Random.default_rng())
+            @test !is_global_rng(Random.Xoshiro(1))
+            @test !is_global_rng(nothing)
+        end
+
+        nested_test("the global generator is restored after a failure") do
+            next_draw = rand(copy(Random.default_rng()), UInt64)
+            @test_throws "failed action" with_global_rng(Random.Xoshiro(1)) do
+                rand()
+                return error("failed action")
+            end
+            @test rand(copy(Random.default_rng()), UInt64) == next_draw
+        end
+    end
+
     nested_test("nested loops") do
         # Busy-wait, so that a position takes long enough for idle workers to join.
         function busy_wait(n_ns::Integer)::Nothing
@@ -302,13 +404,12 @@ nested_test("parallel_loops") do
         nested_test("the caller keeps its random generator") do
             is_kept_per_outer = fill(false, n_outer)
             parallel_loop_wo_rng(1:n_outer; nesting = true) do outer_index
-                Random.seed!(outer_index)
-                expected = rand(copy(Random.default_rng()))
+                next_draw = rand(copy(Random.default_rng()), UInt64)
                 parallel_loop_with_rng(1:n_inner; nested = true) do _, rng
                     rand(rng)
                     return nothing
                 end
-                is_kept_per_outer[outer_index] = rand() == expected
+                is_kept_per_outer[outer_index] = rand(copy(Random.default_rng()), UInt64) == next_draw
                 return nothing
             end
             @test all(is_kept_per_outer)

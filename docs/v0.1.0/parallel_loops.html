@@ -173,7 +173,7 @@
 </a>
 </li>
 <li>
-<a class="tocitem" href="old_linux_mmap.html">Old Linux Mmap
+<a class="tocitem" href="memory_mappings.html">Memory Mappings
 </a>
 </li>
 <li>
@@ -272,6 +272,7 @@
     policy::Symbol = :greedy_sticky,
     order::Maybe{AbstractVector{&lt;:Integer}} = nothing,
     weights::Maybe{AbstractVector{&lt;:Integer}} = nothing,
+    nesting::Bool = false,
     nested::Bool = false,
     progress::Maybe{AbstractProgress} = nothing,
 )::Nothing
@@ -281,11 +282,11 @@
 <code>body
 </code> in parallel, passing it the iteration 
 <code>index
-</code>. A parallel loop runs one worker task per thread, started by 
+</code>. A parallel loop runs a worker task per thread, up to one per position, started by 
 <code>@threads
 </code> with the 
 <code>policy
-</code>. The 
+</code>. A loop of a single position (or none) runs it in the caller&#39;s task. The 
 <code>policy
 </code> is one of:
 </p>
@@ -329,11 +330,7 @@
 </code> - run the loop on the calling thread (useful for debugging).
 </li>
 </ul>
-<p>Without an 
-<code>order
-</code> (or 
-<code>weights
-</code>), each claim takes a guided chunk of the remaining positions, which shrinks towards the end of the loop. With one, each claim takes a single position, keeping the order.
+<p>Each claim takes a single position, so the positions are claimed in their order.
 </p>
 <p>If 
 <code>order
@@ -405,6 +402,14 @@
 <code>policy
 </code> is ignored. This balances the work of an outer loop whose iterations differ a lot in size: the last, heavy iterations get the help of the threads that are done with the rest.
 </p>
+<p>Only a loop that declares 
+<code>nesting = true
+</code> keeps such idle workers: it starts a worker for each thread (even for a single position), and a worker with no positions of its own left helps the open nested loops until the loop is done. Any other loop starts no more workers than positions, and its workers exit when they run out of positions. So a 
+<code>nested
+</code> loop must be inside a loop that declares 
+<code>nesting
+</code> (this is asserted). A loop can&#39;t be both.
+</p>
 <p>The caller is responsible for the scratch contract. Each thread runs one task at a time, so under a sticky top-level 
 <code>:static
 </code>/
@@ -413,9 +418,7 @@
 <code>threadid()
 </code>. However, the caller runs some of the positions in its own task, in the middle of its own outer iteration, so per-thread scratch indexed by inner 
 <code>threadid()
-</code> must not be the scratch of the outer iteration. The caller keeps its own flame stack and its own 
-<code>default_rng()
-</code> state across the positions it runs.
+</code> must not be the scratch of the outer iteration. The caller keeps its own flame stack across the positions it runs.
 </p>
 <p>The 
 <code>name
@@ -441,13 +444,13 @@
 <code>progress_chunk
 </code>.
 </p>
-<div class="admonition is-info" id="Note-e37bb17db76583e4">
+<div class="admonition is-info" id="Note-3330ce2cf8b37ce2">
 <header class="admonition-header">Note
-<a class="admonition-anchor" href="#Note-e37bb17db76583e4" title="Permalink">
+<a class="admonition-anchor" href="#Note-3330ce2cf8b37ce2" title="Permalink">
 </a>
 </header>
 <div class="admonition-body">
-<p>The code inside the loop body should not use any random number generation. Use 
+<p>The loop body must not use random number generation. This is asserted for each iteration, and for the caller at the end of the loop. Use 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_with_rng">
 <code>parallel_loop_with_rng
 </code>
@@ -494,9 +497,11 @@ end
     body::Function,
     indices::AbstractVector{&lt;:Integer};
     name::AbstractString = &quot;.loop&quot;,
-    policy::Symbol = :greedy,
+    policy::Symbol = :greedy_sticky,
     order::Maybe{AbstractVector{&lt;:Integer}} = nothing,
     weights::Maybe{AbstractVector{&lt;:Integer}} = nothing,
+    nesting::Bool = false,
+    nested::Bool = false,
     progress::Maybe{AbstractProgress} = nothing,
     seed::Maybe{Integer} = nothing,
     rng::Maybe{AbstractRNG} = nothing
@@ -509,19 +514,27 @@ end
 <code>index
 </code> and a separate 
 <code>rng
-</code> that is seeded to a reproducible state regardless of the allocation of tasks to threads. A copy of this 
+</code> that is seeded to a reproducible state regardless of the allocation of tasks to threads. Each iteration gets a copy of the given 
 <code>rng
-</code> is given to each iteration, after being reset to 
+</code> (or a new 
+<code>Xoshiro
+</code> if none is given), seeded to 
 <code>seed + index
-</code> for reproducibility. If no 
+</code>. If no 
 <code>seed
-</code> is specified, it is just sampled 
+</code> is specified, it is sampled from a copy of the 
 <code>rng
-</code> before the loop starts. If the 
-<code>rng
-</code> isn&#39;t given, then this uses (and sets for each iteration) the 
+</code> (or of the 
 <code>default_rng()
-</code>. In this case passing it to the body is redundant but is still done for consistency.
+</code>) before the loop starts. The body must draw only from the 
+<code>rng
+</code> it is given; as in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
+<code>parallel_loop_wo_rng
+</code>
+</a>, it is asserted that the loop doesn&#39;t change the 
+<code>default_rng()
+</code> of any task.
 </p>
 <p>The 
 <code>policy
@@ -561,9 +574,15 @@ end
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
 <code>parallel_loop_wo_rng
 </code>
-</a> for how, and for the scratch contract. The caller keeps its own 
-<code>default_rng()
-</code> state, even though the positions it runs reseed it.
+</a> for how, and for the scratch contract. A loop that contains 
+<code>nested
+</code> loops declares 
+<code>nesting = true
+</code>, as in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
+<code>parallel_loop_wo_rng
+</code>
+</a>.
 </p>
 <p>The 
 <code>name
@@ -607,8 +626,8 @@ end
 
 function collect_default_rng()::Vector{Float64}
     results = zeros(Float64, size)
-    parallel_loop_with_rng(1:size; seed = 123456, policy = :dynamic) do index, _
-        return results[index] = rand()
+    parallel_loop_with_rng(1:size; seed = 123456, policy = :dynamic) do index, rng
+        return results[index] = rand(rng)
     end
     @assert results[1] != results[2]
     return results
@@ -620,6 +639,109 @@ end
 
 </code>
 </pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.with_global_rng">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.with_global_rng">
+<code>TanayLabUtilities.ParallelLoops.with_global_rng
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">with_global_rng(action::Function, rng::AbstractRNG)::Any
+</code>
+</pre>
+<p>Invoke the 
+<code>action
+</code> with the current task&#39;s 
+<code>default_rng()
+</code> seeded from the 
+<code>rng
+</code>, and return its result. Afterwards, the 
+<code>default_rng()
+</code> is restored to its state before the call, even if the 
+<code>action
+</code> failed. This makes reproducible a library function which draws from the global generator instead of taking one as a parameter.
+</p>
+<p>This may be used in the body of 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_with_rng">
+<code>parallel_loop_with_rng
+</code>
+</a>, giving it the iteration&#39;s 
+<code>rng
+</code>. Each task has its own 
+<code>default_rng()
+</code>, and the body leaves it as it found it.
+</p>
+<pre>
+<code class="language-julia hljs">using Random
+
+first_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
+second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
+@assert first_draw == second_draw
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.global_rng_state">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.global_rng_state">
+<code>TanayLabUtilities.ParallelLoops.global_rng_state
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">global_rng_state()::NTuple{4, UInt64}
+</code>
+</pre>
+<p>The state of the current task&#39;s 
+<code>default_rng()
+</code> which its draws come from, read without allocating. Comparing it before and after some code tells whether the code drew from the global random generator. It doesn&#39;t change when the task spawns another task (which updates a separate part of the state, to seed the spawned task).
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.is_global_rng">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.is_global_rng">
+<code>TanayLabUtilities.ParallelLoops.is_global_rng
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">is_global_rng(value::Any)::Bool
+</code>
+</pre>
+<p>Whether the 
+<code>value
+</code> is the global random generator, that is, the current task&#39;s 
+<code>default_rng()
+</code>. Code given it draws from the global generator.
+</p>
 </div>
 </section>
 </details>
@@ -644,9 +766,11 @@ end
     contiguous::Bool = false,
     name::AbstractString = &quot;.columns&quot;,
     policy::Symbol = :greedy_sticky,
-    weights::Maybe{AbstractVector{&lt;:Integer}} = nothing,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
+    nesting::Bool = false,
+    nested::Bool = false,
+    column_reader_per_worker::Maybe{AbstractVector{&lt;:ColumnReader}} = nothing,
 )::Nothing
 </code>
 </pre>
@@ -704,25 +828,31 @@ end
 </code>
 </a>, so all of it is never held in memory.
 </p>
-<p>A view of some of the rows and columns of a matrix (e.g., by a mask) is read through the columns of its parent. Only the parent&#39;s columns in the view are read, and a view of a lazy matrix is never held in memory either. A dense column of a view of some of the rows is a view of the parent&#39;s column. A sparse one is a 
+<p>A view of some of the rows and columns of plain storage or of a lazy matrix (e.g., by a mask) is read through the columns of its parent. Only the parent&#39;s columns in the view are read, and a view of a lazy matrix is never held in memory either. A dense column of a view of some of the rows is a view of the parent&#39;s column. A sparse one is a 
 <code>SparseVector
-</code> holding the parent&#39;s stored values in these rows. This needs the rows to be increasing. A sparse view of rows in any other order is read through 
+</code> holding the parent&#39;s stored values in these rows. The rows may be in any order, but a sparse view of repeated rows is read through 
 <code>plain_array
-</code>.
+</code>. So is a view of any other matrix (e.g. a transpose), which copies only the entries of the view.
 </p>
-<p>Any other matrix is read once through 
+<p>A 
+<code>BitMatrix
+</code> is read through views of its columns. Any other matrix is read once through 
 <code>plain_array
 </code>, which copies nothing for plain storage, read-only and named wrappers, and strided views. A matrix stored in rows (e.g. a transpose) is read against the grain, which invokes the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
 <code>GLOBAL_INEFFICIENT_ACTION_HANDLER
 </code>
-</a>. A sparse one is relayouted to columns first.
+</a>. A sparse one is relayouted to columns first. So is a flip of a lazy matrix (or of a view), which is relayouted through its columns, so all of it is never held in memory twice. A matrix without a layout (one that isn&#39;t strided) is copied, which also invokes the handler.
 </p>
 <p>Set 
 <code>contiguous
 </code> to copy each column with gaps (of a strided view or of a transpose) into a buffer, for code that needs contiguous memory.
 </p>
-<p>Buffers are allocated before the loop, one per thread, and dropped after it. They are indexed by 
+<p>Buffers are allocated before the loop, one per worker (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a>), and dropped after it. A loop of more columns than threads indexes them by 
 <code>threadid()
 </code>, so the 
 <code>policy
@@ -736,25 +866,45 @@ end
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
 <code>parallel_loop_wo_rng
 </code>
-</a>) and allocates a single buffer. Since this allocates inside the other loop, it invokes the 
+</a>) and allocates a single buffer. If it is 
+<code>nested
+</code>, the idle threads help it, and it allocates a buffer per worker. Either way, this allocates inside the other loop, so it invokes the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
 <code>GLOBAL_INEFFICIENT_ACTION_HANDLER
 </code>
 </a>.
 </p>
-<p>For a sparse matrix, the 
-<code>weights
-</code> default to the number of stored values in each of the 
+<p>A loop that runs this many times over the same 
+<code>matrix
+</code> (e.g. once per group of columns) can create the readers once with 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<code>new_column_reader_per_worker
+</code>
+</a>, and pass them as 
+<code>column_reader_per_worker
+</code>. These must be readers of this 
+<code>matrix
+</code>, created for the same 
+<code>policy
+</code> and 
+<code>nested
+</code>, and for at least as many positions as there are 
 <code>columns
-</code>, unless a 
-<code>progress_chunk
-</code> is given. The 
-<code>weights
-</code>, the 
+</code>, and 
+<code>contiguous
+</code> is then ignored. A 
+<code>nested
+</code> loop given readers created before the other loop allocates nothing. The caller runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
+</p>
+<p>The columns are visited in order, one at a time. So a destination written in column order (e.g. a packed matrix) holds few columns at a time, and lazy or memory-mapped data is read from start to end. The 
 <code>name
 </code>, the 
 <code>policy
 </code>, the 
+<code>nesting
+</code> and 
+<code>nested
+</code> flags, the 
 <code>progress
 </code> and the 
 <code>progress_chunk
@@ -799,9 +949,9 @@ end
 <code class="language-julia hljs">abstract type ColumnReader end
 </code>
 </pre>
-<p>Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each thread needs its own reader, from 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_thread">
-<code>new_column_reader_per_thread
+<p>Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each worker of the loop needs its own reader, from 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<code>new_column_reader_per_worker
 </code>
 </a>. The columns are read by 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_column">
@@ -815,9 +965,9 @@ end
 </article>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.ParallelLoops.new_column_reader_per_thread">
-<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.new_column_reader_per_thread">
-<code>TanayLabUtilities.ParallelLoops.new_column_reader_per_thread
+<summary id="TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<code>TanayLabUtilities.ParallelLoops.new_column_reader_per_worker
 </code>
 </a> — 
 <span class="docstring-category">Function
@@ -826,10 +976,12 @@ end
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">new_column_reader_per_thread(
+<code class="language-julia hljs">new_column_reader_per_worker(
     matrix::AbstractMatrix;
     contiguous::Bool = false,
     policy::Symbol = :greedy_sticky,
+    nested::Bool = false,
+    n_positions::Integer,
 )::AbstractVector{&lt;:ColumnReader}
 </code>
 </pre>
@@ -839,11 +991,21 @@ end
 </code>
 </a> of the 
 <code>matrix
-</code> for each thread, indexed by 
-<code>threadid()
-</code>, for a parallel loop with the 
+</code> for each worker of a parallel loop of 
+<code>n_positions
+</code> with the 
 <code>policy
-</code>. This is useful when each iteration of the loop reads several columns, e.g. the columns of one group. The 
+</code>: there are 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a>
+<code>(n_positions)
+</code> of them, indexed by 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>current_worker_id
+</code>
+</a>. This is useful when each iteration of the loop reads several columns, e.g. the columns of one group. The 
 <code>matrix
 </code> and the 
 <code>contiguous
@@ -861,11 +1023,19 @@ end
 <code>:static
 </code> or 
 <code>:serial
-</code>). If the loop runs serially, all threads share one reader. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the 
+</code>). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs serially, unless it is 
+<code>nested
+</code> (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
+<code>parallel_loop_wo_rng
+</code>
+</a>). Set 
+<code>nested
+</code> for the readers of such a loop. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
 <code>GLOBAL_INEFFICIENT_ACTION_HANDLER
 </code>
-</a>.
+</a>. To avoid this, create them before the other loop.
 </p>
 <pre>
 <code class="language-julia hljs">using SparseArrays
@@ -873,9 +1043,9 @@ end
 matrix = sparse([0 1 2; 3 0 4])
 columns_per_group = [[1, 3], [2]]
 n_stored_per_group = zeros(Int, 2)
-column_reader_per_thread = new_column_reader_per_thread(matrix)
+column_reader_per_worker = new_column_reader_per_worker(matrix; n_positions = 2)
 parallel_loop_wo_rng(1:2) do group_index
-    column_reader = column_reader_per_thread[Threads.threadid()]
+    column_reader = column_reader_per_worker[current_worker_id(group_index, 2)]
     for column_index in columns_per_group[group_index]
         n_stored_per_group[group_index] += length(nonzeros(read_column(column_reader, column_index)))
     end
@@ -1111,7 +1281,7 @@ copy_columns!(
 <code>SparseMatrixCSC
 </code>, whose own vectors are used). The 
 <code>source
-</code> must be sparse too. Its stored values are written after the first 
+</code> must be sparse too. It may be a view of a sparse matrix, or a row-major one, which is relayouted first. Its stored values are written after the first 
 <code>nnz_offset
 </code> stored values of the 
 <code>destination
@@ -1127,7 +1297,15 @@ copy_columns!(
 <code>destination
 </code> fills all of its 
 <code>colptr
-</code>.
+</code>. The 
+<code>colptr
+</code> is written first. Then the stored values of each column are written by one 
+<code>copyto!
+</code> into the 
+<code>rowval
+</code> and one into the 
+<code>nzval
+</code>, so a destination that streams its writes gets each column as a whole.
 </p>
 <p>The 
 <code>destination
@@ -1182,6 +1360,152 @@ copy_columns!(colptr, rowval, nzval, source)
 <code>parallel_loop_with_rng
 </code>
 </a>.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<code>TanayLabUtilities.ParallelLoops.N_TASK_THREADS
+</code>
+</a> — 
+<span class="docstring-category">Constant
+</span>
+</summary>
+<section>
+<div>
+<p>The number of threads that run tasks: those of the interactive and of the default thread pools, whose ids are 
+<code>1:N_TASK_THREADS
+</code>. An array of per-thread data, indexed by 
+<code>threadid()
+</code>, has this length. Julia also has threads that never run tasks (those of the garbage collector), so 
+<code>maxthreadid()
+</code> is about twice as large. This is set when the package is loaded.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.max_worker_id">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>TanayLabUtilities.ParallelLoops.max_worker_id
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">max_worker_id(n_positions::Integer)::Int
+</code>
+</pre>
+<p>The number of per-worker buffers to allocate before a parallel loop of 
+<code>n_positions
+</code>, for use with 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>current_worker_id
+</code>
+</a>. This is the number of positions if there are no more than 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<code>N_TASK_THREADS
+</code>
+</a>, and 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<code>N_TASK_THREADS
+</code>
+</a> otherwise.
+</p>
+<pre>
+<code class="language-julia hljs">@assert max_worker_id(1) == 1
+@assert max_worker_id(1_000_000) == N_TASK_THREADS
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.current_worker_id">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>TanayLabUtilities.ParallelLoops.current_worker_id
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">current_worker_id(position::Integer, n_positions::Integer)::Int
+</code>
+</pre>
+<p>The index of the per-worker buffer (allocated for 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a> workers) to use in a parallel loop of 
+<code>n_positions
+</code>, in the iteration at the 
+<code>position
+</code>. This is the position in 
+<code>1:n_positions
+</code>, not the value of the iteration&#39;s index. If there are no more positions than 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<code>N_TASK_THREADS
+</code>
+</a>, each position has its own buffer. Otherwise, each thread has its own buffer, so the task using it must not move to another thread (use a sticky policy, and don&#39;t yield while using the buffer).
+</p>
+<p>Inside a parallel loop, the task holds the worker id until the end of its iteration. It is asserted that no other task holds the same worker id of the same loop at the same time.
+</p>
+<pre>
+<code class="language-julia hljs">@assert current_worker_id(1, 1) == 1
+@assert 1 &lt;= current_worker_id(2, 3) &lt;= max_worker_id(3)
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.start_hang_watchdog">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.start_hang_watchdog">
+<code>TanayLabUtilities.ParallelLoops.start_hang_watchdog
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">start_hang_watchdog(; idle_seconds::Real = 60, check_seconds::Real = 5)::Timer
+</code>
+</pre>
+<p>Start a watchdog for hangs, e.g. of a task waiting for a wake-up that never comes. Every 
+<code>check_seconds
+</code>, it samples the CPU time of the process. If this grows by less than 1% of the elapsed time for 
+<code>idle_seconds
+</code>, the process looks hung. The watchdog then prints to 
+<code>stderr
+</code> the state of the open nested parallel loops, and the backtraces of all the tasks. It prints once per stall, and again only after the process works and then stalls again. Close the returned 
+<code>Timer
+</code> to stop it.
+</p>
+<p>This is for tests and long runs. A process that waits on purpose (e.g. an interactive session) looks hung too.
 </p>
 </div>
 </section>
@@ -1263,6 +1587,12 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
+<code>TanayLabUtilities.ParallelLoops.N_TASK_THREADS
+</code>
+</a>
+</li>
+<li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.ColumnReader">
 <code>TanayLabUtilities.ParallelLoops.ColumnReader
 </code>
@@ -1293,8 +1623,26 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>TanayLabUtilities.ParallelLoops.current_worker_id
+</code>
+</a>
+</li>
+<li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.fill_column!">
 <code>TanayLabUtilities.ParallelLoops.fill_column!
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.global_rng_state">
+<code>TanayLabUtilities.ParallelLoops.global_rng_state
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.is_global_rng">
+<code>TanayLabUtilities.ParallelLoops.is_global_rng
 </code>
 </a>
 </li>
@@ -1305,8 +1653,14 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_thread">
-<code>TanayLabUtilities.ParallelLoops.new_column_reader_per_thread
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>TanayLabUtilities.ParallelLoops.max_worker_id
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<code>TanayLabUtilities.ParallelLoops.new_column_reader_per_worker
 </code>
 </a>
 </li>
@@ -1337,6 +1691,18 @@ copy_columns!(colptr, rowval, nzval, source)
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_column!">
 <code>TanayLabUtilities.ParallelLoops.read_column!
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.start_hang_watchdog">
+<code>TanayLabUtilities.ParallelLoops.start_hang_watchdog
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.with_global_rng">
+<code>TanayLabUtilities.ParallelLoops.with_global_rng
 </code>
 </a>
 </li>
