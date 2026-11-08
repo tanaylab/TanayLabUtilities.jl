@@ -28,6 +28,7 @@ module SparseStatistics
 
 export auc_per_category
 export auc_per_group!
+export rolling_quantile!
 export sparse_median
 export sparse_quantile
 export sparse_quantile!
@@ -203,6 +204,104 @@ function sparse_quantile!(
 )::Float64
     @assert 0 <= p <= 1 "quantile p: $(p) is not in [0, 1]"
     return sparse_quantile_from_buffer!(values, length(values), n_implicit_zero, p; positive)
+end
+
+"""
+    rolling_quantile!(
+        results::AbstractVector{<:Real},
+        values::AbstractVector{<:Real},
+        p::Real;
+        window_size::Integer,
+        scratch::AbstractVector{<:Real},
+    )::Nothing
+
+Set each of the `results` to the `p`-quantile (`0 <= p <= 1`) of the window of `window_size` `values` around it, as
+[`sparse_quantile!`](@ref) computes it. The window of an entry has `div(window_size - 1, 2)` values before it. The first
+and last entries, whose window would go past the ends of the `values`, get the quantile of the first or last full
+window. If there are no more `values` than `window_size`, all the `results` are the quantile of all of them. The
+`scratch` holds at least `window_size` values. This allocates nothing.
+
+```jldoctest
+results = zeros(5)
+rolling_quantile!(results, [5.0, 1.0, 4.0, 2.0, 3.0], 0.5; window_size = 3, scratch = zeros(3))
+println(results)
+
+# output
+
+[4.0, 4.0, 2.0, 3.0, 3.0]
+```
+"""
+function rolling_quantile!(
+    results::AbstractVector{<:Real},
+    values::AbstractVector{<:Real},
+    p::Real;
+    window_size::Integer,
+    scratch::AbstractVector{<:Real},
+)::Nothing
+    @assert window_size > 1
+    @assert length(results) == length(values)
+    @assert length(scratch) >= window_size
+
+    n_values = length(values)
+    if n_values <= window_size
+        @views scratch_values = scratch[1:n_values]
+        scratch_values .= values
+        fill!(results, sparse_quantile!(scratch_values, p))
+        return nothing
+    end
+
+    # The window's values are kept sorted. Each step removes the value which leaves the window and inserts the one which
+    # enters it.
+    @views sorted_window = scratch[1:window_size]
+    for index in 1:window_size
+        insert_sorted!(sorted_window, index - 1, values[index])
+    end
+
+    n_before_center = div(window_size - 1, 2)
+    n_after_center = window_size - n_before_center - 1
+    results[1 + n_before_center] = quantile_of_sorted(sorted_window, p)
+    for first_index in 2:(n_values - window_size + 1)
+        leaving_value = values[first_index - 1]
+        entering_value = values[first_index + window_size - 1]
+        if !isequal(leaving_value, entering_value)
+            leaving_index = searchsortedfirst(sorted_window, leaving_value)::Int
+            @inbounds for index in leaving_index:(window_size - 1)
+                sorted_window[index] = sorted_window[index + 1]
+            end
+            insert_sorted!(sorted_window, window_size - 1, entering_value)
+        end
+        results[first_index + n_before_center] = quantile_of_sorted(sorted_window, p)
+    end
+
+    @views results[1:n_before_center] .= results[n_before_center + 1]
+    @views results[(n_values - n_after_center + 1):n_values] .= results[n_values - n_after_center]
+    return nothing
+end
+
+# Insert a `value` into the first `n_sorted` (sorted) entries of `sorted_values`, which has room for it.
+function insert_sorted!(sorted_values::AbstractVector{<:Real}, n_sorted::Integer, value::Real)::Nothing
+    @views insert_index = searchsortedfirst(sorted_values[1:n_sorted], value)::Int
+    @inbounds for index in n_sorted:-1:insert_index
+        sorted_values[index + 1] = sorted_values[index]
+    end
+    sorted_values[insert_index] = value
+    return nothing
+end
+
+# The `p`-quantile of the `sorted_values`, interpolated as in `sparse_quantile_from_buffer!`.
+function quantile_of_sorted(sorted_values::AbstractVector{<:Real}, p::Real)::Float64
+    n_values = length(sorted_values)
+    fractional_position = (n_values - 1) * Float64(p) + 1.0
+    lower_position = floor(Int, fractional_position)
+    if lower_position >= n_values
+        return Float64(sorted_values[n_values])
+    end
+    lower_value = Float64(sorted_values[lower_position])
+    if lower_position == fractional_position
+        return lower_value
+    end
+    upper_value = Float64(sorted_values[lower_position + 1])
+    return lower_value + (fractional_position - lower_position) * (upper_value - lower_value)
 end
 
 """

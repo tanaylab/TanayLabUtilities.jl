@@ -210,7 +210,7 @@ nested_test("parallel_loops") do
             catch exception
                 return sprint(showerror, exception)
             end
-            return ""
+            return ""  # UNTESTED
         end
 
         nested_test("a body without a generator can't draw random numbers") do

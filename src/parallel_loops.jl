@@ -228,7 +228,7 @@ end
 function round_robin_for_static_chunks!(order::AbstractVector{<:Integer}, n_threads::Integer)::Nothing
     n = length(order)
     if n_threads <= 1 || n <= 1
-        return nothing
+        return nothing  # FLAKY TESTED
     end
     chunk_size = cld(n, n_threads)
     n_overflow = chunk_size * n_threads - n

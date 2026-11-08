@@ -155,7 +155,7 @@ function parse_arg(arg::Expr)::AbstractString
     return parse_arg(arg.args[1])
 end
 
-function logged_wrapper(  # UNTESTED
+function logged_wrapper(  # FLAKY TESTED
     _group::Maybe{Symbol},
     _module::Module,
     _file::AbstractString,

@@ -429,6 +429,72 @@ println(aucs)
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.SparseStatistics.rolling_quantile!">
+<a class="docstring-binding" href="#TanayLabUtilities.SparseStatistics.rolling_quantile!">
+<code>TanayLabUtilities.SparseStatistics.rolling_quantile!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">rolling_quantile!(
+    results::AbstractVector{&lt;:Real},
+    values::AbstractVector{&lt;:Real},
+    p::Real;
+    window_size::Integer,
+    scratch::AbstractVector{&lt;:Real},
+)::Nothing
+</code>
+</pre>
+<p>Set each of the 
+<code>results
+</code> to the 
+<code>p
+</code>-quantile (
+<code>0 &lt;= p &lt;= 1
+</code>) of the window of 
+<code>window_size
+</code> 
+<code>values
+</code> around it, as 
+<a href="sparse_statistics.html#TanayLabUtilities.SparseStatistics.sparse_quantile!">
+<code>sparse_quantile!
+</code>
+</a> computes it. The window of an entry has 
+<code>div(window_size - 1, 2)
+</code> values before it. The first and last entries, whose window would go past the ends of the 
+<code>values
+</code>, get the quantile of the first or last full window. If there are no more 
+<code>values
+</code> than 
+<code>window_size
+</code>, all the 
+<code>results
+</code> are the quantile of all of them. The 
+<code>scratch
+</code> holds at least 
+<code>window_size
+</code> values. This allocates nothing.
+</p>
+<pre>
+<code class="language-julia hljs">results = zeros(5)
+rolling_quantile!(results, [5.0, 1.0, 4.0, 2.0, 3.0], 0.5; window_size = 3, scratch = zeros(3))
+println(results)
+
+# output
+
+[4.0, 4.0, 2.0, 3.0, 3.0]
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.SparseStatistics.sparse_median">
 <a class="docstring-binding" href="#TanayLabUtilities.SparseStatistics.sparse_median">
 <code>TanayLabUtilities.SparseStatistics.sparse_median
@@ -1044,6 +1110,12 @@ sparse_var(matrix; dims = Rows)
 <li>
 <a href="sparse_statistics.html#TanayLabUtilities.SparseStatistics.auc_per_group!">
 <code>TanayLabUtilities.SparseStatistics.auc_per_group!
+</code>
+</a>
+</li>
+<li>
+<a href="sparse_statistics.html#TanayLabUtilities.SparseStatistics.rolling_quantile!">
+<code>TanayLabUtilities.SparseStatistics.rolling_quantile!
 </code>
 </a>
 </li>

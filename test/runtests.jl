@@ -160,7 +160,7 @@ function TanayLabUtilities.ParallelLoops.column_scratch(matrix::MaterializingCol
     end
 end
 
-function TanayLabUtilities.ParallelLoops.read_column!(
+function TanayLabUtilities.ParallelLoops.read_column!(  # FLAKY TESTED
     scratch::Vector{Float64},
     matrix::MaterializingColumnsMatrix,
     column_index::Integer,

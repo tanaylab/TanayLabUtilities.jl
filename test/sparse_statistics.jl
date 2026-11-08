@@ -29,6 +29,50 @@ nested_test("sparse_statistics") do
         end
     end
 
+    nested_test("rolling_quantile") do
+        values = Float32[3, -1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8]
+        scratch = zeros(Float32, 6)
+
+        nested_test("windows") do
+            for window_size in (2, 3, 4, 5), p in (0.0, 0.25, 0.5, 1.0)
+                results = zeros(Float32, length(values))
+                rolling_quantile!(results, values, p; window_size, scratch)
+                n_before_center = div(window_size - 1, 2)
+                n_after_center = window_size - n_before_center - 1
+                expected = zeros(Float32, length(values))
+                for center in (n_before_center + 1):(length(values) - n_after_center)
+                    window = values[(center - n_before_center):(center + n_after_center)]
+                    expected[center] = quantile(window, p)
+                end
+                expected[1:n_before_center] .= expected[n_before_center + 1]
+                expected[(end - n_after_center + 1):end] .= expected[end - n_after_center]
+                @test results ≈ expected
+            end
+        end
+
+        nested_test("random") do
+            random_values = Float32.(rand(Random.MersenneTwister(123456), 0:50, 2000)) ./ 50
+            results = zeros(Float32, 2000)
+            rolling_quantile!(results, random_values, 0.9; window_size = 100, scratch = zeros(Float32, 100))
+            expected = Float32[quantile(random_values[(center - 49):(center + 50)], 0.9) for center in 50:1950]
+            @test results[50:1950] ≈ expected
+            @test all(results[1:49] .== results[50])
+            @test all(results[1951:2000] .== results[1950])
+        end
+
+        nested_test("short") do
+            results = zeros(Float32, 4)
+            rolling_quantile!(results, values[1:4], 0.5; window_size = 6, scratch)
+            @test results ≈ fill(quantile(values[1:4], 0.5), 4)
+        end
+
+        nested_test("allocations") do
+            results = zeros(Float32, length(values))
+            rolling_quantile!(results, values, 0.5; window_size = 5, scratch)
+            @test @allocated(rolling_quantile!(results, values, 0.5; window_size = 5, scratch)) == 0
+        end
+    end
+
     nested_test("views of sparse arrays") do
         dense_matrix = Float64[0 1 0; 2 0 3; 0 4 0; 5 0 6; 0 0 7]
         rows = [1, 2, 4, 5]
