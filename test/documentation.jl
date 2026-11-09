@@ -6,6 +6,14 @@ end
     return z
 end
 
+# The `percent` argument has the name of a global function, which its default mustn't be evaluated with.
+@documented function documented_shadowing(;
+    percent::Bool = true,
+    title::String = percent ? "percent" : "fraction",
+)::String
+    return title
+end
+
 nested_test("documentation") do
     @test documented_untyped(1) == 2
     @test function_default(documented_untyped, :y) == 1
@@ -14,6 +22,12 @@ nested_test("documentation") do
     @test documented_dependent(1) == 2
     @test function_default(documented_dependent, :y) == 1
     @test_throws "no parameter (with default): z" function_default(documented_dependent, :z)
+
+    # So is a default which refers to an argument named like a global.
+    @test documented_shadowing() == "percent"
+    @test documented_shadowing(; percent = false) == "fraction"
+    @test function_default(documented_shadowing, :percent) == true
+    @test_throws "no parameter (with default): title" function_default(documented_shadowing, :title)
 
     # A default which fails for another reason still fails the definition.
     @test_throws "bad default" @eval @documented function documented_failing(; x::Int = error("bad default"))::Int

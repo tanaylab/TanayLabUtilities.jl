@@ -128,41 +128,61 @@ macro documented(definition)
 end
 
 function collect_defaults(function_module::Module, inner_definition)::Dict{Symbol, Any}
+    args = vcat(get(inner_definition, :args, []), get(inner_definition, :kwargs, []))
+    argument_names = Set{Symbol}(argument_name(arg) for arg in args)
     defaults = Dict{Symbol, Any}()
-    for arg in get(inner_definition, :args, [])
-        collect_arg_default(function_module, defaults, arg)
-    end
-    for kwarg in get(inner_definition, :kwargs, [])
-        collect_arg_default(function_module, defaults, kwarg)
+    for arg in args
+        collect_arg_default(function_module, defaults, arg, argument_names)
     end
     return defaults
 end
 
-function collect_arg_default(::Module, ::Dict{Symbol, Any}, ::Symbol)::Nothing
+# The name of a declared argument (e.g., `x` of `x::Int = 1`). A `@documented` function has no anonymous arguments
+# (e.g., `::Int`), since its wrapper passes each argument by name.
+function argument_name(arg::Any)::Symbol
+    if arg isa Symbol
+        return arg
+    end
+    @assert arg isa Expr
+    @assert arg.head in (:kw, :..., :(::))
+    @assert arg.head != :(::) || length(arg.args) == 2
+    return argument_name(arg.args[1])
+end
+
+function collect_arg_default(::Module, ::Dict{Symbol, Any}, ::Symbol, ::AbstractSet{Symbol})::Nothing
     return nothing
 end
 
-function collect_arg_default(function_module::Module, defaults::Dict{Symbol, Any}, arg::Expr)::Nothing
+function collect_arg_default(
+    function_module::Module,
+    defaults::Dict{Symbol, Any},
+    arg::Expr,
+    argument_names::AbstractSet{Symbol},
+)::Nothing
     if arg.head == :kw
         @assert length(arg.args) == 2
-        name = arg.args[1]
+        name = argument_name(arg)
         value = arg.args[2]
-        if name isa Expr
-            @assert name.head == :(::)
-            @assert length(name.args) == 2
-            name = name.args[1]
-        end
-        try
+        # A default which refers to other arguments (e.g., `title = name`) can only be computed when the function is
+        # called, so it isn't recorded. Evaluating it in the module would be wrong, since there such a name means a
+        # global (if any) instead of the argument.
+        if !is_mentioning_any(value, argument_names)
             defaults[name] = function_module.eval(value)
-        catch exception
-            # A default which refers to other arguments (e.g., `title = name`) can only be computed when the function is
-            # called, so it isn't recorded.
-            if !(exception isa UndefVarError)
-                rethrow()
-            end
         end
     end
     return nothing
+end
+
+# Whether an `expression` mentions any of the `names` as a variable. This errs towards `true` (e.g., for a keyword name
+# in a call), which merely leaves a default unrecorded.
+function is_mentioning_any(expression::Any, names::AbstractSet{Symbol})::Bool
+    if expression isa Symbol
+        return expression in names
+    elseif expression isa Expr
+        return any(is_mentioning_any(sub_expression, names) for sub_expression in expression.args)
+    else
+        return false
+    end
 end
 
 """
