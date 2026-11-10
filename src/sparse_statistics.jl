@@ -35,7 +35,6 @@ export sparse_quantile!
 export sparse_std
 export sparse_var
 
-using LinearAlgebra
 using ProgressMeter
 
 import ProgressMeter.AbstractProgress  # NOLINT
@@ -49,7 +48,7 @@ using ..MatrixLayouts
 using ..ParallelLoops
 using ..Types
 
-import ..MatrixLayouts.check_efficient_action
+import ..ParallelLoops.is_read_by_parent_columns
 import ..ParallelLoops.is_serial_loop
 import ..ParallelLoops.new_scratch_per_worker
 import Base.Threads.threadid
@@ -90,13 +89,14 @@ that locates the boundary between negative and non-negative values. No validatio
 
 If `scratch` is given for a `vector`, or for a whole `matrix` (without `dims`), no allocation is performed. The required
 `scratch` length is `nnz(input)` for sparse data and `length(input)` for dense data. A `scratch` can't be given with
-`dims`, which allocates its own buffers (one column per thread for `dims = Rows`). If `result` is given for the matrix
-variant (length `n_columns` for `dims = Rows`, or `n_rows` for `dims = Columns`), no result allocation is performed.
+`dims`, which allocates its own buffers (one per thread, which holds the stored values of one slice). If `result` is
+given for the matrix variant (length `n_columns` for `dims = Rows`, or `n_rows` for `dims = Columns`), no result
+allocation is performed.
 
 When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`) are read via
-[`parallel_foreach_column`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`) are read
-via [`parallel_loop_wo_rng`](@ref). Operating against the [`major_axis`](@ref) of a `matrix` will trigger the
-[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+[`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`)
+are read as the columns of the [`flip`](@ref) of the `matrix`. Operating against the [`major_axis`](@ref) of a `matrix`
+will trigger the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 If `progress` is given (matrix variant only), it is advanced once per processed slice; that is, by `n_columns` ticks
 when `dims = Rows`, and by `n_rows` ticks when `dims = Columns`. The `progress_chunk` is passed through to
@@ -243,6 +243,10 @@ function rolling_quantile!(
     @assert length(scratch) >= window_size
 
     n_values = length(values)
+    if n_values == 0
+        return nothing
+    end
+
     if n_values <= window_size
         @views scratch_values = scratch[1:n_values]
         scratch_values .= values
@@ -414,9 +418,9 @@ stream `(n_zero, 0, 0)` using the standard pairwise variance combiner. This is `
 stable, and allocation-free apart from the result vector. No `scratch` buffer is needed.
 
 When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`) are read via
-[`parallel_foreach_column`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`) are read
-via [`parallel_loop_wo_rng`](@ref). Operating against the [`major_axis`](@ref) of a `matrix` will trigger the
-[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+[`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`)
+are read as the columns of the [`flip`](@ref) of the `matrix`. Operating against the [`major_axis`](@ref) of a `matrix`
+will trigger the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 If `progress` is given (matrix variant only), it is advanced once per processed slice (`n_columns` ticks for
 `dims = Rows`, `n_rows` for `dims = Columns`). The `progress_chunk` is passed through to [`parallel_loop_wo_rng`](@ref).
@@ -545,10 +549,20 @@ function compute_sparse_var_of_vector(vector::AbstractVector{<:Real}; corrected:
 end
 
 function compute_sparse_var_of_flat_matrix(matrix::AbstractMatrix{<:Real}; corrected::Bool)::Float64
-    if issparse(matrix)
-        return welford_variance(nzval(plain_array(matrix)), length(matrix); corrected)
+    column_major_matrix = column_major_values(matrix)
+    if issparse(column_major_matrix)
+        return welford_variance(nzval(plain_array(column_major_matrix)), length(matrix); corrected)
     else
-        return welford_variance(vec(plain_array(matrix)), length(matrix); corrected)
+        return welford_variance(vec(plain_array(column_major_matrix)), length(matrix); corrected)
+    end
+end
+
+# The `matrix`, or its flip if it is row-major. A statistic of all the values doesn't depend on their layout.
+function column_major_values(matrix::AbstractMatrix)::AbstractMatrix
+    if major_axis(matrix) == Rows
+        return flip(matrix)
+    else
+        return matrix
     end
 end
 
@@ -560,24 +574,19 @@ function compute_sparse_var_of_matrix(
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::AbstractVector{<:AbstractFloat}
-    n_rows, n_columns = size(matrix)
-    output = result_or_new_vector(result, dims == Rows ? n_columns : n_rows)
+    # Each slice is a column of the `matrix_of_slices`.
+    matrix_of_slices = dims == Rows ? matrix : flip(matrix)
+    n_rows, n_columns = size(matrix_of_slices)
+    output = result_or_new_vector(result, n_columns)
 
-    if dims == Rows
-        parallel_foreach_column(matrix; name = "sparse_var", progress, progress_chunk) do _, column_index, column
-            output[column_index] = welford_variance(stored_column_values(column), n_rows; corrected)
-            return nothing
-        end
-        return output
-    end
-
-    if major_axis(matrix) !== nothing
-        check_efficient_action(@source_location()..., "matrix", matrix, Rows)
-    end
-    if issparse(matrix) && major_axis(matrix) == Rows
-        compute_sparse_var_of_sparse_rows!(output, plain_array(matrix); corrected, progress, progress_chunk)
-    else
-        compute_sparse_var_of_dense_rows!(output, matrix; corrected, progress, progress_chunk)
+    parallel_foreach_column_wo_rng(
+        matrix_of_slices;
+        name = "sparse_var",
+        progress,
+        progress_chunk,
+    ) do _, column_index, column
+        output[column_index] = welford_variance(stored_column_values(column), n_rows; corrected)
+        return nothing
     end
     return output
 end
@@ -594,8 +603,8 @@ function result_or_new_vector(
     return result
 end
 
-# The values of a `parallel_foreach_column` column which may be non-zero: all the values of a dense column, or the
-# stored values of a sparse one.
+# The values of a `parallel_foreach_column_wo_rng` column which may be non-zero: all the values of a dense column, or
+# the stored values of a sparse one.
 function stored_column_values(column::AbstractVector)::AbstractVector
     return column
 end
@@ -604,43 +613,33 @@ function stored_column_values(column::SparseVectorUnion)::AbstractVector
     return nonzeros(column)
 end
 
-function compute_sparse_var_of_sparse_rows!(
-    result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real};
-    corrected::Bool,
-    progress::Maybe{AbstractProgress},
-    progress_chunk::Maybe{Integer},
-)::Nothing
-    n_rows, n_columns = size(matrix)
-    column_major_matrix = flip(matrix)
-    column_offsets = colptr(column_major_matrix)
-    nonzero_values = nzval(column_major_matrix)
-
-    parallel_loop_wo_rng(1:n_rows; name = "sparse_var", progress, progress_chunk) do row_index
-        slice_first = Int(column_offsets[row_index])
-        slice_last = Int(column_offsets[row_index + 1]) - 1
-        @views slice = nonzero_values[slice_first:slice_last]
-        result[row_index] = welford_variance(slice, n_columns; corrected)
-        return nothing
+# The most `stored_column_values` of one column of the `matrix`. The stored column pointers of a sparse matrix bound
+# them. For a view of a sparse matrix, the pointers of its parent bound them, if the rows of the view don't repeat.
+# Otherwise, this is the number of rows.
+function max_stored_column_values(matrix::AbstractMatrix)::Int
+    n_rows = size(matrix, 1)
+    if !issparse(matrix)
+        return n_rows
     end
 
-    return nothing
-end
-
-function compute_sparse_var_of_dense_rows!(
-    result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real};
-    corrected::Bool,
-    progress::Maybe{AbstractProgress},
-    progress_chunk::Maybe{Integer},
-)::Nothing
-    n_rows, n_columns = size(matrix)
-    parallel_loop_wo_rng(1:n_rows; name = "sparse_var", progress, progress_chunk) do row_index
-        @views slice = matrix[row_index, :]
-        result[row_index] = welford_variance(slice, n_columns; corrected)
-        return nothing
+    canonical_matrix = canonical_array(matrix)
+    if canonical_matrix isa SparseArrays.AbstractSparseMatrixCSC
+        column_pointers = SparseArrays.getcolptr(canonical_matrix)
+        column_indices = 1:size(matrix, 2)
+    elseif canonical_matrix isa SubArray &&
+           parent(canonical_matrix) isa SparseArrays.AbstractSparseMatrixCSC &&
+           is_read_by_parent_columns(canonical_matrix)
+        column_pointers = SparseArrays.getcolptr(parent(canonical_matrix))
+        column_indices = parentindices(canonical_matrix)[2]
+    else
+        return n_rows
     end
-    return nothing
+
+    max_stored = 0
+    for column_index in column_indices
+        max_stored = max(max_stored, Int(column_pointers[column_index + 1] - column_pointers[column_index]))
+    end
+    return min(max_stored, n_rows)
 end
 
 function welford_variance(values, n_total::Integer; corrected::Bool)::Float64
@@ -708,12 +707,13 @@ function compute_sparse_quantile_of_flat_matrix(
     positive::Bool,
     scratch::Maybe{AbstractVector{<:Real}},
 )::Float64
-    if issparse(matrix)
-        nonzero_values = nzval(plain_array(matrix))
+    column_major_matrix = column_major_values(matrix)
+    if issparse(column_major_matrix)
+        nonzero_values = nzval(plain_array(column_major_matrix))
         n_nonzero = length(nonzero_values)
         n_implicit_zero = length(matrix) - n_nonzero
     else
-        nonzero_values = vec(plain_array(matrix))
+        nonzero_values = vec(plain_array(column_major_matrix))
         n_nonzero = length(nonzero_values)
         n_implicit_zero = 0
     end
@@ -739,91 +739,38 @@ function compute_sparse_quantile_of_matrix(
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::AbstractVector{<:AbstractFloat}
-    n_rows, n_columns = size(matrix)
     @assert scratch === nothing "a scratch is only used for a vector or for a whole matrix (without dims)"
-    output = result_or_new_vector(result, dims == Rows ? n_columns : n_rows)
-
-    if dims == Rows
-        create_buffer = () -> Vector{eltype(matrix)}(undef, n_rows)
-        buffer_per_worker = new_scratch_per_worker(
-            create_buffer(),
-            create_buffer,
-            matrix,
-            max_worker_id(n_columns);
-            is_serial = is_serial_loop(:greedy_sticky),
-        )
-        parallel_foreach_column(
-            matrix;
-            name = "sparse_quantile",
-            progress,
-            progress_chunk,
-        ) do position, column_index, column
-            values = stored_column_values(column)
-            n_values = length(values)
-            @views buffer = buffer_per_worker[current_worker_id(position, n_columns)][1:n_values]
-            copyto!(buffer, values)
-            output[column_index] = sparse_quantile_from_buffer!(buffer, n_values, n_rows - n_values, p; positive)
-            return nothing
-        end
+    # Each slice is a column of the `matrix_of_slices`.
+    matrix_of_slices = dims == Rows ? matrix : flip(matrix)
+    n_rows, n_columns = size(matrix_of_slices)
+    output = result_or_new_vector(result, n_columns)
+    if n_columns == 0
         return output
     end
 
-    if major_axis(matrix) !== nothing
-        check_efficient_action(@source_location()..., "matrix", matrix, Rows)
-    end
-    if issparse(matrix) && major_axis(matrix) == Rows
-        compute_sparse_quantile_of_sparse_rows!(output, plain_array(matrix), p; positive, progress, progress_chunk)
-    else
-        compute_sparse_quantile_of_dense_rows!(output, matrix, p; positive, progress, progress_chunk)
+    n_buffer_values = max_stored_column_values(matrix_of_slices)
+    create_buffer = () -> Vector{eltype(matrix_of_slices)}(undef, n_buffer_values)
+    buffer_per_worker = new_scratch_per_worker(
+        create_buffer(),
+        create_buffer,
+        matrix_of_slices,
+        max_worker_id(n_columns);
+        is_serial = is_serial_loop(:greedy_sticky),
+    )
+    parallel_foreach_column_wo_rng(
+        matrix_of_slices;
+        name = "sparse_quantile",
+        progress,
+        progress_chunk,
+    ) do position, column_index, column
+        values = stored_column_values(column)
+        n_values = length(values)
+        @views buffer = buffer_per_worker[current_worker_id(position, n_columns)][1:n_values]
+        copyto!(buffer, values)
+        output[column_index] = sparse_quantile_from_buffer!(buffer, n_values, n_rows - n_values, p; positive)
+        return nothing
     end
     return output
-end
-
-function compute_sparse_quantile_of_sparse_rows!(
-    result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real},
-    p::Real;
-    positive::Bool,
-    progress::Maybe{AbstractProgress},
-    progress_chunk::Maybe{Integer},
-)::Nothing
-    n_rows, n_columns = size(matrix)
-    column_major_matrix = flip(matrix)
-    column_offsets = colptr(column_major_matrix)
-    scratch = copy(nzval(column_major_matrix))
-
-    parallel_loop_wo_rng(1:n_rows; name = "sparse_quantile", progress, progress_chunk) do row_index
-        slice_first = Int(column_offsets[row_index])
-        slice_last = Int(column_offsets[row_index + 1]) - 1
-        slice_length = slice_last - slice_first + 1
-        @views slice = scratch[slice_first:slice_last]
-        n_implicit_zero = n_columns - slice_length
-        result[row_index] = sparse_quantile_from_buffer!(slice, slice_length, n_implicit_zero, p; positive)
-        return nothing
-    end
-
-    return nothing
-end
-
-function compute_sparse_quantile_of_dense_rows!(
-    result::AbstractVector{<:AbstractFloat},
-    matrix::AbstractMatrix{<:Real},
-    p::Real;
-    positive::Bool,
-    progress::Maybe{AbstractProgress},
-    progress_chunk::Maybe{Integer},
-)::Nothing
-    n_rows, n_columns = size(matrix)
-    scratch = Matrix{eltype(matrix)}(undef, n_columns, n_rows)
-    transpose!(scratch, matrix)
-
-    parallel_loop_wo_rng(1:n_rows; name = "sparse_quantile", progress, progress_chunk) do row_index
-        @views slice = scratch[:, row_index]
-        result[row_index] = sparse_quantile_from_buffer!(slice, n_columns, 0, p; positive)
-        return nothing
-    end
-
-    return nothing
 end
 
 function sparse_quantile_from_buffer!(

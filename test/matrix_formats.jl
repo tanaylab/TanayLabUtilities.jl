@@ -4,6 +4,18 @@ nested_test("matrix_formats") do
         @test brief(view(sparse_matrix, [2, 1], :)) == "2 x 3 x Int64 in Columns (Sparse ? [Int64])"
         @test brief(view(sparse_matrix, 1:2, :)) == "2 x 3 x Int64 in Columns (Sparse ? [Int64])"
         @test brief(view(sparse_matrix, :, 3)) == "2 x Int64 (Sparse 1 (50%) [Int64])"
+        @test brief(view(read_only_array(sparse_matrix), [2, 1], :)) == "2 x 3 x Int64 in Columns (Sparse ? [Int64])"
+        @test brief(view(sparse_matrix .> 0, [2, 1], :)) == "2 x 3 x Bool in Columns (Sparse ? [Int64]; 3 (50%) true)"
+    end
+
+    # A `colptr` holds offsets up to the number of stored values plus one.
+    nested_test("indtype_for_size holds the offsets") do
+        @test indtype_for_size(Int(typemax(UInt16)) - 1) == UInt16
+        @test indtype_for_size(Int(typemax(UInt16))) == UInt32
+        @test indtype_for_size(Int(typemax(UInt32))) == UInt64
+        full_matrix = ones(Int8, 255, 257)
+        @test length(full_matrix) == typemax(UInt16)
+        @test sparse_matrix_csc(full_matrix) == full_matrix
     end
 
     matrix = sparse([0 1 0; 2 0 3])

@@ -748,9 +748,9 @@ second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
 </article>
 <article>
 <details class="docstring" open="true">
-<summary id="TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column
+<summary id="TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng
 </code>
 </a> — 
 <span class="docstring-category">Function
@@ -759,7 +759,7 @@ second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">parallel_foreach_column(
+<code class="language-julia hljs">parallel_foreach_column_wo_rng(
     visit::Function,
     matrix::AbstractMatrix;
     columns::AbstractVector{&lt;:Integer} = 1:size(matrix, 2),
@@ -933,11 +933,91 @@ second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
 
 matrix = sparse([0 1 2; 3 0 4])
 n_stored_per_column = zeros(Int, 2)
-parallel_foreach_column(matrix; columns = [3, 1]) do position, column_index, column
+parallel_foreach_column_wo_rng(matrix; columns = [3, 1]) do position, column_index, column
     n_stored_per_column[position] = length(nonzeros(column))
     return nothing
 end
 @assert n_stored_per_column == [2, 1]
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng">
+<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">parallel_foreach_column_with_rng(
+    visit::Function,
+    matrix::AbstractMatrix;
+    columns::AbstractVector{&lt;:Integer} = 1:size(matrix, 2),
+    contiguous::Bool = false,
+    name::AbstractString = &quot;.columns&quot;,
+    policy::Symbol = :greedy_sticky,
+    progress::Maybe{AbstractProgress} = nothing,
+    progress_chunk::Maybe{Integer} = nothing,
+    nesting::Bool = false,
+    nested::Bool = false,
+    column_reader_per_worker::Maybe{AbstractVector{&lt;:ColumnReader}} = nothing,
+    seed::Maybe{Integer} = nothing,
+    rng::Maybe{AbstractRNG} = nothing,
+)::Nothing
+</code>
+</pre>
+<p>Run 
+<code>visit(position, column_index, column, rng)
+</code> in parallel for each of the 
+<code>columns
+</code> of the 
+<code>matrix
+</code>. This is 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
+</code>
+</a>, which also passes a separate 
+<code>rng
+</code> per column, as in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_with_rng">
+<code>parallel_loop_with_rng
+</code>
+</a>. The 
+<code>rng
+</code> of a column is seeded to 
+<code>seed + column_index
+</code>, so the results don&#39;t depend on the allocation of columns to threads, or on which other 
+<code>columns
+</code> are visited.
+</p>
+<pre>
+<code class="language-julia hljs">using Random
+
+matrix = [1 2 3; 4 5 6]
+random_per_column = zeros(3)
+parallel_foreach_column_with_rng(matrix; columns = [3, 1], rng = Xoshiro(1)) do _, column_index, _, rng
+    random_per_column[column_index] = rand(rng)
+    return nothing
+end
+@assert random_per_column[2] == 0
+
+only_third = zeros(3)
+parallel_foreach_column_with_rng(matrix; columns = [3], rng = Xoshiro(1)) do _, column_index, _, rng
+    only_third[column_index] = rand(rng)
+    return nothing
+end
+@assert only_third[3] == random_per_column[3]
 
 # output
 
@@ -1024,8 +1104,8 @@ end
 </code> and the 
 <code>contiguous
 </code> flag are handled as in 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a>, which reads its columns through these readers.
 </p>
@@ -1098,8 +1178,8 @@ end
 </code>. The result is valid until the next call with the same 
 <code>reader
 </code>, and must not be modified. See 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a> for the kinds of columns it may return.
 </p>
@@ -1124,8 +1204,8 @@ end
 </code>
 </pre>
 <p>The scratch 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a> needs for reading the columns of the 
 <code>matrix
@@ -1180,8 +1260,8 @@ end
 </a>. The result is valid until the next call with the same 
 <code>scratch
 </code>. See 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a> for the kinds of columns it may return.
 </p>
@@ -1380,8 +1460,8 @@ copy_columns!(
 </code> that follow its first 
 <code>column_offset
 </code> columns. The columns are copied in parallel, in order, and are read as in 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a>, so a lazy 
 <code>source
@@ -1391,7 +1471,11 @@ copy_columns!(
 </code>
 </a>. So consecutive parts of the 
 <code>destination
-</code> must be copied one after the other, in order. The values are converted to the element type of the destination.
+</code> must be copied one after the other, in order. The values are converted to the element type of the destination. Since parallel tasks write the 
+<code>destination
+</code>, it can&#39;t be stored in bits (e.g. a 
+<code>BitMatrix
+</code>).
 </p>
 <p>A dense 
 <code>destination
@@ -1906,8 +1990,14 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng">
+<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng
 </code>
 </a>
 </li>

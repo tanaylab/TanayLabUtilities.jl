@@ -19,7 +19,8 @@ export is_global_rng
 export is_in_parallel_loop
 export max_worker_id
 export new_column_reader_per_worker
-export parallel_foreach_column
+export parallel_foreach_column_with_rng
+export parallel_foreach_column_wo_rng
 export parallel_loop_with_rng
 export parallel_loop_wo_rng
 export read_column
@@ -971,20 +972,31 @@ function parallel_loop_with_rng(
 )::Nothing
     @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
 
-    loop_seed = seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed  # NOFLOSS
+    loop_seed = new_loop_seed(seed, rng)
 
     parallel_loop_wo_rng(indices; name, policy, order, weights, nesting, nested, progress) do index
-        if rng === nothing
-            iteration_rng = Xoshiro(loop_seed + index)
-        else
-            iteration_rng = copy(rng)
-            Random.seed!(iteration_rng, loop_seed + index)
-        end
-        body(index, iteration_rng)
+        body(index, new_iteration_rng(rng, loop_seed, index))
         return nothing
     end
 
     return nothing
+end
+
+# The seed of a loop: the given `seed`, or one sampled from a copy of the `rng` (or of the `default_rng()`).
+function new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
+    return seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed  # NOFLOSS
+end
+
+# The generator of the iteration of the `index` of a loop: a copy of the `rng` (or a new `Xoshiro`), seeded to
+# `loop_seed + index`.
+function new_iteration_rng(rng::Maybe{AbstractRNG}, loop_seed::Integer, index::Integer)::AbstractRNG
+    if rng === nothing
+        return Xoshiro(loop_seed + index)
+    else
+        iteration_rng = copy(rng)
+        Random.seed!(iteration_rng, loop_seed + index)
+        return iteration_rng
+    end
 end
 
 """
@@ -1079,7 +1091,7 @@ end
 A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`: there
 are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). This is useful when each
 iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are
-handled as in [`parallel_foreach_column`](@ref), which reads its columns through these readers.
+handled as in [`parallel_foreach_column_wo_rng`](@ref), which reads its columns through these readers.
 
 The readers are created before the loop, so the `policy` must keep each task on its thread (`:greedy_sticky`, `:static`
 or `:serial`). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs
@@ -1179,7 +1191,8 @@ end
     read_column(reader::ColumnReader, column_index::Integer)::AbstractVector
 
 Return the values of the column `column_index` through the `reader`. The result is valid until the next call with the
-same `reader`, and must not be modified. See [`parallel_foreach_column`](@ref) for the kinds of columns it may return.
+same `reader`, and must not be modified. See [`parallel_foreach_column_wo_rng`](@ref) for the kinds of columns it may
+return.
 """
 function read_column end
 
@@ -1374,7 +1387,7 @@ end
 # The method for a sparse column, whose `buffer` is a `SparseVector`, is in `SparseColumns`.
 
 """
-    parallel_foreach_column(
+    parallel_foreach_column_wo_rng(
         visit::Function,
         matrix::AbstractMatrix;
         columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
@@ -1441,7 +1454,7 @@ using SparseArrays
 
 matrix = sparse([0 1 2; 3 0 4])
 n_stored_per_column = zeros(Int, 2)
-parallel_foreach_column(matrix; columns = [3, 1]) do position, column_index, column
+parallel_foreach_column_wo_rng(matrix; columns = [3, 1]) do position, column_index, column
     n_stored_per_column[position] = length(nonzeros(column))
     return nothing
 end
@@ -1451,7 +1464,7 @@ end
 
 ```
 """
-function parallel_foreach_column(
+function parallel_foreach_column_wo_rng(
     visit::Function,
     matrix::AbstractMatrix;
     columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
@@ -1486,6 +1499,86 @@ function parallel_foreach_column(
         progress,
         progress_chunk,
     )
+    return nothing
+end
+
+"""
+    parallel_foreach_column_with_rng(
+        visit::Function,
+        matrix::AbstractMatrix;
+        columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
+        contiguous::Bool = false,
+        name::AbstractString = ".columns",
+        policy::Symbol = :greedy_sticky,
+        progress::Maybe{AbstractProgress} = nothing,
+        progress_chunk::Maybe{Integer} = nothing,
+        nesting::Bool = false,
+        nested::Bool = false,
+        column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
+        seed::Maybe{Integer} = nothing,
+        rng::Maybe{AbstractRNG} = nothing,
+    )::Nothing
+
+Run `visit(position, column_index, column, rng)` in parallel for each of the `columns` of the `matrix`. This is
+[`parallel_foreach_column_wo_rng`](@ref), which also passes a separate `rng` per column, as in
+[`parallel_loop_with_rng`](@ref). The `rng` of a column is seeded to `seed + column_index`, so the results don't depend
+on the allocation of columns to threads, or on which other `columns` are visited.
+
+```jldoctest
+using Random
+
+matrix = [1 2 3; 4 5 6]
+random_per_column = zeros(3)
+parallel_foreach_column_with_rng(matrix; columns = [3, 1], rng = Xoshiro(1)) do _, column_index, _, rng
+    random_per_column[column_index] = rand(rng)
+    return nothing
+end
+@assert random_per_column[2] == 0
+
+only_third = zeros(3)
+parallel_foreach_column_with_rng(matrix; columns = [3], rng = Xoshiro(1)) do _, column_index, _, rng
+    only_third[column_index] = rand(rng)
+    return nothing
+end
+@assert only_third[3] == random_per_column[3]
+
+# output
+
+```
+"""
+function parallel_foreach_column_with_rng(
+    visit::Function,
+    matrix::AbstractMatrix;
+    columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
+    contiguous::Bool = false,
+    name::AbstractString = ".columns",
+    policy::Symbol = :greedy_sticky,
+    progress::Maybe{AbstractProgress} = nothing,
+    progress_chunk::Maybe{Integer} = nothing,
+    nesting::Bool = false,
+    nested::Bool = false,
+    column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
+    seed::Maybe{Integer} = nothing,
+    rng::Maybe{AbstractRNG} = nothing,
+)::Nothing
+    loop_seed = new_loop_seed(seed, rng)
+
+    parallel_foreach_column_wo_rng(
+        matrix;
+        columns,
+        contiguous,
+        name,
+        policy,
+        progress,
+        progress_chunk,
+        nesting,
+        nested,
+        column_reader_per_worker,
+    ) do position, column_index, column
+        visit(position, column_index, column, new_iteration_rng(rng, loop_seed, column_index))
+        return nothing
+    end
+
     return nothing
 end
 
@@ -1553,7 +1646,7 @@ end
 """
     column_scratch(matrix::AbstractMatrix)::Any
 
-The scratch [`parallel_foreach_column`](@ref) needs for reading the columns of the `matrix` one at a time through
+The scratch [`parallel_foreach_column_wo_rng`](@ref) needs for reading the columns of the `matrix` one at a time through
 [`read_column!`](@ref), or `nothing` if it reads the matrix through [`plain_array`](@ref) instead. This is `nothing`
 except for a lazy matrix type (which reads its data on demand), which adds a method for both functions. Such a type
 returns `nothing` when all its data is already in memory, since `plain_array` then returns it without reading it.
@@ -1566,8 +1659,8 @@ end
     read_column!(scratch::Any, matrix::AbstractMatrix, column_index::Integer)::AbstractVector
 
 Return the values of the column `column_index` of a lazy `matrix`, using the `scratch` from [`column_scratch`](@ref).
-The result is valid until the next call with the same `scratch`. See [`parallel_foreach_column`](@ref) for the kinds of
-columns it may return.
+The result is valid until the next call with the same `scratch`. See [`parallel_foreach_column_wo_rng`](@ref) for the
+kinds of columns it may return.
 """
 function read_column! end
 
@@ -1582,6 +1675,19 @@ pass a buffer instead. This is the write counterpart of [`read_column!`](@ref), 
 function fill_column!(fill::Function, matrix::AbstractMatrix, column_index::Integer)::Nothing
     fill(view(matrix, :, column_index))
     return nothing
+end
+
+# Whether the `array` is stored in bits: a `BitArray`, or a view or wrapper of one. Parallel tasks can't write different
+# entries of such an array, since neighboring entries share a word.
+function is_stored_in_bits(array::AbstractArray)::Bool
+    storage = array
+    while true
+        parent_storage = parent(storage)
+        if parent_storage === storage
+            return storage isa BitArray
+        end
+        storage = parent_storage
+    end
 end
 
 """
@@ -1678,10 +1784,11 @@ end
     )::Nothing
 
 Copy the columns of the `source` into the columns of the `destination` that follow its first `column_offset` columns.
-The columns are copied in parallel, in order, and are read as in [`parallel_foreach_column`](@ref), so a lazy `source`
-is never held in memory as a whole. Each column is read and written inside [`write_in_turn`](@ref). So consecutive
-parts of the `destination` must be copied one after the other, in order. The values are converted to the element type
-of the destination.
+The columns are copied in parallel, in order, and are read as in [`parallel_foreach_column_wo_rng`](@ref), so a lazy
+`source` is never held in memory as a whole. Each column is read and written inside [`write_in_turn`](@ref). So
+consecutive parts of the `destination` must be copied one after the other, in order. The values are converted to the
+element type of the destination. Since parallel tasks write the `destination`, it can't be stored in bits (e.g. a
+`BitMatrix`).
 
 A dense `destination` is written through [`fill_column!`](@ref). A sparse `source` column is written into it together
 with its implicit zeros.
@@ -1718,6 +1825,7 @@ copy_columns!(colptr, rowval, nzval, source)
 ```
 """
 function copy_columns!(destination::AbstractMatrix, source::AbstractMatrix; column_offset::Integer = 0)::Nothing
+    @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
     @assert size(destination, 1) == size(source, 1)
     @assert 0 <= column_offset && column_offset + size(source, 2) <= size(destination, 2)
     columns = (column_offset + 1):(column_offset + size(source, 2))
@@ -1753,8 +1861,8 @@ function copy_columns!(destination::AbstractMatrix, source::AbstractMatrix; colu
 end
 
 # Run `visit(column_index, read_source_column)` in parallel for each of the columns of the `source`, as soon as the
-# column is claimed. Calling `read_source_column()` returns the column, as in [`parallel_foreach_column`](@ref). So
-# `visit` can read the column inside [`write_in_turn`](@ref).
+# column is claimed. Calling `read_source_column()` returns the column, as in [`parallel_foreach_column_wo_rng`](@ref).
+# So `visit` can read the column inside [`write_in_turn`](@ref).
 function foreach_claimed_column(visit::Function, source::AbstractMatrix)::Nothing
     n_columns = size(source, 2)
     if n_columns == 0
@@ -1831,6 +1939,8 @@ function copy_stored_columns!(
     nnz_offset::Integer = 0,
 )::Nothing
     n_columns = size(source, 2)
+    @assert !is_stored_in_bits(rowval) "parallel tasks can't write a destination stored in bits"
+    @assert !is_stored_in_bits(nzval) "parallel tasks can't write a destination stored in bits"
     @assert 0 <= column_offset && column_offset + n_columns + 1 <= length(colptr)
     @assert length(rowval) == length(nzval)
     @assert 0 <= nnz_offset && nnz_offset + source_colptr[end] - 1 <= length(rowval)
@@ -1871,7 +1981,7 @@ function stored_colptr(source::AbstractMatrix)::AbstractVector{<:Integer}
         parent_colptr = SparseArrays.getcolptr(parent_matrix)
         @views colptr[2:end] .= parent_colptr[column_indices .+ 1] .- parent_colptr[column_indices]
     else
-        parallel_foreach_column(source; name = "copy_columns!.count") do position, _, column
+        parallel_foreach_column_wo_rng(source; name = "copy_columns!.count") do position, _, column
             colptr[position + 1] = nnz(column)
             return nothing
         end
@@ -2042,7 +2152,7 @@ function transpose_columns!(destination::AbstractMatrix, flipped_source::Abstrac
     if is_plain_array(canonical_source)
         @assert transpose_values!(destination, canonical_source) === destination
     else
-        parallel_foreach_column(flipped_source; name = "relayout.transpose_columns") do _, column_index, column
+        parallel_foreach_column_wo_rng(flipped_source; name = "relayout.transpose_columns") do _, column_index, column
             view(destination, column_index, :) .= column
             return nothing
         end

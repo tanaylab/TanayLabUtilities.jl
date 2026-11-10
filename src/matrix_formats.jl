@@ -123,12 +123,11 @@ end
 
 function brief_array(array::AbstractArray, prefixes::Vector{String}; transposed::Bool)::String
     if issparse(array)
-        # A view of some of the rows of a sparse matrix has no `nnz`, since counting would scan all its stored values.
-        if hasmethod(nnz, Tuple{typeof(array)})
-            n_stored = nnz(array)
-            stored = "$(delimited_number(n_stored)) ($(percent(n_stored, length(array))))"
-        else
+        n_stored = n_stored_values(array)
+        if n_stored === nothing
             stored = "?"
+        else
+            stored = "$(delimited_number(n_stored)) ($(percent(n_stored, length(array))))"
         end
         push!(prefixes, "Sparse $(stored) [$(SparseArrays.indtype(array))]")
         return format_brief_array(array, prefixes; transposed)
@@ -203,6 +202,17 @@ function maybe_strides(::BitArray)::Nothing
     return nothing
 end
 
+# The number of stored values of a sparse `array`, or `nothing` if counting them would scan all of them (e.g., a view of
+# some of the rows of a sparse matrix).
+function n_stored_values(array::AbstractArray)::Maybe{Int}
+    canonical = canonical_array(array)
+    if hasmethod(nnz, Tuple{typeof(canonical)})
+        return nnz(canonical)
+    else
+        return nothing
+    end
+end
+
 function mask_suffix(::AbstractArray)::AbstractString
     return ""
 end
@@ -212,7 +222,7 @@ function mask_suffix(array::AbstractArray{Bool})::AbstractString
         return "; ? true"
     end
     n_true = sum(array)
-    if issparse(array) && n_true == nnz(array)
+    if issparse(array) && n_true == n_stored_values(array)
         return ""
     else
         return "; $(n_true) ($(percent(n_true, length(array)))) true"
@@ -1197,7 +1207,7 @@ function dense_n_nonzeros_per_column(array::AbstractArray)::Maybe{Vector{Int}}
     end
     columns_matrix = major_axis(array) == Rows ? flip(array) : array
     n_nonzeros_per_column = Vector{Int}(undef, size(columns_matrix, 2))
-    parallel_foreach_column(columns_matrix; name = "n_nonzeros_per_column") do _, column_index, column
+    parallel_foreach_column_wo_rng(columns_matrix; name = "n_nonzeros_per_column") do _, column_index, column
         n_nonzeros_per_column[column_index] = count(!iszero, column)
         return nothing
     end
@@ -1225,7 +1235,7 @@ function dense_sparse_matrix_csc(
     rowval = Vector{indtype}(undef, colptr[end] - 1)
     nzval = Vector{eltype}(undef, colptr[end] - 1)
 
-    parallel_foreach_column(matrix; name = "sparse_matrix_csc") do _, column_index, column
+    parallel_foreach_column_wo_rng(matrix; name = "sparse_matrix_csc") do _, column_index, column
         position = colptr[column_index]
         @inbounds for row_index in eachindex(column)
             value = column[row_index]
@@ -1372,9 +1382,10 @@ println(10000000000 => indtype_for_size(10000000000))
 ```
 """
 function indtype_for_size(size::Integer)::Type
-    if size <= typemax(UInt16)
+    # A `colptr` holds offsets up to `size + 1`.
+    if size < typemax(UInt16)
         return UInt16
-    elseif size <= typemax(UInt32)
+    elseif size < typemax(UInt32)
         return UInt32
     else
         return UInt64

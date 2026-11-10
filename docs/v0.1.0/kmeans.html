@@ -347,6 +347,14 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>Clustering.kmeans
 </code>.
 </p>
+<p>The 
+<code>buffers
+</code> must have room for at least the dimensions and points of 
+<code>X
+</code> and 
+<code>k
+</code> clusters. Only the part of them that fits these sizes is used.
+</p>
 </div>
 </section>
 </details>
@@ -384,6 +392,14 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 </code>. Implementation is otherwise identical to 
 <code>Clustering.kmeans!
 </code>.
+</p>
+<p>The 
+<code>buffers
+</code> must have room for at least the dimensions and points of 
+<code>X
+</code> and the clusters of 
+<code>centers
+</code>. Only the part of them that fits these sizes is used.
 </p>
 </div>
 </section>

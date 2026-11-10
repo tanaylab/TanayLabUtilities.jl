@@ -704,9 +704,7 @@ sparse_quantile(
 <code>scratch
 </code> can&#39;t be given with 
 <code>dims
-</code>, which allocates its own buffers (one column per thread for 
-<code>dims = Rows
-</code>). If 
+</code>, which allocates its own buffers (one per thread, which holds the stored values of one slice). If 
 <code>result
 </code> is given for the matrix variant (length 
 <code>n_columns
@@ -723,18 +721,20 @@ sparse_quantile(
 </code>, the iteration is parallelized. The columns (
 <code>dims = Rows
 </code>) are read via 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a>, so a lazy 
 <code>matrix
 </code> is read one column at a time. The rows (
 <code>dims = Columns
-</code>) are read via 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
-<code>parallel_loop_wo_rng
+</code>) are read as the columns of the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.flip">
+<code>flip
 </code>
-</a>. Operating against the 
+</a> of the 
+<code>matrix
+</code>. Operating against the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.major_axis">
 <code>major_axis
 </code>
@@ -1017,18 +1017,20 @@ sparse_var(
 </code>, the iteration is parallelized. The columns (
 <code>dims = Rows
 </code>) are read via 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a>, so a lazy 
 <code>matrix
 </code> is read one column at a time. The rows (
 <code>dims = Columns
-</code>) are read via 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
-<code>parallel_loop_wo_rng
+</code>) are read as the columns of the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.flip">
+<code>flip
 </code>
-</a>. Operating against the 
+</a> of the 
+<code>matrix
+</code>. Operating against the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.major_axis">
 <code>major_axis
 </code>

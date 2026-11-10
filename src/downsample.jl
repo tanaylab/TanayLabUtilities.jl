@@ -57,11 +57,14 @@ marbles from this vector; each time we pick a marble we take it out of the origi
 position in the result.
 
 If the sum of the entries of a vector is less than `samples`, it is copied to the output. If `output` is not specified,
-it is allocated automatically using the same element type as the input. For sparse data, it only examines the non-zero
-entries.
+it is allocated automatically using the same element type as the input. A given `output` matrix must not be sparse.
+For sparse data, it only examines the non-zero entries.
 
 When downsampling a `matrix`, then `dims` must be specified to be `1`/`Rows` to separately downsample each row, or
-`2`/`Columns` to separately downsample each column.
+`2`/`Columns` to separately downsample each column. The slices are read in parallel, as the columns of
+[`parallel_foreach_column_with_rng`](@ref), so a lazy or packed `matrix` is read one slice at a time. A `matrix` or an
+`output` whose [`major_axis`](@ref) isn't `dims` (or which has none) triggers the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 ```jldoctest
 # Columns
@@ -125,17 +128,12 @@ function downsample(
 )::AbstractMatrix
     @assert 1 <= dims <= 2
 
-    if major_axis(matrix) !== nothing
-        check_efficient_action(@source_location()..., "matrix", matrix, dims)
-    end
-
     if output === nothing
         output = similar_array(matrix; default_major_axis = dims)
     else
-        @assert size(output) == size(matrix)  # UNTESTED
-        if major_axis(output) !== nothing  # UNTESTED
-            check_efficient_action(@source_location()..., "output", output, dims)  # UNTESTED
-        end
+        @assert size(output) == size(matrix)
+        @assert !issparse(output) "can't downsample into a sparse output"
+        check_efficient_action(@source_location()..., "output", output, dims)
     end
 
     parallel_loop_on_slices(output, matrix; dims, name = "downsample", rng) do output_vector, positions, values, rng
@@ -204,10 +202,10 @@ counts are copied as-is, so for them this is identical to calling [`downsample`]
 
 This uses the ordered pivotal method (Deville and Tillé, 1998). It takes `O(N)` time and uses one random number per
 fractional entry. For sparse data, it only examines the non-zero entries. If `output` is not specified, it is
-allocated automatically with a `UInt32` element type.
+allocated automatically with a `UInt32` element type. A given `output` matrix must not be sparse.
 
 When rounding a `matrix`, then `dims` must be specified to be `1`/`Rows` to separately round each row, or `2`/`Columns`
-to separately round each column.
+to separately round each column. The slices are read as in [`downsample`](@ref).
 
 ```jldoctest
 # Columns
@@ -271,17 +269,12 @@ function round_counts(
 )::AbstractMatrix
     @assert 1 <= dims <= 2
 
-    if major_axis(matrix) !== nothing
-        check_efficient_action(@source_location()..., "matrix", matrix, dims)
-    end
-
     if output === nothing
         output = similar_array(matrix; eltype = UInt32, default_major_axis = dims)
     else
         @assert size(output) == size(matrix)
-        if major_axis(output) !== nothing
-            check_efficient_action(@source_location()..., "output", output, dims)
-        end
+        @assert !issparse(output) "can't round counts into a sparse output"
+        check_efficient_action(@source_location()..., "output", output, dims)
     end
 
     parallel_loop_on_slices(round_counts_of_values!, output, matrix; dims, name = "round_counts", rng)
@@ -290,8 +283,9 @@ function round_counts(
 end
 
 # Call `body(output_vector, positions, values, rng)` in parallel for each row (`dims = Rows`) or column
-# (`dims = Columns`) of the `matrix`. If the `matrix` is sparse with a major axis of `dims`, the `output_vector` is
-# zero-filled and the `positions` and `values` are only of the non-zero entries. Otherwise, they are of all the entries.
+# (`dims = Columns`) of the `matrix`, read through `parallel_foreach_column_with_rng`. For a sparse slice, the
+# `output_vector` is zero-filled and the `positions` and `values` are only of the stored entries. Otherwise, they are of
+# all the entries.
 function parallel_loop_on_slices(
     body::Function,
     output::AbstractMatrix,
@@ -300,44 +294,18 @@ function parallel_loop_on_slices(
     name::AbstractString,
     rng::AbstractRNG,
 )::Nothing
-    n_rows, n_columns = size(matrix)
+    columns_matrix = dims == Columns ? matrix : flip(matrix)
+    columns_output = dims == Columns ? output : flip(output)
 
-    if issparse(matrix) && major_axis(matrix) == dims
-        column_major_matrix = dims == Columns ? matrix : flip(matrix)
-        column_major_output = dims == Columns ? output : flip(output)
-
-        column_offsets = colptr(column_major_matrix)
-        row_indices = rowval(column_major_matrix)
-        nonzero_values = nzval(column_major_matrix)
-        n_iterations = size(column_major_matrix, 2)
-
-        parallel_loop_with_rng(1:n_iterations; name, rng) do iteration_index, rng
-            slice_first = Int(column_offsets[iteration_index])
-            slice_last = Int(column_offsets[iteration_index + 1]) - 1
-            @views output_vector = column_major_output[:, iteration_index]
+    parallel_foreach_column_with_rng(columns_matrix; name, rng) do _, column_index, column, column_rng
+        @views output_vector = columns_output[:, column_index]
+        if issparse(column)
             output_vector .= 0
-            @views body(output_vector, row_indices[slice_first:slice_last], nonzero_values[slice_first:slice_last], rng)
-            return nothing
+            body(output_vector, SparseArrays.nonzeroinds(column), nonzeros(column), column_rng)
+        else
+            body(output_vector, eachindex(column), column, column_rng)
         end
-
-    elseif dims == Rows
-        parallel_loop_with_rng(1:n_rows; name, rng) do row_index, rng
-            @views row_vector = matrix[row_index, :]
-            @views output_vector = output[row_index, :]
-            body(output_vector, eachindex(row_vector), row_vector, rng)
-            return nothing
-        end
-
-    elseif dims == Columns
-        parallel_loop_with_rng(1:n_columns; name, rng) do column_index, rng
-            @views column_vector = matrix[:, column_index]
-            @views output_vector = output[:, column_index]
-            body(output_vector, eachindex(column_vector), column_vector, rng)
-            return nothing
-        end
-
-    else
-        @assert false
+        return nothing
     end
 
     return nothing
@@ -396,14 +364,15 @@ function round_counts_of_values!(
     return nothing
 end
 
-function initialize_tree(input::AbstractVector{T})::AbstractVector{T} where {T <: Integer}
+# Build the tree of sums of the `input` for `random_sample!`. The sums are `Int64`, so they don't overflow narrow types.
+function initialize_tree(input::AbstractVector{<:Integer})::Vector{Int64}
     n_values = length(input)
     @assert n_values > 1
 
     n_values_in_level = ceil_power_of_two(n_values)
     tree_size = 2 * n_values_in_level - 1
 
-    tree = Vector{T}(undef, tree_size)
+    tree = Vector{Int64}(undef, tree_size)
 
     tree[1:n_values] .= input
     tree[(n_values + 1):end] .= 0

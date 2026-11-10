@@ -430,7 +430,7 @@ nested_test("parallel_loops") do
         end
     end
 
-    nested_test("parallel_foreach_column") do
+    nested_test("parallel_foreach_column_wo_rng") do
         values = Float64[row + column / 10 for row in 1:7, column in 1:5]
         expected_sums = vec(sum(values; dims = 1))
         sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
@@ -440,7 +440,7 @@ nested_test("parallel_loops") do
             @test column_sums(values) == expected_sums
             @test column_sums(read_only_array(values)) == expected_sums
             is_view_per_column = fill(false, 5)
-            parallel_foreach_column(read_only_array(values)) do _, column_index, column
+            parallel_foreach_column_wo_rng(read_only_array(values)) do _, column_index, column
                 is_view_per_column[column_index] = parent(column) === values
                 return nothing
             end
@@ -450,7 +450,7 @@ nested_test("parallel_loops") do
         nested_test("sparse columns are views of the storage") do
             @test column_sums(sparse_values) == expected_sparse_sums
             is_view_per_column = fill(false, 5)
-            parallel_foreach_column(sparse_values) do _, column_index, column
+            parallel_foreach_column_wo_rng(sparse_values) do _, column_index, column
                 is_view_per_column[column_index] = parent(nonzeros(column)) === nonzeros(sparse_values)
                 return nothing
             end
@@ -460,7 +460,7 @@ nested_test("parallel_loops") do
         nested_test("sparse columns are visited in order") do
             growing_values = sparse(Float64[row <= column ? 1 : 0 for row in 1:7, column in 1:5])
             visited_columns = Int[]
-            parallel_foreach_column(growing_values; policy = :serial) do _, column_index, _
+            parallel_foreach_column_wo_rng(growing_values; policy = :serial) do _, column_index, _
                 push!(visited_columns, column_index)
                 return nothing
             end
@@ -487,13 +487,13 @@ nested_test("parallel_loops") do
             @test column_sums(bits; contiguous = true) == expected_bit_sums
             @test column_sums(view(bits, [1, 3, 6], [5, 2])) == vec(sum(bits[[1, 3, 6], [5, 2]]; dims = 1))
             is_view_per_column = fill(false, 5)
-            parallel_foreach_column(bits) do _, column_index, column
+            parallel_foreach_column_wo_rng(bits) do _, column_index, column
                 is_view_per_column[column_index] = parent(column) === bits
                 return nothing
             end
             @test all(is_view_per_column)
             is_vector_per_column = fill(false, 5)
-            parallel_foreach_column(bits; contiguous = true) do _, column_index, column
+            parallel_foreach_column_wo_rng(bits; contiguous = true) do _, column_index, column
                 is_vector_per_column[column_index] = column isa Vector{Bool}
                 return nothing
             end
@@ -528,7 +528,7 @@ nested_test("parallel_loops") do
             @test column_sums(strided_values) == expected_strided_sums
             @test column_sums(strided_values; contiguous = true) == expected_strided_sums
             is_vector_per_column = fill(false, 5)
-            parallel_foreach_column(strided_values; contiguous = true) do _, column_index, column
+            parallel_foreach_column_wo_rng(strided_values; contiguous = true) do _, column_index, column
                 is_vector_per_column[column_index] = column isa Vector{Float64}
                 return nothing
             end
@@ -600,21 +600,24 @@ nested_test("parallel_loops") do
             end
 
             is_view_per_column = fill(false, 3)
-            parallel_foreach_column(view(values, :, [4, 2, 5])) do position, _, column
+            parallel_foreach_column_wo_rng(view(values, :, [4, 2, 5])) do position, _, column
                 is_view_per_column[position] = parent(column) === values
                 return nothing
             end
             @test all(is_view_per_column)
 
             is_view_per_column = fill(false, 3)
-            parallel_foreach_column(view(sparse_values, :, [5, 1, 3])) do position, _, column
+            parallel_foreach_column_wo_rng(view(sparse_values, :, [5, 1, 3])) do position, _, column
                 is_view_per_column[position] = parent(nonzeros(column)) === nonzeros(sparse_values)
                 return nothing
             end
             @test all(is_view_per_column)
 
             gathered_columns = Vector{SparseVector{Float64, Int}}(undef, 2)
-            parallel_foreach_column(view(sparse_values, [2, 5, 7], [5, 2]); policy = :serial) do position, _, column
+            parallel_foreach_column_wo_rng(
+                view(sparse_values, [2, 5, 7], [5, 2]);
+                policy = :serial,
+            ) do position, _, column
                 gathered_columns[position] = copy(column)
                 return nothing
             end
@@ -627,7 +630,7 @@ nested_test("parallel_loops") do
             large = sprand(Random.MersenneTwister(4), 2000, 500, 0.1)
             unsorted_rows = Random.shuffle(Random.MersenneTwister(5), collect(1:2:2000))
             gathered_columns = Vector{SparseVector{Float64, Int}}(undef, 500)
-            parallel_foreach_column(view(large, unsorted_rows, :); policy = :serial) do position, _, column
+            parallel_foreach_column_wo_rng(view(large, unsorted_rows, :); policy = :serial) do position, _, column
                 gathered_columns[position] = copy(column)
                 return nothing
             end
@@ -956,6 +959,19 @@ nested_test("parallel_loops") do
             fill!(rowvals(destination), 1)
             copy_columns!(destination, sparse_values)
             @test destination == sparse_values
+        end
+
+        nested_test("destinations stored in bits") do
+            bool_values = values .> 3
+            @test_throws "stored in bits" copy_columns!(falses(7, 5), bool_values)
+            @test_throws "stored in bits" copy_columns!(view(falses(7, 6), :, 1:5), bool_values)
+            bool_sparse_values = sparse_values .> 3
+            @test_throws "stored in bits" copy_columns!(
+                zeros(Int, 6),
+                zeros(Int, nnz(bool_sparse_values)),
+                falses(nnz(bool_sparse_values)),
+                bool_sparse_values,
+            )
         end
 
         nested_test("sources without columns") do

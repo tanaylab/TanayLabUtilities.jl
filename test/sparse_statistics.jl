@@ -71,6 +71,10 @@ nested_test("sparse_statistics") do
             rolling_quantile!(results, values, 0.5; window_size = 5, scratch)
             @test @allocated(rolling_quantile!(results, values, 0.5; window_size = 5, scratch)) == 0
         end
+
+        nested_test("empty") do
+            @test rolling_quantile!(Float32[], Float32[], 0.5; window_size = 3, scratch) === nothing
+        end
     end
 
     nested_test("views of sparse arrays") do
@@ -213,6 +217,14 @@ nested_test("sparse_statistics") do
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
             @test sparse_quantile(sparse_matrix, p) ≈ quantile(flat_dense, p)
         end
+
+        row_major_sparse_matrix = transpose(sparse(transpose(Matrix(sparse_matrix))))
+        @test sparse_median(row_major_sparse_matrix) ≈ median(flat_dense)
+        for p in (0.0, 0.25, 0.5, 0.75, 1.0)
+            @test sparse_quantile(row_major_sparse_matrix, p) ≈ quantile(flat_dense, p)
+        end
+        @test sparse_var(row_major_sparse_matrix) ≈ var(flat_dense)
+        @test sparse_std(row_major_sparse_matrix) ≈ std(flat_dense)
     end
 
     nested_test("errors on invalid p and dims") do
@@ -277,6 +289,61 @@ nested_test("sparse_statistics") do
         @test sparse_quantile(lazy_values, 0.3; dims = Rows) ≈ [quantile(values[:, column], 0.3) for column in 1:6]
         @test sparse_median(lazy_values; dims = Rows, positive = true) ≈ vec(median(values; dims = Rows))
         @test lazy_values.n_scratches[] > 0
+
+        flipped_lazy_values = flip(LazyColumnsMatrix(Matrix(transpose(values)), Threads.Atomic{Int}(0)))
+        @test sparse_var(flipped_lazy_values; dims = Columns) ≈ vec(var(values; dims = Columns))
+        @test sparse_quantile(flipped_lazy_values, 0.3; dims = Columns) ≈ [quantile(values[row, :], 0.3) for row in 1:9]
+    end
+
+    nested_test("per-column quantile buffers hold the stored values of one column") do
+        sparse_matrix = sprand(Random.MersenneTwister(123), 1_000_000, 4, 1e-4)
+        @test sparse_quantile(sparse_matrix, 0.5; dims = Rows) ≈
+              [quantile(Vector(sparse_matrix[:, column]), 0.5) for column in 1:4]
+        # A buffer of all the rows of a column would take 8 MB per thread.
+        @test @allocated(sparse_quantile(sparse_matrix, 0.5; dims = Rows)) < 1_000_000
+
+        no_columns = spzeros(1_000_000, 0)
+        @test isempty(sparse_quantile(no_columns, 0.5; dims = Rows))
+        @test @allocated(sparse_quantile(no_columns, 0.5; dims = Rows)) < 100_000
+
+        dense_matrix = Float64[0 1 0; 2 0 3; 0 4 0; 5 0 6; 0 0 7]
+        for rows in ([5, 2, 4], [4, 4, 2, 4])
+            @test sparse_quantile(view(sparse(dense_matrix), rows, :), 0.75; dims = Rows) ≈
+                  [quantile(dense_matrix[rows, column], 0.75) for column in 1:3]
+        end
+    end
+
+    nested_test("per-row quantiles copy no more than one row per thread") do
+        rng = Random.MersenneTwister(123)
+        row_major_dense = flip(rand(rng, 2_000, 5_000))
+        sparse_quantile(row_major_dense, 0.5; dims = Columns)
+        # A copy of the matrix would take 80 MB.
+        @test @allocated(sparse_quantile(row_major_dense, 0.5; dims = Columns)) < 1_000_000
+
+        row_major_sparse = transpose(sprand(rng, 50, 1_000_000, 1e-2))
+        sparse_quantile(row_major_sparse, 0.5; dims = Columns)
+        # The result takes 4 MB. A copy of the stored values would take 4 MB more.
+        @test @allocated(sparse_quantile(row_major_sparse, 0.5; dims = Columns)) < 5_000_000
+    end
+
+    nested_test("per-row statistics of a column-major sparse matrix are relayouted") do
+        dense_matrix = Float64[0 1 0 4; 2 0 0 5; 0 3 0 6; 0 0 0 7]
+        sparse_matrix = sparse(dense_matrix)
+        @test_throws "inefficient major axis" sparse_quantile(sparse_matrix, 0.5; dims = Columns)
+        @test_throws "inefficient major axis" sparse_var(sparse_matrix; dims = Columns)
+
+        large_sparse_matrix = sprand(Random.MersenneTwister(123), 200_000, 50, 1e-3)
+        TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+        try
+            @test sparse_quantile(sparse_matrix, 0.25; dims = Columns) ≈
+                  [quantile(dense_matrix[row, :], 0.25) for row in 1:4]
+            @test sparse_var(sparse_matrix; dims = Columns) ≈ vec(var(dense_matrix; dims = Columns))
+            sparse_quantile(large_sparse_matrix, 0.5; dims = Columns)
+            # A dense copy would take 80 MB. A relayout takes about 2 MB.
+            @test @allocated(sparse_quantile(large_sparse_matrix, 0.5; dims = Columns)) < 10_000_000
+        finally
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+        end
     end
 
     nested_test("quickselect partition path on large shuffled inputs") do

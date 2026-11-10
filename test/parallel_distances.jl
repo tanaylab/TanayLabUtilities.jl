@@ -1,4 +1,54 @@
 nested_test("parallel_distances") do
+    nested_test("parallel_pairwise of two row inputs matches pairwise for every policy") do
+        m1 = rand(3, 4)
+        m2 = rand(5, 4)
+        expected = pairwise(Euclidean(), m1, m2; dims = 1)
+        for policy in (:serial, :greedy, :dynamic, :static)
+            @test parallel_pairwise(Euclidean(), m1, m2; dims = 1, policy) ≈ expected atol = 1e-6
+        end
+    end
+
+    nested_test("parallel_pairwise of one row input matches pairwise for every policy") do
+        m1 = rand(5, 4)
+        expected = pairwise(Euclidean(), m1; dims = 1)
+        for policy in (:serial, :greedy, :dynamic, :static)
+            @test parallel_pairwise(Euclidean(), m1; dims = 1, policy) ≈ expected atol = 1e-6
+        end
+    end
+
+    nested_test("parallel_pairwise of one row input advances the progress") do
+        progress = Progress(5)
+        parallel_pairwise(Euclidean(), rand(5, 4); dims = 1, policy = :greedy, progress, progress_chunk = 2)
+        @test progress.counter == 5
+    end
+
+    nested_test("parallel_pairwise of two inputs advances the progress") do
+        progress = Progress(5)
+        parallel_pairwise(Euclidean(), rand(4, 3), rand(4, 5); dims = 2, policy = :greedy, progress, progress_chunk = 2)
+        @test progress.counter == 5
+    end
+
+    nested_test("parallel_pairwise handles no columns") do
+        result = parallel_pairwise(Euclidean(), zeros(Float32, 3, 0); dims = 2, policy = :greedy)
+        @test result isa Matrix{Float32}
+        @test size(result) == (0, 0)
+        @test size(parallel_pairwise(Euclidean(), zeros(3, 0), zeros(3, 2); dims = 2, policy = :greedy)) == (0, 2)
+        @test size(parallel_pairwise(Euclidean(), zeros(3, 2), zeros(3, 0); dims = 2, policy = :greedy)) == (2, 0)
+    end
+
+    nested_test("parallel_pairwise_closest handles no columns") do
+        closest_index = Int[]
+        parallel_pairwise_closest(Euclidean(), zeros(3, 0), zeros(3, 0); dims = 2, closest_index)
+        @test isempty(closest_index)
+        @test_throws "no columns in X" parallel_pairwise_closest(
+            Euclidean(),
+            zeros(3, 0),
+            zeros(3, 2);
+            dims = 2,
+            closest_index = zeros(Int, 2),
+        )
+    end
+
     nested_test("parallel_colwise matches colwise for every policy") do
         m1 = rand(10, 20)
         m2 = rand(10, 20)
@@ -22,6 +72,12 @@ nested_test("parallel_distances") do
         m2 = reshape(collect(2.0:6.0), 5, 1)
         expected = colwise(Euclidean(), m1, m2)
         @test parallel_colwise(Euclidean(), m1, m2; policy = :greedy) ≈ expected atol = 1e-6
+    end
+
+    nested_test("parallel_colwise handles no columns") do
+        result = parallel_colwise(Euclidean(), zeros(Float32, 3, 0), zeros(Float32, 3, 0); policy = :greedy)
+        @test result isa Vector{Float32}
+        @test isempty(result)
     end
 
     nested_test("parallel_colwise preserves element type") do

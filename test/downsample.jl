@@ -39,6 +39,66 @@ nested_test("downsample") do
         end
     end
 
+    nested_test("narrow element types do not overflow") do
+        @test sum(downsample(fill(UInt8(10), 100), 500)) == 500
+        @test vec(sum(downsample(sparse(fill(UInt16(1000), 100, 2)), 50_000; dims = Columns); dims = 1)) ==
+              [50_000, 50_000]
+        @test sum(downsample(fill(true, 10), 5)) == 5
+        @test vec(sum(downsample(fill(true, 10, 3), 5; dims = Columns); dims = 1)) == [5, 5, 5]
+    end
+
+    nested_test("unsigned 64-bit vector samples with the counts as weights") do
+        dense = UInt64[100, 1, 0, 0]
+        n_draws = 2_000
+        total_per_value = zeros(Int, 4)
+        for _ in 1:n_draws
+            total_per_value .+= downsample(dense, 1)
+        end
+        @test all(abs.(total_per_value ./ n_draws .- dense ./ 101) .< 0.02)
+    end
+
+    nested_test("given output is filled") do
+        dense = [0 5 0; 2 0 3; 0 4 0; 6 0 9]
+        output = fill(-1, 4, 3)
+        @test downsample(sparse(dense), 4; dims = Columns, rng = Random.Xoshiro(7), output) === output
+        @test output == downsample(sparse(dense), 4; dims = Columns, rng = Random.Xoshiro(7))
+    end
+
+    nested_test("sparse output is rejected") do
+        dense = [0 5 0; 2 0 3; 0 4 0; 6 0 9]
+        @test_throws "sparse output" downsample(sparse(dense), 4; dims = Columns, output = spzeros(Int, 4, 3))
+    end
+
+    nested_test("inefficient layouts are reported once") do
+        dense = [0 5 0; 2 0 3; 0 4 0; 6 0 9]
+        TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = WarnHandler
+        try
+            for (matrix, output) in (
+                (relayout(dense), nothing),
+                (relayout(sparse(dense)), nothing),
+                (NoLayoutMatrix(dense), nothing),
+                (dense, relayout(zeros(Int, 4, 3))),
+                (dense, NoLayoutMatrix(zeros(Int, 4, 3))),
+            )
+                @test_logs (:warn, r"inefficient major axis|without a layout") downsample(
+                    matrix,
+                    4;
+                    dims = Columns,
+                    output,
+                )
+            end
+        finally
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+        end
+    end
+
+    nested_test("sparse view matches its copy") do
+        matrix = sparse([0 5 0 1; 2 0 3 0; 0 4 0 7; 6 0 9 0])
+        @views matrix_view = matrix[[1, 2, 4], 2:4]
+        @test downsample(matrix_view, 2; dims = Columns, rng = Random.Xoshiro(7)) ==
+              downsample(matrix[[1, 2, 4], 2:4], 2; dims = Columns, rng = Random.Xoshiro(7))
+    end
+
     nested_test("round_counts") do
         n_draws = 20_000
 
@@ -117,6 +177,11 @@ nested_test("downsample") do
             @test output == [1 2; 3 4]
         end
 
+        nested_test("sparse output is rejected") do
+            values = sparse([0.0 1.5; 0.25 0.0])
+            @test_throws "sparse output" round_counts(values; dims = Columns, output = spzeros(UInt32, 2, 2))
+        end
+
         nested_test("sparse vector matches dense") do
             dense = [0.0, 1.5, 0.0, 0.25, 2.75, 0.0, 0.5]
             @test round_counts(sparse(dense); rng = Random.Xoshiro(7)) == round_counts(dense; rng = Random.Xoshiro(7))
@@ -128,6 +193,13 @@ nested_test("downsample") do
                   round_counts(dense; dims = Columns, rng = Random.Xoshiro(7))
             @test round_counts(flip(sparse(dense)); dims = Rows, rng = Random.Xoshiro(7)) ==
                   round_counts(flip(dense); dims = Rows, rng = Random.Xoshiro(7))
+        end
+
+        nested_test("lazy matrix matches its values") do
+            values = [0.0 1.5 0.0; 0.25 0.0 2.75; 0.5 0.0 0.0; 0.0 3.25 0.75]
+            lazy_matrix = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            @test round_counts(lazy_matrix; dims = Columns, rng = Random.Xoshiro(7)) ==
+                  round_counts(values; dims = Columns, rng = Random.Xoshiro(7))
         end
     end
 end

@@ -112,6 +112,8 @@ function GroupedSeriesCorrelations(
             sum_y = 0.0
             sum_yy = 0.0
             sum_xy = 0.0
+            @check_turbo_vector(fixed_per_point)
+            @check_turbo_vector(variable_per_point)
             @turbo for point_index in 1:n_points
                 contribution = Float64(is_active[point_index])
                 fixed_value = Float64(fixed_per_point[point_index])
@@ -158,7 +160,7 @@ function GroupedSeriesCorrelations(
             n_series,
             n_groups,
             first_point_index_per_group,
-            Matrix{F}(fixed_per_point_per_series),
+            convert(Matrix{F}, fixed_per_point_per_series),
             is_active,
             n_active_per_group,
             sum_fixed_per_series,
@@ -210,6 +212,9 @@ end
     sum_variable = 0.0f0
     sum_squared_variable = 0.0f0
     sum_product = 0.0f0
+    @check_turbo_matrix(fixed_per_point_per_series)
+    @check_turbo_matrix(variable_per_point_per_series)
+    @check_turbo_vector(is_active_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
         contribution = Float32(is_active_per_point[active_first_point + point_offset])
         fixed_value = fixed_per_point_per_series[fixed_first_point + point_offset, series_index]
@@ -242,6 +247,10 @@ end
     sum_variable = 0.0f0
     sum_squared_variable = 0.0f0
     sum_product = 0.0f0
+    @check_turbo_matrix(fixed_per_point_per_series)
+    @check_turbo_matrix(variable_per_point_per_series)
+    @check_turbo_vector(is_active_old_per_point)
+    @check_turbo_vector(is_active_new_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
         was_active = Float32(is_active_old_per_point[active_old_first_point + point_offset])
         is_active_new = Float32(is_active_new_per_point[active_new_first_point + point_offset])
@@ -280,6 +289,11 @@ end
     sum_variable = 0.0f0
     sum_squared_variable = 0.0f0
     sum_product = 0.0f0
+    @check_turbo_matrix(fixed_per_point_per_series)
+    @check_turbo_matrix(variable_per_source_per_series)
+    @check_turbo_vector(source_index_per_point)
+    @check_turbo_vector(is_active_new_per_source)
+    @check_turbo_vector(is_active_old_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
         was_active = Float32(is_active_old_per_point[active_old_first_point + point_offset])
         source_index = source_index_per_point[source_first_point + point_offset]
@@ -346,10 +360,16 @@ function correlation_per_series!(
     return correlation_per_series
 end
 
+# The mean of the `total_correlation` over the `n_series`, or 0 if there are no series.
+function mean_over_series(total_correlation::Float64, n_series::Integer)::Float64
+    return n_series == 0 ? 0.0 : total_correlation / n_series
+end
+
 """
     mean_correlation(grouped::GroupedSeriesCorrelations)::Float64
 
-The mean over all series of the current per-series correlation (undefined cases counted as 0). Allocation-free.
+The mean over all series of the current per-series correlation (undefined cases counted as 0, and 0 if there are no
+series). Allocation-free.
 """
 function mean_correlation(grouped::GroupedSeriesCorrelations)::Float64
     n_active = total_active_points(grouped)
@@ -364,7 +384,7 @@ function mean_correlation(grouped::GroupedSeriesCorrelations)::Float64
             n_active,
         )
     end
-    return total_correlation / grouped.n_series
+    return mean_over_series(total_correlation, grouped.n_series)
 end
 
 """
@@ -423,7 +443,7 @@ function mean_correlation_if_group_replaced(
             n_active,
         )
     end
-    return total_correlation / grouped.n_series
+    return mean_over_series(total_correlation, grouped.n_series)
 end
 
 function mean_correlation_if_group_replaced(
@@ -474,7 +494,7 @@ function mean_correlation_if_group_replaced(
             candidate_n_active,
         )
     end
-    return total_correlation / grouped.n_series
+    return mean_over_series(total_correlation, grouped.n_series)
 end
 
 """
@@ -554,7 +574,7 @@ function mean_correlation_if_group_replaced(
             candidate_n_active,
         )
     end
-    return total_correlation / grouped.n_series
+    return mean_over_series(total_correlation, grouped.n_series)
 end
 
 """

@@ -15,6 +15,12 @@ nested_test("grouped_correlations") do
         end
     end
 
+    nested_test("build keeps a fixed matrix of its type") do
+        fixed = Float32[1 2; 3 1; 2 4; 5 1]
+        variable = Float32[2 1; 1 3; 4 2; 1 5]
+        @test GroupedSeriesCorrelations(fixed, variable, [2, 2]).fixed_per_point_per_series === fixed
+    end
+
     nested_test("correlation_per_series! matches zero_cor per series") do
         fixed = Float32[1 2; 3 1; 2 4; 5 1]
         variable = Float32[2 1; 1 3; 4 2; 1 5]
@@ -75,6 +81,21 @@ nested_test("grouped_correlations") do
         fixed = Float32[2 1; 1 3; 4 2; 1 5]
         constant_variable = ones(Float32, 4, 2)
         @test mean_correlation(GroupedSeriesCorrelations(fixed, constant_variable, [2, 2])) == 0.0
+    end
+
+    nested_test("no series gives 0") do
+        grouped = GroupedSeriesCorrelations(zeros(Float32, 4, 0), zeros(Float32, 4, 0), [2, 2])
+        @test mean_correlation(grouped) == 0.0
+        @test mean_correlation_if_group_replaced(grouped, 1, zeros(Float32, 2, 0)) == 0.0
+        @test mean_correlation_if_group_replaced(grouped, 1, zeros(Float32, 2, 0), [true, false]) == 0.0
+        @test mean_correlation_if_group_replaced(
+            grouped,
+            1,
+            zeros(Float32, 3, 0),
+            [true, false, true],
+            [3, 1],
+            Int[],
+        ) == 0.0
     end
 
     nested_test("wrong-size variable matrix is rejected") do

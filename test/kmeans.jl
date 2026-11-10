@@ -26,6 +26,12 @@ nested_test("kmeans") do
             @test is_split_by_cloud(result.assignments)
             @test sort(collect(result.counts)) == [5, 5]
         end
+
+        nested_test("with larger buffers") do
+            result = kmeans_in_buffers(values_of_points, 2; buffers = make_buffers(), rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+            @test sort(collect(result.counts)) == [5, 5]
+        end
     end
 
     nested_test("kmeans_in_buffers!") do
@@ -40,6 +46,20 @@ nested_test("kmeans") do
             centers = Float64[0.0 100.0; 0.0 100.0]
             result = kmeans_in_buffers!(values_of_points, centers; buffers, rng = Random.Xoshiro(1))
             @test is_split_by_cloud(result.assignments)
+        end
+
+        nested_test("with larger buffers") do
+            centers = Float64[0.0 100.0; 0.0 100.0]
+            result = kmeans_in_buffers!(values_of_points, centers; buffers = make_buffers(), rng = Random.Xoshiro(1))
+            @test is_split_by_cloud(result.assignments)
+            @test sort(collect(result.counts)) == [5, 5]
+        end
+
+        nested_test("one cluster per point with larger buffers") do
+            two_points = values_of_points[:, [1, 6]]
+            result = kmeans_in_buffers!(two_points, zeros(2, 2); buffers = make_buffers(), rng = Random.Xoshiro(1))
+            @test result.assignments == [1, 2]
+            @test result.counts == [1, 1]
         end
 
         nested_test("one cluster per point") do

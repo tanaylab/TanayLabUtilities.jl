@@ -9,14 +9,52 @@ export zero_cor_between_vector_and_matrix_columns
 export zero_cor_between_vectors
 
 using LinearAlgebra
-using StatsBase
+using LoopVectorization
 
 using ..FlameTime
+using ..MatrixLayouts
 using ..Types
 
 # The element type of the correlations of values of type `T`: their own float type, or `Float32` for integers.
 function correlation_eltype(::Type{T})::Type{<:AbstractFloat} where {T <: Real}
     return T <: AbstractFloat ? T : Float32
+end
+
+# The mean of the `values` in `Float64`, and whether they are all the same (as are no values).
+function mean_and_is_constant(values::AbstractVector{<:Real})::Tuple{Float64, Bool}
+    if isempty(values)
+        return (0.0, true)
+    end
+    first_value = Float64(first(values))
+    total = 0.0
+    total_distance = 0.0
+    @check_turbo_vector(values)
+    @turbo for index in eachindex(values)
+        value = Float64(values[index])
+        total += value
+        total_distance += abs(value - first_value)
+    end
+    return (total / length(values), total_distance == 0.0)
+end
+
+# The product of two vectors, centered by their means, and the squared norm of the centered right vector, summed in
+# `Float64`. The order of the sums doesn't depend on any number of threads, unlike in a BLAS matrix-vector product.
+function centered_product_and_squared_norm(
+    left_vector::AbstractVector{<:Real},
+    left_mean::Float64,
+    right_vector::AbstractVector{<:Real},
+    right_mean::Float64,
+)::Tuple{Float64, Float64}
+    product = 0.0
+    squared_norm = 0.0
+    @check_turbo_vector(left_vector)
+    @check_turbo_vector(right_vector)
+    @turbo for index in eachindex(left_vector)
+        centered_right = Float64(right_vector[index]) - right_mean
+        product += (Float64(left_vector[index]) - left_mean) * centered_right
+        squared_norm += centered_right * centered_right
+    end
+    return (product, squared_norm)
 end
 
 """
@@ -31,6 +69,9 @@ Same as `cor`, except that undefined cases return 0.0 instead of NaN. In additio
 entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all
 correlations with such vectors to zero, even with themselves. This does zero allocations if the
 optional parameters are provided.
+
+This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs
+one thread, so results that don't depend on the number of threads need this to be called outside parallel loops.
 
 ```jldoctest
 m = [1 2 3 4; 1 3 2 5];
@@ -81,13 +122,6 @@ function zero_cor_between_matrix_columns(
         normalized ./= transpose(norms)
         mul!(output, transpose(normalized), normalized)
 
-        for column_index in 1:n_columns
-            if norms[column_index] == 1 && normalized[1, column_index] == 0
-                output[:, column_index] .= 0
-                output[column_index, :] .= 0
-            end
-        end
-
         return output
     end
 end
@@ -105,6 +139,9 @@ end
 
 Same as `cor`, except that undefined cases return 0.0 instead of NaN. This does zero allocations if the optional
 parameters are provided.
+
+This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs
+one thread, so results that don't depend on the number of threads need this to be called outside parallel loops.
 
 ```jldoctest
 m = [1 2 3 4; 1 3 2 5];
@@ -228,11 +265,30 @@ function zero_cor_between_vectors(
     right_vector::AbstractVector{<:Real},
 )::AbstractFloat
     return flame_timed("zero_cor_between_vectors") do
+        n_values = length(left_vector)
+        @assert length(right_vector) == n_values
+        T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_vector)))
+
         if minimum(left_vector) == maximum(left_vector) || minimum(right_vector) == maximum(right_vector)
-            return 0.0
-        else
-            return cor(left_vector, right_vector)
+            return T(0)
         end
+
+        # Accumulated in Float64 since Float32 sums lose precision over many values.
+        mean_left = sum(Float64, left_vector) / n_values
+        mean_right = sum(Float64, right_vector) / n_values
+        sum_squared_left = 0.0
+        sum_squared_right = 0.0
+        sum_product = 0.0
+        for (left_value, right_value) in zip(left_vector, right_vector)
+            centered_left = left_value - mean_left
+            centered_right = right_value - mean_right
+            sum_squared_left += centered_left * centered_left
+            sum_squared_right += centered_right * centered_right
+            sum_product += centered_left * centered_right
+        end
+
+        # Rounding may take the ratio slightly past ±1.
+        return T(clamp(sum_product / sqrt(sum_squared_left * sum_squared_right), -1.0, 1.0))
     end
 end
 
@@ -241,13 +297,11 @@ end
         left_vector::AbstractVector{<:Real},
         right_matrix::AbstractMatrix{<:Real};
         result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        result_scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        left_scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        right_scratch::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
     )::AbstractVector{<:AbstractFloat}
 
 Similar to `cor`, except that undefined cases return 0.0 instead of NaN, and returns a vector. This does zero
-allocations if the optional parameters are provided.
+allocations if the `result` is provided. The sums are in `Float64`, in an order that doesn't depend on any number of
+threads.
 
 ```jldoctest
 using StatsBase
@@ -268,16 +322,13 @@ println(zero_cor_between_vector_and_matrix_columns([1.0, 2.0], [1.0 2.0; 2.0 1.0
 # output
 
 [0.0, 0.0]
-[0.9999999999999998, -0.9999999999999998]
+[1.0, -1.0]
 ```
 """
 function zero_cor_between_vector_and_matrix_columns(
     left_vector::AbstractVector{<:Real},
     right_matrix::AbstractMatrix{<:Real};
     result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    result_scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    left_scratch::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    right_scratch::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
 )::AbstractVector{<:AbstractFloat}
     return flame_timed("zero_cor_between_vector_and_matrix_columns") do
         n_rows, n_columns = size(right_matrix)
@@ -287,44 +338,23 @@ function zero_cor_between_vector_and_matrix_columns(
         @assert result === nothing || length(result) == n_columns
         output = result === nothing ? Vector{T}(undef, n_columns) : result
 
-        @assert result_scratch === nothing || length(result_scratch) == n_columns
-        right_column_norms = result_scratch === nothing ? Vector{T}(undef, n_columns) : result_scratch
-
-        @assert left_scratch === nothing || length(left_scratch) == n_rows
-        left_normalized = left_scratch === nothing ? Vector{T}(undef, n_rows) : left_scratch
-
-        @assert right_scratch === nothing || size(right_scratch) == (n_rows, n_columns)
-        right_normalized = right_scratch === nothing ? Matrix{T}(undef, n_rows, n_columns) : right_scratch
-
-        mean_left = sum(left_vector) / n_rows
-        left_normalized .= left_vector .- mean_left
-        left_norm = norm(left_normalized)
-        if left_norm == 0 || minimum(left_vector) == maximum(left_vector)
+        left_mean, is_left_constant = mean_and_is_constant(left_vector)
+        if is_left_constant
             output .= 0
             return output
         end
-        left_normalized ./= left_norm
+        left_squared_norm, _ = centered_product_and_squared_norm(left_vector, left_mean, left_vector, left_mean)
 
+        # Each column is read twice: once for its mean, then for its centered product with the vector and its norm.
         for column_index in 1:n_columns
             @views right_column = right_matrix[:, column_index]
-            @views right_normalized_column = right_normalized[:, column_index]
-            mean_column = sum(right_column) / n_rows
-            right_normalized_column .= right_column .- mean_column
-            right_norm = norm(right_normalized_column)
-            if right_norm == 0 || minimum(right_column) == maximum(right_column)
-                right_normalized_column .= 0  # UNTESTED
-                right_column_norms[column_index] = 1  # UNTESTED
+            right_mean, is_right_constant = mean_and_is_constant(right_column)
+            if is_right_constant
+                output[column_index] = 0
             else
-                right_column_norms[column_index] = right_norm
-            end
-        end
-        right_normalized ./= transpose(right_column_norms)
-
-        mul!(output, transpose(right_normalized), left_normalized)  # NOJET
-
-        for column_index in 1:n_columns
-            if isnan(output[column_index])
-                output[column_index] = 0  # UNTESTED
+                product, right_squared_norm =
+                    centered_product_and_squared_norm(left_vector, left_mean, right_column, right_mean)
+                output[column_index] = T(clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0))
             end
         end
 

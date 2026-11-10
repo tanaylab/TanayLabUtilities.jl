@@ -12,8 +12,8 @@ The position of a wanted row is its index in the vector of wanted rows. Callers 
 These functions take a plain `SparseMatrixCSC` and a column index. A caller with a lazy matrix converts it once, outside
 its loop, using `plain_array` for all of it or `matrix[:, columns]` for a few of its columns. Most of them also take a
 single sparse column (a `SparseVector`, or a view of a column of a `SparseMatrixCSC`), such as the columns
-[`parallel_foreach_column`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column) gives, which reads a lazy
-matrix one column at a time. [`gathered_rows`](@ref) uses it to read some of the rows of all the columns.
+[`parallel_foreach_column_wo_rng`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng) gives, which
+reads a lazy matrix one column at a time. [`gathered_rows`](@ref) uses it to read some of the rows of all the columns.
 """
 module SparseColumns
 
@@ -280,9 +280,9 @@ end
 The values of a column-major `matrix` in some of its rows, as a new column-major matrix, which is sparse if the `matrix`
 is. The result is the same as `matrix[row_indices, :]`. For a sparse `matrix`, that visits every stored value of every
 column, on one thread. Here, the columns are read in parallel, once each, using
-[`parallel_foreach_column`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column). So a lazy `matrix` is read
-one column at a time. The `row_indices` must have no repetitions. If they aren't sorted in increasing order, the stored
-values of each sparse column are reordered as they are gathered.
+[`parallel_foreach_column_wo_rng`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng). So a lazy
+`matrix` is read one column at a time. The `row_indices` must have no repetitions. If they aren't sorted in increasing
+order, the stored values of each sparse column are reordered as they are gathered.
 
 ```jldoctest
 using SparseArrays
@@ -301,7 +301,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 function gathered_rows(matrix::AbstractMatrix, row_indices::AbstractVector{<:Integer})::AbstractMatrix
     if !issparse(matrix)
         output = Matrix{eltype(matrix)}(undef, length(row_indices), size(matrix, 2))
-        parallel_foreach_column(matrix; name = "gathered_rows") do _, column_index, column
+        parallel_foreach_column_wo_rng(matrix; name = "gathered_rows") do _, column_index, column
             @views output[:, column_index] .= column[row_indices]
             return nothing
         end
@@ -341,7 +341,7 @@ function gathered_sorted_rows(
     first_stored_per_column = Vector{Int}(undef, n_columns)
     n_stored_per_column = Vector{Int}(undef, n_columns)
 
-    parallel_foreach_column(matrix; name = "gathered_rows") do column_position, column_index, column
+    parallel_foreach_column_wo_rng(matrix; name = "gathered_rows") do column_position, column_index, column
         worker_id = current_worker_id(column_position, n_columns)
         position_per_stored = position_per_stored_per_worker[worker_id]
         value_per_stored = value_per_stored_per_worker[worker_id]
@@ -403,8 +403,8 @@ function renumber_stored_values!(
     return nothing
 end
 
-# A sparse column of a view of some of the rows (see `parallel_foreach_column`). It holds the stored values of the
-# `parent_column` in the increasing `row_indices`, renumbered by their position in them.
+# A sparse column of a view of some of the rows (see `parallel_foreach_column_wo_rng`). It holds the stored values of
+# the `parent_column` in the increasing `row_indices`, renumbered by their position in them.
 function ParallelLoops.gathered_view_rows(
     parent_column::SparseVectorUnion,
     row_indices::AbstractVector{<:Integer},

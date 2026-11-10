@@ -271,7 +271,7 @@
     distance, X[, Y];
     dims::Integer,
     policy::Symbol = :greedy_sticky,
-    progress::Maybe{AbstractProgress} = nothing
+    progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::AbstractMatrix
 </code>
@@ -286,8 +286,10 @@
 <code>Y
 </code>, with the specified 
 <code>policy
-</code> and 
+</code>, 
 <code>progress
+</code> and 
+<code>progress_chunk
 </code>. If 
 <code>policy
 </code> is 
@@ -347,7 +349,7 @@ d = pairwise(Euclidean(), m1, m2; dims = 2)
     dims::Integer,
     closest_index::Maybe{AbstractVector{&lt;:Integer}} = nothing,
     closest_distance::Maybe{AbstractVector} = nothing,
-    policy::Symbol = :greedy,
+    policy::Symbol = :greedy_sticky,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
 )::Nothing
@@ -379,7 +381,11 @@ d = pairwise(Euclidean(), m1, m2; dims = 2)
 <code>closest_distance
 </code> vectors (whose length must be the number of entries of 
 <code>Y
-</code>); at least one of them must be specified. This performs no allocations of its own.
+</code>); at least one of them must be specified. This performs no allocations of its own. If 
+<code>Y
+</code> has entries, then 
+<code>X
+</code> must have at least one entry.
 </p>
 <pre>
 <code class="language-julia hljs">using Distances
@@ -446,7 +452,7 @@ parallel_pairwise_closest(Euclidean(), m1, m2; dims = 2, closest_index, closest_
 </code> is 
 <code>:serial
 </code>, then the standard version of 
-<code>pairwise
+<code>colwise
 </code> is called and 
 <code>progress
 </code> is ignored.

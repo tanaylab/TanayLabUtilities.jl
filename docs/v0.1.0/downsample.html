@@ -325,7 +325,9 @@ downsample(
 <code>samples
 </code>, it is copied to the output. If 
 <code>output
-</code> is not specified, it is allocated automatically using the same element type as the input. For sparse data, it only examines the non-zero entries.
+</code> is not specified, it is allocated automatically using the same element type as the input. A given 
+<code>output
+</code> matrix must not be sparse. For sparse data, it only examines the non-zero entries.
 </p>
 <p>When downsampling a 
 <code>matrix
@@ -339,7 +341,27 @@ downsample(
 <code>2
 </code>/
 <code>Columns
-</code> to separately downsample each column.
+</code> to separately downsample each column. The slices are read in parallel, as the columns of 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_with_rng">
+<code>parallel_foreach_column_with_rng
+</code>
+</a>, so a lazy or packed 
+<code>matrix
+</code> is read one slice at a time. A 
+<code>matrix
+</code> or an 
+<code>output
+</code> whose 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.major_axis">
+<code>major_axis
+</code>
+</a> isn&#39;t 
+<code>dims
+</code> (or which has none) triggers the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
+<code>GLOBAL_INEFFICIENT_ACTION_HANDLER
+</code>
+</a>.
 </p>
 <pre>
 <code class="language-julia hljs"># Columns
@@ -490,7 +512,9 @@ round_counts(
 <code>output
 </code> is not specified, it is allocated automatically with a 
 <code>UInt32
-</code> element type.
+</code> element type. A given 
+<code>output
+</code> matrix must not be sparse.
 </p>
 <p>When rounding a 
 <code>matrix
@@ -504,7 +528,11 @@ round_counts(
 <code>2
 </code>/
 <code>Columns
-</code> to separately round each column.
+</code> to separately round each column. The slices are read as in 
+<a href="downsample.html#TanayLabUtilities.Downsample.downsample">
+<code>downsample
+</code>
+</a>.
 </p>
 <pre>
 <code class="language-julia hljs"># Columns

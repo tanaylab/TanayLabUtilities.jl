@@ -444,7 +444,11 @@ destination = SparseVector(length(source), destination_nzind, destination_nzval)
 <code>destination[destination_row, :] == source[rows_permutation[destination_row], :]
 </code> for every 
 <code>destination_row
-</code>. Parallelized per destination column. If 
+</code>. Parallelized per destination column, so the 
+<code>destination
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitMatrix
+</code>). If 
 <code>progress
 </code> is given, advance it by 
 <code>n_rows
@@ -492,7 +496,11 @@ permute_dense_matrix_rows!(; destination, source, rows_permutation)
 <code>destination[:, destination_column] == source[:, columns_permutation[destination_column]]
 </code> for every 
 <code>destination_column
-</code>. Parallelized per destination column. If 
+</code>. Parallelized per destination column, so the 
+<code>destination
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitMatrix
+</code>). If 
 <code>progress
 </code> is given, advance it by 
 <code>n_rows
@@ -546,7 +554,11 @@ permute_dense_matrix_columns!(; destination, source, columns_permutation)
 source[rows_permutation[destination_row], columns_permutation[destination_column]]
 </code>
 </pre>
-<p>Single-pass; parallelized per destination column. If 
+<p>Single-pass; parallelized per destination column, so the 
+<code>destination
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitMatrix
+</code>). If 
 <code>progress
 </code> is given, advance it by 
 <code>n_rows

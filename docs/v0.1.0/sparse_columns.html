@@ -273,8 +273,8 @@
 </code>, or a view of a column of a 
 <code>SparseMatrixCSC
 </code>), such as the columns 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a> gives, which reads a lazy matrix one column at a time. 
 <a href="sparse_columns.html#TanayLabUtilities.SparseColumns.gathered_rows">
@@ -496,8 +496,8 @@ destination = Vector{Int}(undef, 2)
 </code>. For a sparse 
 <code>matrix
 </code>, that visits every stored value of every column, on one thread. Here, the columns are read in parallel, once each, using 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
-<code>parallel_foreach_column
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
 </code>
 </a>. So a lazy 
 <code>matrix

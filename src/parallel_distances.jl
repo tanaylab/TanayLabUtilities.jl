@@ -23,13 +23,13 @@ using ..Types
         distance, X[, Y];
         dims::Integer,
         policy::Symbol = :greedy_sticky,
-        progress::Maybe{AbstractProgress} = nothing
+        progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
     )::AbstractMatrix
 
 A parallel version of `pairwise`. This will use [`parallel_loop_wo_rng`](@ref) over the columns of `Y`, with the
-specified `policy` and `progress`. If `policy` is `:serial`, then the standard version of `pairwise` is called and
-`progress` is ignored.
+specified `policy`, `progress` and `progress_chunk`. If `policy` is `:serial`, then the standard version of `pairwise`
+is called and `progress` is ignored.
 
 ```jldoctest
 using Distances
@@ -69,7 +69,7 @@ function parallel_pairwise(
 )::AbstractMatrix
     @assert dims in (1, 2)
     if dims == 1
-        return flipped(parallel_pairwise(distance, flipped(X), flipped(Y); dims = 2, policy, progress, progress_chunk))  # UNTESTED
+        return parallel_pairwise(distance, flipped(X), flipped(Y); dims = 2, policy, progress, progress_chunk)
     end
 
     @assert policy in (:serial, :greedy, :dynamic, :static, :greedy_sticky)
@@ -81,15 +81,13 @@ function parallel_pairwise(
 
     _, n_X_columns = size(X)
     _, n_Y_columns = size(Y)
-    @views X_column = X[:, 1]
-    @views Y_column = Y[:, 1]
-    first_distance = evaluate(distance, X_column, Y_column)
-    result = Matrix{typeof(first_distance)}(undef, n_X_columns, n_Y_columns)
+    result = Matrix{result_type(distance, X, Y)}(undef, n_X_columns, n_Y_columns)
     parallel_loop_wo_rng(
         1:n_Y_columns;
         name = "pairwise." * string(nameof(typeof(distance))),
         policy,
         progress,
+        progress_chunk,
     ) do Y_column_index
         @views Y_column_view = Y[:, Y_column_index]
         result[:, Y_column_index] = colwise(distance, X, Y_column_view)
@@ -109,7 +107,7 @@ function parallel_pairwise(
 )::AbstractMatrix
     @assert dims in (1, 2)
     if dims == 1
-        return flipped(parallel_pairwise(distance, flipped(X); dims = 2, policy))  # UNTESTED
+        return parallel_pairwise(distance, flipped(X); dims = 2, policy, progress, progress_chunk)
     end
 
     @assert policy in (:serial, :greedy, :dynamic, :static, :greedy_sticky)
@@ -120,9 +118,7 @@ function parallel_pairwise(
     end
 
     _, n_columns = size(X)
-    @views column = X[:, 1]
-    first_distance = evaluate(distance, column, column)
-    result = Matrix{typeof(first_distance)}(undef, n_columns, n_columns)
+    result = Matrix{result_type(distance, X, X)}(undef, n_columns, n_columns)
     parallel_loop_wo_rng(
         1:n_columns;
         name = "pairwise." * string(nameof(typeof(distance))),
@@ -146,7 +142,7 @@ end
         dims::Integer,
         closest_index::Maybe{AbstractVector{<:Integer}} = nothing,
         closest_distance::Maybe{AbstractVector} = nothing,
-        policy::Symbol = :greedy,
+        policy::Symbol = :greedy_sticky,
         progress::Maybe{AbstractProgress} = nothing,
         progress_chunk::Maybe{Integer} = nothing,
     )::Nothing
@@ -157,7 +153,8 @@ distances are computed and reduced on the fly using [`parallel_loop_wo_rng`](@re
 specified `policy` and `progress`.
 
 The results are written into the pre-allocated `closest_index` and/or `closest_distance` vectors (whose length must be
-the number of entries of `Y`); at least one of them must be specified. This performs no allocations of its own.
+the number of entries of `Y`); at least one of them must be specified. This performs no allocations of its own. If `Y`
+has entries, then `X` must have at least one entry.
 
 ```jldoctest
 using Distances
@@ -212,6 +209,7 @@ function parallel_pairwise_closest(
 
     _, n_X_columns = size(X)
     _, n_Y_columns = size(Y)
+    @assert n_X_columns > 0 || n_Y_columns == 0 "no columns in X to be the closest to the columns of Y"
     if closest_index !== nothing
         @assert length(closest_index) == n_Y_columns
     end
@@ -257,7 +255,7 @@ end
     )::AbstractVector
 
 A parallel version of `colwise`. This will use [`parallel_loop_wo_rng`](@ref) over the columns of `X` and `Y`, using the
-specified `policy` and `progress`. If `policy` is `:serial`, then the standard version of `pairwise` is called and
+specified `policy` and `progress`. If `policy` is `:serial`, then the standard version of `colwise` is called and
 `progress` is ignored.
 
 ```jldoctest
@@ -297,10 +295,7 @@ function parallel_colwise(
         n_Y_rows, n_Y_columns = size(Y)
         @assert n_X_columns == n_Y_columns;
         @assert n_X_rows == n_Y_rows;
-        @views X_column = X[:, 1]
-        @views Y_column = Y[:, 1]
-        first_distance = evaluate(distance, X_column, Y_column)
-        result = Vector{typeof(first_distance)}(undef, n_X_columns)
+        result = Vector{result_type(distance, X, Y)}(undef, n_X_columns)
         parallel_loop_wo_rng(
             1:n_X_columns;
             name = "colwise." * string(nameof(typeof(distance))),

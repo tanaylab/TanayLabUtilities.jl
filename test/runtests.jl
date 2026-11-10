@@ -106,6 +106,22 @@ function TanayLabUtilities.MatrixLayouts.plain_array(
     return transpose(matrix.flipped_values)
 end
 
+# A writable matrix without a layout, since it has no strides.
+struct NoLayoutMatrix{T} <: AbstractMatrix{T}
+    values::Matrix{T}
+end
+
+Base.size(matrix::NoLayoutMatrix) = size(matrix.values)
+
+function Base.getindex(matrix::NoLayoutMatrix{T}, row::Int, column::Int)::T where {T}
+    return matrix.values[row, column]
+end
+
+function Base.setindex!(matrix::NoLayoutMatrix, value::Any, row::Int, column::Int)::Nothing
+    matrix.values[row, column] = value
+    return nothing
+end
+
 # A lazy matrix that reads its columns one at a time. Reading it element by element, or all of it, fails.
 struct LazyColumnsMatrix <: AbstractMatrix{Float64}
     values::Matrix{Float64}
@@ -301,23 +317,24 @@ function Base.copyto!(
     return destination
 end
 
-# The sum of each of the `columns` of the `matrix`, computed by `parallel_foreach_column`.
+# The sum of each of the `columns` of the `matrix`, computed by `parallel_foreach_column_wo_rng`.
 function column_sums(
     matrix::AbstractMatrix;
     columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
     kwargs...,
 )::Vector{Float64}
     sums = zeros(length(columns))
-    parallel_foreach_column(matrix; columns, kwargs...) do position, _, column
+    parallel_foreach_column_wo_rng(matrix; columns, kwargs...) do position, _, column
         sums[position] = sum(column)
         return nothing
     end
     return sums
 end
 
-# Like `column_sums`, serially, into preallocated `sums`, so it allocates only what `parallel_foreach_column` does.
+# Like `column_sums`, serially, into preallocated `sums`, so it allocates only what `parallel_foreach_column_wo_rng`
+# does.
 function sum_columns!(sums::Vector{Float64}, matrix::AbstractMatrix, columns::AbstractVector{<:Integer})::Nothing
-    parallel_foreach_column(matrix; columns, policy = :serial) do position, _, column
+    parallel_foreach_column_wo_rng(matrix; columns, policy = :serial) do position, _, column
         sums[position] = sum(column)
         return nothing
     end
@@ -345,6 +362,7 @@ include("cached_ispath.jl")
 include("global_weak_cache.jl")
 include("sparse_statistics.jl")
 include("sparse_columns.jl")
+include("permute.jl")
 include("downsample.jl")
 include("grouped_correlations.jl")
 include("chi_squared.jl")

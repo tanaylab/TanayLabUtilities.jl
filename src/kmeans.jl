@@ -35,6 +35,9 @@ function _sq_euclidean_colwise!(
 )::Nothing
     d = length(v)
     n = size(X, 2)
+    @check_turbo_vector(ds)
+    @check_turbo_matrix(X)
+    @check_turbo_vector(v)
     @turbo for j in 1:n
         s = zero(eltype(ds))
         for l in 1:d
@@ -136,6 +139,9 @@ Clustering.nclusters(r::KmeansResultView) = length(r.counts)
 
 Same as `kmeans!`, but if `buffers` are specified, run allocation-free code. Seeding is restricted to `:kmpp`.
 Implementation is otherwise identical to `Clustering.kmeans!`.
+
+The `buffers` must have room for at least the dimensions and points of `X` and the clusters of `centers`. Only the
+part of them that fits these sizes is used.
 """
 @documented function kmeans_in_buffers!(
     X::AbstractMatrix{<:Real},
@@ -156,6 +162,7 @@ Implementation is otherwise identical to `Clustering.kmeans!`.
     dc, k = size(centers)
     d == dc || throw(DimensionMismatch("Inconsistent array dimensions for `X` and `centers`."))
     (1 <= k <= n) || throw(ArgumentError("k must be from 1:n (n=$n), k=$k given."))
+    buffers = _sized_buffers(buffers; n_dims = d, k, n_points = n)
 
     if k == n
         copyto!(centers, X)
@@ -195,6 +202,9 @@ end
 
 Same as `kmeans`, but if `buffers` are specified, run allocation-free code. Seeding is restricted to `:kmpp`.
 Implementation is otherwise identical to `Clustering.kmeans`.
+
+The `buffers` must have room for at least the dimensions and points of `X` and `k` clusters. Only the part of them
+that fits these sizes is used.
 """
 @documented function kmeans_in_buffers(
     X::AbstractMatrix{<:Real},
@@ -211,8 +221,9 @@ Implementation is otherwise identical to `Clustering.kmeans`.
 
     @assert distance isa SqEuclidean "Buffered kmeans only supports SqEuclidean, got: $(typeof(distance))"
 
-    n = size(X, 2)
+    d, n = size(X)
     (1 <= k <= n) || throw(ArgumentError("k must be from 1:n (n=$n), k=$k given."))
+    buffers = _sized_buffers(buffers; n_dims = d, k, n_points = n)
 
     _kmpp_seed!(X, k, buffers, rng)
     @views copyto!(buffers.centers[:, 1:k], X[:, buffers.seed_indices[1:k]])
@@ -220,8 +231,28 @@ Implementation is otherwise identical to `Clustering.kmeans`.
     return kmeans_in_buffers!(X, @view(buffers.centers[:, 1:k]); buffers, maxiter, tol, distance, rng)
 end
 
+# The part of the `buffers` that fits the input. Buffers of exactly this size are returned as they are.
+function _sized_buffers(buffers::KMeansBuffers; n_dims::Integer, k::Integer, n_points::Integer)::KMeansBuffers
+    if _are_sized(buffers.centers, buffers.assignments, n_dims, k, n_points)
+        return buffers
+    else
+        return KMeansBuffers(buffers; n_dims, k, n_points)
+    end
+end
+
+# Whether the `centers` are `n_dims` × `k` and the `assignments` are of `n_points`. This is a function barrier for the
+# abstract field types of `KMeansBuffers`.
+function _are_sized(
+    centers::AbstractMatrix,
+    assignments::AbstractVector,
+    n_dims::Integer,
+    k::Integer,
+    n_points::Integer,
+)::Bool
+    return size(centers) == (n_dims, k) && length(assignments) == n_points
+end
+
 function _kmpp_seed!(X::AbstractMatrix{<:Real}, k::Integer, buffers::KMeansBuffers, rng::AbstractRNG)::Nothing
-    @check_turbo_matrix(X)
     n = size(X, 2)
     iseeds = buffers.seed_indices
     mincosts = buffers.ds
@@ -234,6 +265,8 @@ function _kmpp_seed!(X::AbstractMatrix{<:Real}, k::Integer, buffers::KMeansBuffe
         _sq_euclidean_colwise!(mincosts, X, view(X, :, p))
         mincosts[p] = 0
 
+        @check_turbo_vector(mincosts)
+        @check_turbo_vector(tmpcosts)
         for j in 2:k
             p = wsample(rng, 1:n, mincosts)
             iseeds[j] = p
@@ -257,8 +290,6 @@ function _kmeans_buffered!(
     rng::AbstractRNG,
 )::Union{KmeansResult, KmeansResultView}
     k = size(centers, 2)
-    @check_turbo_matrix(X)
-    @check_turbo_matrix(centers)
 
     assignments = buffers.assignments
     costs = buffers.costs
@@ -321,6 +352,9 @@ function _update_assignments!(
     empty!(unused)
     fill!(to_update, is_init)
 
+    @check_turbo_matrix(centers)
+    @check_turbo_matrix(X)
+    @check_turbo_vector(dist_scratch)
     @inbounds for j in 1:n
         # Compute squared distances to all k centers, vectorized across i
         @turbo for i in 1:k
@@ -419,6 +453,8 @@ function _repick_unused_centers!(
     n = size(X, 2)
     copyto!(sampling_weights, costs)
 
+    @check_turbo_vector(sampling_weights)
+    @check_turbo_vector(ds)
     for i in unused
         j = wsample(rng, 1:n, sampling_weights)
         centers[:, i] .= view(X, :, j)

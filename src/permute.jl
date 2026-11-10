@@ -21,6 +21,7 @@ using ..ParallelLoops
 using ..Types
 using ProgressMeter
 
+import ..ParallelLoops.is_stored_in_bits
 import ProgressMeter.AbstractProgress  # NOLINT
 using SparseArrays
 
@@ -181,8 +182,8 @@ end
     )::Nothing
 
 Fill `destination` such that `destination[:, destination_column] == source[:, columns_permutation[destination_column]]`
-for every `destination_column`. Parallelized per destination column. If `progress` is given, advance it by `n_rows` per
-destination column completed.
+for every `destination_column`. Parallelized per destination column, so the `destination` can't be stored in bits (e.g.
+a `BitMatrix`). If `progress` is given, advance it by `n_rows` per destination column completed.
 
 ```jldoctest
 source = Float64[1 2 3; 4 5 6; 7 8 9]
@@ -204,6 +205,7 @@ function permute_dense_matrix_columns!(;
     n_rows, n_columns = size(source)
     @assert size(destination) == (n_rows, n_columns)
     @assert length(columns_permutation) == n_columns
+    @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_columns!") do destination_column
         source_column = columns_permutation[destination_column]
@@ -225,8 +227,8 @@ end
     )::Nothing
 
 Fill `destination` such that `destination[destination_row, :] == source[rows_permutation[destination_row], :]` for every
-`destination_row`. Parallelized per destination column. If `progress` is given, advance it by `n_rows` per destination
-column completed.
+`destination_row`. Parallelized per destination column, so the `destination` can't be stored in bits (e.g. a
+`BitMatrix`). If `progress` is given, advance it by `n_rows` per destination column completed.
 
 ```jldoctest
 source = Float64[1 2; 3 4; 5 6]
@@ -248,6 +250,7 @@ function permute_dense_matrix_rows!(;
     n_rows, n_columns = size(source)
     @assert size(destination) == (n_rows, n_columns)
     @assert length(rows_permutation) == n_rows
+    @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_rows!") do column_index
         @inbounds for destination_row in 1:n_rows
@@ -277,8 +280,8 @@ destination[destination_row, destination_column] ==
 source[rows_permutation[destination_row], columns_permutation[destination_column]]
 ```
 
-Single-pass; parallelized per destination column. If `progress` is given, advance it by `n_rows` per destination column
-completed.
+Single-pass; parallelized per destination column, so the `destination` can't be stored in bits (e.g. a `BitMatrix`). If
+`progress` is given, advance it by `n_rows` per destination column completed.
 
 ```jldoctest
 source = Float64[1 2 3; 4 5 6]
@@ -303,6 +306,7 @@ function permute_dense_matrix_both!(;
     @assert size(destination) == (n_rows, n_columns)
     @assert length(rows_permutation) == n_rows
     @assert length(columns_permutation) == n_columns
+    @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_both!") do destination_column
         source_column = columns_permutation[destination_column]
