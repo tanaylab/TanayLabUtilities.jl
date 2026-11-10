@@ -7,6 +7,8 @@ export ColumnReader
 export DebugProgress
 export DebugProgressUnknown
 export N_TASK_THREADS
+export WriteTurns
+export advance_turns!
 export column_scratch
 export copy_columns!
 export current_worker_id
@@ -25,6 +27,7 @@ export read_column!
 export start_hang_watchdog
 export undef_vectors_per_worker
 export with_global_rng
+export write_in_turn
 
 using ..Brief
 using ..Types
@@ -1427,9 +1430,11 @@ with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per
 `contiguous` is then ignored. A `nested` loop given readers created before the other loop allocates nothing. The caller
 runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
 
-The columns are visited in order, one at a time. So a destination written in column order (e.g. a packed matrix) holds
-few columns at a time, and lazy or memory-mapped data is read from start to end. The `name`, the `policy`, the `nesting`
-and `nested` flags, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
+The columns are claimed in order, one at a time. So lazy or memory-mapped data is read from start to end. A column is
+read before `visit` is called. A loop that reads each column inside [`write_in_turn`](@ref) uses its own parallel loop
+and the readers of [`new_column_reader_per_worker`](@ref) instead, as [`copy_columns!`](@ref) does. The `name`, the
+`policy`, the `nesting` and `nested` flags, the `progress` and the `progress_chunk` are passed to
+[`parallel_loop_wo_rng`](@ref).
 
 ```jldoctest
 using SparseArrays
@@ -1580,6 +1585,84 @@ function fill_column!(fill::Function, matrix::AbstractMatrix, column_index::Inte
 end
 
 """
+    write_in_turn(write::Function, array::AbstractArray, index::Integer)::Nothing
+
+Run `write()`, which reads and writes one part of the `array`. For a matrix, the part is the column `index`. For a
+vector, it is the elements starting at `index`. A parallel loop that writes the parts in increasing order calls this
+for each part, as soon as it claims the part. Such a loop must start only after all the parts before its first one
+were written. By default, this just calls `write()`. An array that holds the parts written before their turn (e.g.,
+one that encodes them into a file one after the other) adds a method, which uses [`WriteTurns`](@ref) to hold a bounded
+number of them.
+"""
+function write_in_turn(write::Function, ::AbstractArray, ::Integer)::Nothing
+    write()
+    return nothing
+end
+
+"""
+    WriteTurns(next_index::Integer = 1)
+
+The turns of writing the parts of an array that is written in increasing order (e.g., into a file one part after the
+other), while several tasks write parts at once. The array holds the parts written before their turn. The array reports
+the index of the part whose turn it is by [`advance_turns!`](@ref). Its writers call [`write_in_turn`](@ref) with the
+turns, which bounds the number of held parts.
+"""
+mutable struct WriteTurns
+    condition::Threads.Condition
+    next_index::Int
+    has_failed::Bool
+end
+
+function WriteTurns(next_index::Integer = 1)::WriteTurns
+    return WriteTurns(Threads.Condition(), next_index, false)
+end
+
+"""
+    write_in_turn(write::Function, turns::WriteTurns, index::Integer, n_window_indices::Integer)::Nothing
+
+Run `write()`, which writes the part starting at `index` of an array with the `turns`. Wait while the `index` is more
+than `n_window_indices` after the index of the part whose turn it is. So the array holds only parts that start in this
+window. The parts must be written as described in [`write_in_turn`](@ref). The part whose turn it is was then already
+claimed, and its write never waits. A write that fails stops all waiting, so the other writes don't wait forever for
+it.
+"""
+function write_in_turn(write::Function, turns::WriteTurns, index::Integer, n_window_indices::Integer)::Nothing
+    lock(turns.condition) do
+        while index > turns.next_index + n_window_indices && !turns.has_failed
+            wait(turns.condition)
+        end
+        return nothing
+    end
+
+    try
+        write()
+    catch
+        lock(turns.condition) do
+            turns.has_failed = true
+            notify(turns.condition)
+            return nothing
+        end
+        rethrow()
+    end
+    return nothing
+end
+
+"""
+    advance_turns!(turns::WriteTurns, next_index::Integer)::Nothing
+
+Report that the part starting at `next_index` is the one whose turn it is, because all the parts before it were
+written.
+"""
+function advance_turns!(turns::WriteTurns, next_index::Integer)::Nothing
+    lock(turns.condition) do
+        turns.next_index = next_index
+        notify(turns.condition)
+        return nothing
+    end
+    return nothing
+end
+
+"""
     copy_columns!(
         destination::AbstractMatrix,
         source::AbstractMatrix;
@@ -1595,8 +1678,10 @@ end
     )::Nothing
 
 Copy the columns of the `source` into the columns of the `destination` that follow its first `column_offset` columns.
-The columns are copied in parallel through [`parallel_foreach_column`](@ref), so a lazy `source` is never held in
-memory as a whole. The values are converted to the element type of the destination.
+The columns are copied in parallel, in order, and are read as in [`parallel_foreach_column`](@ref), so a lazy `source`
+is never held in memory as a whole. Each column is read and written inside [`write_in_turn`](@ref). So consecutive
+parts of the `destination` must be copied one after the other, in order. The values are converted to the element type
+of the destination.
 
 A dense `destination` is written through [`fill_column!`](@ref). A sparse `source` column is written into it together
 with its implicit zeros.
@@ -1608,7 +1693,8 @@ first. Its stored values are written after the first `nnz_offset` stored values 
 `source`. That entry is where the next part of the `destination` starts, so copying several sources into consecutive
 parts of the `destination` fills all of its `colptr`. The `colptr` is written first. Then the stored values of each
 column are written by one `copyto!` into the `rowval` and one into the `nzval`, so a destination that streams its
-writes gets each column as a whole.
+writes gets each column as a whole. The `write_in_turn` of a column is of the `rowval` and of the `nzval`, at the index
+of its first stored value.
 
 The `destination` must have the same number of rows as the `source`, and room for its columns (and stored values) after
 the offsets.
@@ -1652,11 +1738,32 @@ function copy_columns!(destination::AbstractMatrix, source::AbstractMatrix; colu
         end
     end
 
-    parallel_foreach_column(source; name = "copy_columns!") do _, column_index, column
-        fill_column!(destination, column_offset + column_index) do destination_column
-            copy_column!(destination_column, column)
+    foreach_claimed_column(source) do column_index, read_source_column
+        write_in_turn(destination, column_offset + column_index) do
+            column = read_source_column()
+            fill_column!(destination, column_offset + column_index) do destination_column
+                copy_column!(destination_column, column)
+                return nothing
+            end
             return nothing
         end
+        return nothing
+    end
+    return nothing
+end
+
+# Run `visit(column_index, read_source_column)` in parallel for each of the columns of the `source`, as soon as the
+# column is claimed. Calling `read_source_column()` returns the column, as in [`parallel_foreach_column`](@ref). So
+# `visit` can read the column inside [`write_in_turn`](@ref).
+function foreach_claimed_column(visit::Function, source::AbstractMatrix)::Nothing
+    n_columns = size(source, 2)
+    if n_columns == 0
+        return nothing
+    end
+    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_columns)
+    parallel_loop_wo_rng(1:n_columns; name = "copy_columns!") do column_index
+        column_reader = column_reader_per_worker[current_worker_id(column_index, n_columns)]
+        visit(column_index, () -> read_column(column_reader, column_index))
         return nothing
     end
     return nothing
@@ -1729,11 +1836,18 @@ function copy_stored_columns!(
     @assert 0 <= nnz_offset && nnz_offset + source_colptr[end] - 1 <= length(rowval)
 
     copy_colptr!(colptr, source_colptr, column_offset, nnz_offset)
-    parallel_foreach_column(source; name = "copy_columns!") do _, column_index, column
+    foreach_claimed_column(source) do column_index, read_source_column
         first_stored = nnz_offset + source_colptr[column_index]
         n_stored = source_colptr[column_index + 1] - source_colptr[column_index]
-        copyto!(rowval, first_stored, SparseArrays.nonzeroinds(column), 1, n_stored)
-        copyto!(nzval, first_stored, nonzeros(column), 1, n_stored)
+        write_in_turn(rowval, first_stored) do
+            write_in_turn(nzval, first_stored) do
+                column = read_source_column()
+                copyto!(rowval, first_stored, SparseArrays.nonzeroinds(column), 1, n_stored)
+                copyto!(nzval, first_stored, nonzeros(column), 1, n_stored)
+                return nothing
+            end
+            return nothing
+        end
         return nothing
     end
     return nothing

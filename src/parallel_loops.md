@@ -14,6 +14,9 @@ TanayLabUtilities.ParallelLoops.read_column
 TanayLabUtilities.ParallelLoops.column_scratch
 TanayLabUtilities.ParallelLoops.read_column!
 TanayLabUtilities.ParallelLoops.fill_column!
+TanayLabUtilities.ParallelLoops.write_in_turn
+TanayLabUtilities.ParallelLoops.WriteTurns
+TanayLabUtilities.ParallelLoops.advance_turns!
 TanayLabUtilities.ParallelLoops.copy_columns!
 TanayLabUtilities.ParallelLoops.is_in_parallel_loop
 TanayLabUtilities.ParallelLoops.N_TASK_THREADS

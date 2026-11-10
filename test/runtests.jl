@@ -176,14 +176,33 @@ function TanayLabUtilities.MatrixLayouts.plain_array(
     return matrix.values
 end
 
-# A matrix written one column at a time through `fill_column!`, which counts the columns it writes. Writing it element
-# by element fails.
+# A matrix written one column at a time through `fill_column!`, which counts the columns it writes, and collects the
+# indices given to `write_in_turn`. Writing it element by element fails.
 struct FilledColumnsMatrix <: AbstractMatrix{Float32}
     values::Matrix{Float32}
     n_filled::Threads.Atomic{Int}
+    in_turn_indices::Vector{Int}
+    in_turn_lock::ReentrantLock
+end
+
+function FilledColumnsMatrix(values::Matrix{Float32})::FilledColumnsMatrix
+    return FilledColumnsMatrix(values, Threads.Atomic{Int}(0), Int[], ReentrantLock())
 end
 
 Base.size(matrix::FilledColumnsMatrix) = size(matrix.values)
+
+function TanayLabUtilities.ParallelLoops.write_in_turn(
+    write::Function,
+    matrix::FilledColumnsMatrix,
+    column_index::Integer,
+)::Nothing
+    lock(matrix.in_turn_lock) do
+        push!(matrix.in_turn_indices, column_index)
+        return nothing
+    end
+    write()
+    return nothing
+end
 
 function Base.setindex!(::FilledColumnsMatrix, ::Any, ::Int, ::Int)::Nothing  # UNTESTED
     return error("wrote a matrix element by element")
@@ -201,14 +220,66 @@ function TanayLabUtilities.ParallelLoops.fill_column!(
     return nothing
 end
 
+# A writer of parts in order, which holds the parts written before their turn, and counts the most it held at once.
+mutable struct PartsInOrderWriter
+    turns::WriteTurns
+    lock::ReentrantLock
+    next_index::Int
+    held_indices::Set{Int}
+    max_held::Int
+end
+
+function PartsInOrderWriter()::PartsInOrderWriter
+    return PartsInOrderWriter(WriteTurns(), ReentrantLock(), 1, Set{Int}(), 0)
+end
+
+# Write the part at `index`, or hold it if this isn't its turn. Writing a part also writes the held parts that follow
+# it.
+function write_part!(writer::PartsInOrderWriter, index::Integer)::Nothing
+    lock(writer.lock) do
+        if index != writer.next_index
+            push!(writer.held_indices, index)
+            writer.max_held = max(writer.max_held, length(writer.held_indices))
+        else
+            writer.next_index += 1
+            while writer.next_index in writer.held_indices
+                delete!(writer.held_indices, writer.next_index)
+                writer.next_index += 1
+            end
+            advance_turns!(writer.turns, writer.next_index)
+        end
+        return nothing
+    end
+    return nothing
+end
+
 # A vector written only through `copyto!` of ranges, like a destination that streams its writes. It counts the ranges,
-# from any thread.
+# from any thread, and collects the indices given to `write_in_turn`.
 struct RangesWrittenVector{T} <: AbstractVector{T}
     values::Vector{T}
     n_written_ranges::Threads.Atomic{Int}
+    in_turn_indices::Vector{Int}
+    in_turn_lock::ReentrantLock
+end
+
+function RangesWrittenVector(values::Vector{T})::RangesWrittenVector{T} where {T}
+    return RangesWrittenVector(values, Threads.Atomic{Int}(0), Int[], ReentrantLock())
 end
 
 Base.size(vector::RangesWrittenVector) = size(vector.values)
+
+function TanayLabUtilities.ParallelLoops.write_in_turn(
+    write::Function,
+    vector::RangesWrittenVector,
+    first_index::Integer,
+)::Nothing
+    lock(vector.in_turn_lock) do
+        push!(vector.in_turn_indices, first_index)
+        return nothing
+    end
+    write()
+    return nothing
+end
 
 function Base.getindex(vector::RangesWrittenVector{T}, index::Int)::T where {T}  # UNTESTED
     return vector.values[index]
@@ -271,6 +342,7 @@ include("kmeans.jl")
 include("parallel_distances.jl")
 include("mostly_read_write_locks.jl")
 include("cached_ispath.jl")
+include("global_weak_cache.jl")
 include("sparse_statistics.jl")
 include("sparse_columns.jl")
 include("downsample.jl")

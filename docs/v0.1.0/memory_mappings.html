@@ -250,6 +250,8 @@
 </p>
 <p>A page fault reads at least its whole page. Linux may back a mapping with 2 MB transparent huge pages, so an access of a few bytes would read 2 MB. This defeats the point of memory-mapping a large file, which is to read only the bytes that are used. So every mapping made here turns off transparent huge pages.
 </p>
+<p>New files written here keep their pages in the page cache, so mapping them later in the same process doesn&#39;t read them back from a network server. Their descriptors are held open until they are released, and their data is sent to the server in the background.
+</p>
 </div>
 </section>
 </details>
@@ -305,7 +307,13 @@ mmap_with_small_pages(
 <code>io
 </code>. The 
 <code>io
-</code> form avoids opening the file again, when mapping several parts of an open file. The mapping never grows the file, and turns off transparent huge pages. It is unmapped when the array is garbage collected.
+</code> form avoids opening the file again, when mapping several parts of an open file. The mapping never grows the file, and turns off transparent huge pages. It is unmapped when the array is garbage collected. Mapping by 
+<code>path
+</code> a file this process wrote uses its held descriptor (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<code>write_file_with_cached_pages
+</code>
+</a>), and throws if writing the file failed.
 </p>
 <p>If 
 <code>reserved_bytes
@@ -361,6 +369,212 @@ mmap_with_small_pages(
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<code>TanayLabUtilities.MemoryMappings.write_file_with_cached_pages
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">write_file_with_cached_pages(path::AbstractString, array::AbstractArray)::Nothing
+</code>
+</pre>
+<p>Write the elements of the 
+<code>array
+</code> to a new file at the 
+<code>path
+</code>, replacing any existing one. The written pages stay in the page cache, so mapping the file later in this process doesn&#39;t read them back from a network server. For this, the file&#39;s descriptor is held open until 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.release_written_files">
+<code>release_written_files
+</code>
+</a> or the process exits. The data is sent to the server in the background, as by 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>sync_in_background
+</code>
+</a>.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages">
+<code>TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">mmap_new_file_with_small_pages(
+    path::AbstractString,
+    ::Type{ArrayT},
+    dims::Union{Integer, Tuple{Vararg{Integer}}},
+)::ArrayT where {T, ArrayT &lt;: Array{T}}
+</code>
+</pre>
+<p>Create a new file of 
+<code>dims
+</code> zero elements at the 
+<code>path
+</code>, replacing any existing one, and memory-map it for writing, as by 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
+<code>mmap_with_small_pages
+</code>
+</a>. The caller fills the array, then calls 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>sync_in_background
+</code>
+</a> for the 
+<code>path
+</code>. The pages written through the array stay in the page cache, so mapping the file later in this process doesn&#39;t read them back from a network server. For this, the file&#39;s descriptor is held open until 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.release_written_files">
+<code>release_written_files
+</code>
+</a> or the process exits.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.sync_in_background">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>TanayLabUtilities.MemoryMappings.sync_in_background
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">sync_in_background(path::AbstractString)::Nothing
+</code>
+</pre>
+<p>Send the data of the file at the 
+<code>path
+</code>, which 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages">
+<code>mmap_new_file_with_small_pages
+</code>
+</a> created and the caller filled, to its server, without waiting for it. 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<code>write_file_with_cached_pages
+</code>
+</a> does this by itself. On a network filesystem this takes seconds per GB. If it fails, the error is logged. Mapping the file by its 
+<code>path
+</code> in this process then throws it, and so does 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_background_syncs">
+<code>wait_for_background_syncs
+</code>
+</a>, until the file is written again. This does nothing if the file&#39;s descriptor isn&#39;t held.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.release_written_files">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.release_written_files">
+<code>TanayLabUtilities.MemoryMappings.release_written_files
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">release_written_files(path::AbstractString)::Nothing
+</code>
+</pre>
+<p>Close the held descriptors of the files written at the 
+<code>path
+</code>, or anywhere under it if it is a directory (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<code>write_file_with_cached_pages
+</code>
+</a>). Do this before deleting or renaming such files. On NFS, deleting a file with an open descriptor leaves a hidden 
+<code>.nfs...
+</code> file behind until the descriptor is closed, and the directory can&#39;t be removed meanwhile. This first waits for any background sync of these files. A failure to close is logged and recorded, as for 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>sync_in_background
+</code>
+</a>.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.remove_written_files">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.remove_written_files">
+<code>TanayLabUtilities.MemoryMappings.remove_written_files
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">remove_written_files(path::AbstractString; force::Bool = false, recursive::Bool = false)::Nothing
+</code>
+</pre>
+<p>Remove the file or directory at the 
+<code>path
+</code>, as 
+<code>rm
+</code> does, after 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.release_written_files">
+<code>release_written_files
+</code>
+</a> for it.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.wait_for_background_syncs">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.wait_for_background_syncs">
+<code>TanayLabUtilities.MemoryMappings.wait_for_background_syncs
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">wait_for_background_syncs()::Nothing
+</code>
+</pre>
+<p>Wait until every background sync (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>sync_in_background
+</code>
+</a>) is done. Throw an error listing the written files whose sync or close failed, if any. This also runs when the process exits, after closing the held descriptors of all the written files. If a sync or close failed, the process then exits with status 1.
+</p>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -377,14 +591,50 @@ mmap_with_small_pages(
 </a>
 </li>
 <li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages">
+<code>TanayLabUtilities.MemoryMappings.mmap_new_file_with_small_pages
+</code>
+</a>
+</li>
+<li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.mmap_with_small_pages">
 <code>TanayLabUtilities.MemoryMappings.mmap_with_small_pages
 </code>
 </a>
 </li>
 <li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.release_written_files">
+<code>TanayLabUtilities.MemoryMappings.release_written_files
+</code>
+</a>
+</li>
+<li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.remap_with_small_pages!">
 <code>TanayLabUtilities.MemoryMappings.remap_with_small_pages!
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.remove_written_files">
+<code>TanayLabUtilities.MemoryMappings.remove_written_files
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
+<code>TanayLabUtilities.MemoryMappings.sync_in_background
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_background_syncs">
+<code>TanayLabUtilities.MemoryMappings.wait_for_background_syncs
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.write_file_with_cached_pages">
+<code>TanayLabUtilities.MemoryMappings.write_file_with_cached_pages
 </code>
 </a>
 </li>

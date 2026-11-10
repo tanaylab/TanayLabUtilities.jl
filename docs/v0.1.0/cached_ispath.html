@@ -296,6 +296,50 @@
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.CachedIsPath.report_created!">
+<a class="docstring-binding" href="#TanayLabUtilities.CachedIsPath.report_created!">
+<code>TanayLabUtilities.CachedIsPath.report_created!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">report_created!(path::AbstractString)::Nothing
+</code>
+</pre>
+<p>Report that the specified file or directory was created, or rewritten in place. If the list of files in the containing directory is cached, the name is added to it, instead of the list being read again. On a network file system, reading a directory waits behind any data still being sent to the server.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.CachedIsPath.report_deleted!">
+<a class="docstring-binding" href="#TanayLabUtilities.CachedIsPath.report_deleted!">
+<code>TanayLabUtilities.CachedIsPath.report_deleted!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">report_deleted!(path::AbstractString)::Nothing
+</code>
+</pre>
+<p>Report that the specified file or directory was deleted. If the list of files in the containing directory is cached, the name is removed from it, instead of the list being read again. If a directory is deleted, all the cached data for it and its sub-directories is deleted as well.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.CachedIsPath.report_modified!">
 <a class="docstring-binding" href="#TanayLabUtilities.CachedIsPath.report_modified!">
 <code>TanayLabUtilities.CachedIsPath.report_modified!
@@ -310,7 +354,15 @@
 <code class="language-julia hljs">report_modified!(path::AbstractString)::Nothing
 </code>
 </pre>
-<p>Report that the specified file or directory was modified in some way, so delete all relevant cached data. This includes the list of files in the containing directory; if a directory is modified, all the cached data data for all its sub-directories is deleted as well.
+<p>Report that the specified file or directory was modified in some way, so delete all relevant cached data. This includes the list of files in the containing directory; if a directory is modified, all the cached data data for all its sub-directories is deleted as well. This is meant for forcing a refresh after changes made outside the code that uses the cache. Code that knows it created or deleted a path should call 
+<a href="cached_ispath.html#TanayLabUtilities.CachedIsPath.report_created!">
+<code>report_created!
+</code>
+</a> or 
+<a href="cached_ispath.html#TanayLabUtilities.CachedIsPath.report_deleted!">
+<code>report_deleted!
+</code>
+</a> instead, which keep the list of files in the containing directory, so it isn&#39;t read again.
 </p>
 </div>
 </section>
@@ -390,6 +442,18 @@
 <li>
 <a href="cached_ispath.html#TanayLabUtilities.CachedIsPath.cached_ispath">
 <code>TanayLabUtilities.CachedIsPath.cached_ispath
+</code>
+</a>
+</li>
+<li>
+<a href="cached_ispath.html#TanayLabUtilities.CachedIsPath.report_created!">
+<code>TanayLabUtilities.CachedIsPath.report_created!
+</code>
+</a>
+</li>
+<li>
+<a href="cached_ispath.html#TanayLabUtilities.CachedIsPath.report_deleted!">
+<code>TanayLabUtilities.CachedIsPath.report_deleted!
 </code>
 </a>
 </li>

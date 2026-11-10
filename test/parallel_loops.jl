@@ -859,10 +859,11 @@ nested_test("parallel_loops") do
         end
 
         nested_test("dense destinations are written through fill_column!") do
-            destination = FilledColumnsMatrix(zeros(Float32, 7, 5), Threads.Atomic{Int}(0))
-            copy_columns!(destination, values)
-            @test destination.values == Float32.(values)
+            destination = FilledColumnsMatrix(zeros(Float32, 7, 8))
+            copy_columns!(destination, values; column_offset = 3)
+            @test destination.values == Float32.(hcat(zeros(7, 3), values))
             @test destination.n_filled[] == 5
+            @test sort(destination.in_turn_indices) == 4:8
         end
 
         nested_test("strided row-major destinations") do
@@ -906,12 +907,14 @@ nested_test("parallel_loops") do
 
         nested_test("sparse destinations are written one range per column") do
             colptr = zeros(Int, 6)
-            rowval = RangesWrittenVector(zeros(Int, nnz(sparse_values)), Threads.Atomic{Int}(0))
-            nzval = RangesWrittenVector(zeros(Float64, nnz(sparse_values)), Threads.Atomic{Int}(0))
+            rowval = RangesWrittenVector(zeros(Int, nnz(sparse_values)))
+            nzval = RangesWrittenVector(zeros(Float64, nnz(sparse_values)))
             copy_columns!(colptr, rowval, nzval, sparse_values)
             @test SparseMatrixCSC(7, 5, colptr, rowval.values, nzval.values) == sparse_values
             @test rowval.n_written_ranges[] == 5
             @test nzval.n_written_ranges[] == 5
+            @test sort(rowval.in_turn_indices) == colptr[1:5]
+            @test sort(nzval.in_turn_indices) == colptr[1:5]
         end
 
         nested_test("sparse destinations of any sparse source") do
@@ -935,6 +938,7 @@ nested_test("parallel_loops") do
             colptr = zeros(Int, 8)
             rowval = zeros(Int, nnz(expected))
             nzval = zeros(Float64, nnz(expected))
+            copy_columns!(colptr, rowval, nzval, sparse_values)
             copy_columns!(
                 colptr,
                 rowval,
@@ -943,7 +947,6 @@ nested_test("parallel_loops") do
                 column_offset = 5,
                 nnz_offset = nnz(sparse_values),
             )
-            copy_columns!(colptr, rowval, nzval, sparse_values)
             @test SparseMatrixCSC(7, 7, colptr, rowval, nzval) == expected
         end
 
@@ -953,6 +956,16 @@ nested_test("parallel_loops") do
             fill!(rowvals(destination), 1)
             copy_columns!(destination, sparse_values)
             @test destination == sparse_values
+        end
+
+        nested_test("sources without columns") do
+            destination = ones(Float32, 7, 3)
+            copy_columns!(destination, zeros(7, 0); column_offset = 3)
+            @test destination == ones(Float32, 7, 3)
+
+            colptr = [1, 0]
+            copy_columns!(colptr, Int[], Float64[], spzeros(7, 0); column_offset = 1)
+            @test colptr == [1, 1]
         end
 
         nested_test("sizes are checked") do
@@ -966,6 +979,55 @@ nested_test("parallel_loops") do
                 sparse_values;
                 nnz_offset = 1,
             )
+        end
+    end
+
+    nested_test("write_in_turn") do
+        nested_test("the default only writes") do
+            is_written = Ref(false)
+            write_in_turn(zeros(3), 2) do
+                is_written[] = true
+                return nothing
+            end
+            @test is_written[]
+        end
+
+        nested_test("a late part bounds the held parts") do
+            writer = PartsInOrderWriter()
+            parallel_loop_wo_rng(1:200; name = "parts") do index
+                write_in_turn(writer.turns, index, 4) do
+                    if index == 1
+                        sleep(0.2)
+                    end
+                    write_part!(writer, index)
+                    return nothing
+                end
+                return nothing
+            end
+            @test writer.next_index == 201
+            @test writer.max_held <= 4
+        end
+
+        nested_test("a failed part stops all waiting") do
+            writer = PartsInOrderWriter()
+            @test_throws "failed part" parallel_loop_wo_rng(1:200; name = "parts") do index
+                write_in_turn(writer.turns, index, 4) do
+                    if index == 1
+                        sleep(0.2)
+                        error("failed part")
+                    end
+                    write_part!(writer, index)
+                    return nothing
+                end
+                return nothing
+            end
+            @test writer.next_index == 1
+            @test writer.turns.has_failed
+            write_in_turn(writer.turns, 300, 4) do
+                write_part!(writer, 300)
+                return nothing
+            end
+            @test 300 in writer.held_indices
         end
     end
 end

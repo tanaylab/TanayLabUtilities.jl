@@ -30,6 +30,27 @@ function mapped_address_of_dropped_array(path::AbstractString)::UInt
     return UInt(pointer(array))
 end
 
+# The held stream of the file this process wrote at the `path`, or `nothing` if it isn't held.
+function held_stream(path::AbstractString)::Maybe{IOStream}
+    return get(TanayLabUtilities.MemoryMappings.WRITTEN_FD_CACHE, abspath(path), nothing)
+end
+
+function check_new_mapped_file(directory::AbstractString; is_without_block_device::Bool)::Nothing
+    path = joinpath(directory, "new.bin")
+    write(path, collect(UInt8, 1:100))
+    matrix = mmap_new_file_with_small_pages(path, Matrix{Float32}, (2, 3))
+    @test TanayLabUtilities.MemoryMappings.is_without_block_device(held_stream(path)) == is_without_block_device
+    @test matrix == zeros(Float32, 2, 3)
+    matrix .= Float32[1 3 5; 2 4 6]
+    sync_in_background(path)
+    wait_for_background_syncs()
+    @test reinterpret(Float32, read(path)) == Float32.(1:6)
+    @test mmap_with_small_pages(path, Matrix{Float32}, (2, 3)) == Float32[1 3 5; 2 4 6]
+    release_written_files(path)
+    @test held_stream(path) === nothing
+    return nothing
+end
+
 nested_test("memory_mappings") do
     path = joinpath(mktempdir(), "values.bin")
     write(path, collect(Float64, 1:1000))
@@ -102,5 +123,118 @@ nested_test("memory_mappings") do
             return nothing
         end
         @test read(grown_path)[150] == 0
+    end
+
+    nested_test("written with cached pages") do
+        written_path = joinpath(mktempdir(), "written.bin")
+        write(written_path, collect(UInt8, 1:100))
+        write_file_with_cached_pages(written_path, Float32[1 3; 2 4])
+        wait_for_background_syncs()
+        @test held_stream(written_path) !== nothing
+        @test reinterpret(Float32, read(written_path)) == Float32[1, 2, 3, 4]
+
+        nested_test("read only") do
+            vector = mmap_with_small_pages(written_path, Vector{Float32})
+            @test vector == Float32[1, 2, 3, 4]
+            @test !occursin(" wr", vm_flags_at(pointer(vector)))
+        end
+
+        nested_test("writable") do
+            vector = mmap_with_small_pages(written_path, Vector{Float32}; mode = "r+")
+            @test occursin(" wr", vm_flags_at(pointer(vector)))
+            vector[2] = 5
+            release_written_files(written_path)
+            @test held_stream(written_path) === nothing
+            @test reinterpret(Float32, read(written_path)) == Float32[1, 5, 3, 4]
+        end
+
+        nested_test("rewritten") do
+            write_file_with_cached_pages(written_path, Float32[])
+            wait_for_background_syncs()
+            @test filesize(written_path) == 0
+            release_written_files(written_path)
+            @test held_stream(written_path) === nothing
+        end
+    end
+
+    nested_test("released directory") do
+        directory = mktempdir()
+        mkpath(joinpath(directory, "sub"))
+        first_path = joinpath(directory, "first.bin")
+        second_path = joinpath(directory, "sub", "second.bin")
+        other_path = joinpath(directory * "_other", "other.bin")
+        mkpath(dirname(other_path))
+        write_file_with_cached_pages(first_path, UInt8[1])
+        write_file_with_cached_pages(second_path, UInt8[2])
+        write_file_with_cached_pages(other_path, UInt8[3])
+
+        nested_test("released") do
+            release_written_files(directory)
+            @test held_stream(first_path) === nothing
+            @test held_stream(second_path) === nothing
+            @test held_stream(other_path) !== nothing
+            release_written_files(other_path)
+            @test held_stream(other_path) === nothing
+        end
+
+        nested_test("removed") do
+            remove_written_files(directory; recursive = true)
+            @test !ispath(directory)
+            @test held_stream(first_path) === nothing
+            @test held_stream(second_path) === nothing
+            remove_written_files(other_path)
+            @test !ispath(other_path)
+            @test held_stream(other_path) === nothing
+        end
+    end
+
+    nested_test("new mapped file") do
+        nested_test("block device") do
+            return check_new_mapped_file(mktempdir(); is_without_block_device = false)
+        end
+
+        nested_test("no block device") do
+            return check_new_mapped_file(mktempdir("/dev/shm"); is_without_block_device = true)
+        end
+
+        nested_test("no elements") do
+            empty_path = joinpath(mktempdir(), "empty.bin")
+            vector = mmap_new_file_with_small_pages(empty_path, Vector{Float32}, 0)
+            @test length(vector) == 0
+            sync_in_background(empty_path)
+            wait_for_background_syncs()
+            @test filesize(empty_path) == 0
+            release_written_files(empty_path)
+            @test held_stream(empty_path) === nothing
+        end
+    end
+
+    nested_test("not held") do
+        not_held_path = joinpath(mktempdir(), "not_held.bin")
+        write(not_held_path, UInt8[1])
+        sync_in_background(not_held_path)
+        release_written_files(not_held_path)
+        wait_for_background_syncs()
+        @test mmap_with_small_pages(not_held_path, Vector{UInt8}) == UInt8[1]
+    end
+
+    nested_test("failed sync") do
+        failed_path = joinpath(mktempdir(), "failed.bin")
+        lock(TanayLabUtilities.MemoryMappings.WRITTEN_FD_CACHE_LOCK) do
+            TanayLabUtilities.MemoryMappings.WRITTEN_FD_CACHE[abspath(failed_path)] = Base.fdio(failed_path, 999_999)
+            return nothing
+        end
+        @test_logs (:error, r"writing the file: .*failed.bin failed: Bad file descriptor") begin
+            sync_in_background(failed_path)
+            @test_throws "failed.bin failed: Bad file descriptor" wait_for_background_syncs()
+        end
+        @test_throws "failed.bin failed: Bad file descriptor" mmap_with_small_pages(failed_path, Vector{UInt8})
+        @test_logs (:error, r"writing the file: .*failed.bin failed: Bad file descriptor") begin
+            release_written_files(failed_path)
+        end
+        write_file_with_cached_pages(failed_path, UInt8[7])
+        wait_for_background_syncs()
+        @test mmap_with_small_pages(failed_path, Vector{UInt8}) == UInt8[7]
+        return release_written_files(failed_path)
     end
 end

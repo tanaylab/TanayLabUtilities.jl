@@ -10,6 +10,8 @@ using Dates
 using DataStructures
 
 export cached_ispath
+export report_created!
+export report_deleted!
 export report_modified!
 
 using ..FlameTime
@@ -48,6 +50,12 @@ IS_PATH_CACHE_TIMEOUT::Float64 = -1
 const IS_PATH_CACHE_LOCK = MostlyReadWriteLock()
 
 const IS_PATH_CACHE_DICT = SortedDict{AbstractString, Union{DirectoryFiles, DirectoryRedirect}}()
+
+# The real directory of each directory path, once it was resolved, so each path is resolved only once.
+const REAL_DIRECTORY_PER_DIRECTORY = Dict{AbstractString, AbstractString}()
+
+# The number of reports so far. A directory listing read while a report happened isn't cached, since it may be stale.
+const REPORTS_COUNT = Threads.Atomic{Int}(0)
 
 function __init__()::Nothing
     timeout = get(ENV, "TLU_IS_PATH_CACHE_TIMEOUT", nothing)
@@ -90,9 +98,9 @@ function collect_subtree!(to_delete::Vector{AbstractString}, path::AbstractStrin
     prefix = path * "/"
     token = searchsortedfirst(IS_PATH_CACHE_DICT, prefix)
     while token !== pastendsemitoken(IS_PATH_CACHE_DICT)
-        key = deref_key((IS_PATH_CACHE_DICT, token))  # UNTESTED
-        if !startswith(key, prefix)  # UNTESTED
-            break  # UNTESTED
+        key = deref_key((IS_PATH_CACHE_DICT, token))
+        if !startswith(key, prefix)
+            break
         end
         push!(to_delete, key)  # UNTESTED
         token = advance((IS_PATH_CACHE_DICT, token))  # UNTESTED
@@ -105,31 +113,113 @@ end
 
 Report that the specified file or directory was modified in some way, so delete all relevant cached data. This includes
 the list of files in the containing directory; if a directory is modified, all the cached data data for all its
-sub-directories is deleted as well.
+sub-directories is deleted as well. This is meant for forcing a refresh after changes made outside the code that uses
+the cache. Code that knows it created or deleted a path should call [`report_created!`](@ref) or
+[`report_deleted!`](@ref) instead, which keep the list of files in the containing directory, so it isn't read again.
 """
 function report_modified!(path::AbstractString)::Nothing
     path = normalize_path(path)
-    directory = dirname(path)
-    to_delete = AbstractString[directory, path]
-
     @debug "report_modified! $(path)"
-
+    real_path = path == "/" ? path : joinpath(real_directory_of(dirname(path)), basename(path))
     lock(IS_PATH_CACHE_LOCK) do
-        index = 0
-        while index < length(to_delete)
-            index += 1
-            key = to_delete[index]
-            collect_subtree!(to_delete, key)
-            entry = get(IS_PATH_CACHE_DICT, key, nothing)
-            if entry isa DirectoryRedirect
-                push!(to_delete, entry.real_directory)  # UNTESTED
-                collect_subtree!(to_delete, entry.real_directory)  # UNTESTED
-            end
-        end
+        Threads.atomic_add!(REPORTS_COUNT, 1)
+        delete_cached_subtrees!(AbstractString[dirname(path), path, dirname(real_path), real_path])
+        return nothing
+    end
+    return nothing
+end
 
-        for key in to_delete
-            delete!(IS_PATH_CACHE_DICT, key)
-            @debug "- delete! $(key)"
+"""
+    report_created!(path::AbstractString)::Nothing
+
+Report that the specified file or directory was created, or rewritten in place. If the list of files in the containing
+directory is cached, the name is added to it, instead of the list being read again. On a network file system, reading a
+directory waits behind any data still being sent to the server.
+"""
+function report_created!(path::AbstractString)::Nothing
+    @debug "report_created! $(path)"
+    report_entry_change!(path) do file_names, name
+        return union(file_names, (name,))
+    end
+    return nothing
+end
+
+"""
+    report_deleted!(path::AbstractString)::Nothing
+
+Report that the specified file or directory was deleted. If the list of files in the containing directory is cached, the
+name is removed from it, instead of the list being read again. If a directory is deleted, all the cached data for it and
+its sub-directories is deleted as well.
+"""
+function report_deleted!(path::AbstractString)::Nothing
+    @debug "report_deleted! $(path)"
+    report_entry_change!(path) do file_names, name
+        return setdiff(file_names, (name,))
+    end
+    return nothing
+end
+
+# Report a change of the entry at the `path` in its directory. If the list of files in the directory is cached, it is
+# replaced by the result of `update` on it and the entry's name. A new set replaces the old one, since callers of
+# `cached_readdir` may still be reading the old one. All the cached data of the entry itself is deleted.
+function report_entry_change!(update::Function, path::AbstractString)::Nothing
+    path = normalize_path(path)
+    if path == "/"
+        # The root is not an entry of any directory.
+        return nothing
+    end
+    name = basename(path)
+    real_directory = real_directory_of(dirname(path))
+    lock(IS_PATH_CACHE_LOCK) do
+        Threads.atomic_add!(REPORTS_COUNT, 1)
+        entry = get(IS_PATH_CACHE_DICT, real_directory, nothing)
+        if entry isa DirectoryFiles
+            IS_PATH_CACHE_DICT[real_directory] = DirectoryFiles(update(entry.file_names, name), entry.fetched_at)
+        end
+        delete_cached_subtrees!(AbstractString[path, joinpath(real_directory, name)])
+        return nothing
+    end
+    return nothing
+end
+
+# The real directory of the `directory` path. It is resolved only the first time it is needed.
+function real_directory_of(directory::AbstractString)::AbstractString
+    known_real_directory = lock_read(IS_PATH_CACHE_LOCK) do
+        return get(REAL_DIRECTORY_PER_DIRECTORY, directory, nothing)
+    end
+    if known_real_directory !== nothing
+        return known_real_directory
+    end
+    real_directory = resolve_realpath(directory)
+    lock(IS_PATH_CACHE_LOCK) do
+        REAL_DIRECTORY_PER_DIRECTORY[directory] = real_directory
+        return nothing
+    end
+    return real_directory
+end
+
+# Delete all the cached data of each of the paths `to_delete` and of everything under it, following directory redirects.
+function delete_cached_subtrees!(to_delete::Vector{AbstractString})::Nothing
+    index = 0
+    while index < length(to_delete)
+        index += 1
+        key = to_delete[index]
+        collect_subtree!(to_delete, key)
+        entry = get(IS_PATH_CACHE_DICT, key, nothing)
+        if entry isa DirectoryRedirect
+            push!(to_delete, entry.real_directory)
+            collect_subtree!(to_delete, entry.real_directory)
+        end
+    end
+
+    for key in to_delete
+        delete!(IS_PATH_CACHE_DICT, key)
+        @debug "- delete! $(key)"
+    end
+
+    for directory in collect(keys(REAL_DIRECTORY_PER_DIRECTORY))
+        if any(deleted -> directory == deleted || startswith(directory, deleted * "/"), to_delete)
+            delete!(REAL_DIRECTORY_PER_DIRECTORY, directory)
         end
     end
 
@@ -144,41 +234,46 @@ function cached_readdir(directory::AbstractString)::Set{<:String}
             target = directory
             entry = get(IS_PATH_CACHE_DICT, target, nothing)
             while entry isa DirectoryRedirect
-                if IS_PATH_CACHE_TIMEOUT > 0 && (now() - entry.fetched_at).value / 1000.0 >= IS_PATH_CACHE_TIMEOUT  # UNTESTED
+                if IS_PATH_CACHE_TIMEOUT > 0 && (now() - entry.fetched_at).value / 1000.0 >= IS_PATH_CACHE_TIMEOUT
                     return (nothing, target)  # UNTESTED
                 end
-                target = entry.real_directory  # UNTESTED
-                entry = get(IS_PATH_CACHE_DICT, target, nothing)  # UNTESTED
+                target = entry.real_directory
+                entry = get(IS_PATH_CACHE_DICT, target, nothing)
             end
             if entry isa DirectoryFiles
-                if IS_PATH_CACHE_TIMEOUT < 0 || (now() - entry.fetched_at).value / 1000.0 < IS_PATH_CACHE_TIMEOUT  # UNTESTED
-                    return (entry, target)  # UNTESTED
+                if IS_PATH_CACHE_TIMEOUT < 0 || (now() - entry.fetched_at).value / 1000.0 < IS_PATH_CACHE_TIMEOUT
+                    return (entry, target)
                 end
             end
             return (nothing, target)
         end
 
         if cached !== nothing
-            return cached.file_names  # UNTESTED
+            return cached.file_names
         end
 
         fetched_at = now()
+        reports_count = REPORTS_COUNT[]
         real_directory = resolve_realpath(readdir_target)
         file_names = Set(readdir(real_directory))
 
         lock(IS_PATH_CACHE_LOCK) do
+            if REPORTS_COUNT[] != reports_count
+                return file_names  # UNTESTED
+            end
+            REAL_DIRECTORY_PER_DIRECTORY[directory] = real_directory
             if real_directory != directory
                 IS_PATH_CACHE_DICT[directory] = DirectoryRedirect(real_directory, fetched_at)
                 @debug "cached_readdir redirect $(directory) -> $(real_directory)"
 
                 if readdir_target != directory
-                    IS_PATH_CACHE_DICT[readdir_target] = DirectoryRedirect(real_directory, fetched_at)  # UNTESTED
-                    @debug "cached_readdir redirect $(readdir_target) -> $(real_directory)"  # UNTESTED
+                    IS_PATH_CACHE_DICT[readdir_target] = DirectoryRedirect(real_directory, fetched_at)
+                    @debug "cached_readdir redirect $(readdir_target) -> $(real_directory)"
                 end
             end
 
             directory_files = DirectoryFiles(file_names, fetched_at)
-            IS_PATH_CACHE_DICT[readdir_target] = directory_files
+            IS_PATH_CACHE_DICT[real_directory] = directory_files
             return directory_files.file_names
         end
     end

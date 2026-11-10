@@ -18,10 +18,11 @@ Get some object associated with a `path` and identified by the `key` from the gl
 the `getter` to obtain it (and cache it for future reference). As a convenience, the `getter` is passed the `path` and
 `key`. If `purge` is set, then any existing value is ignored and is replaced by the result of the `getter`. The file's
 inode is always compared, so a cached entry is invalidated if the file at `path` has been replaced (for example, by `rm`
-followed by re-creation). By default, the `mtime` of the file is **not** checked: callers are assumed to be the sole
-writers of the file, and their own writes (which bump the `mtime`) must not throw away a cached object that is still in
-use. If the caller instead wants to treat external `mtime` changes as invalidation (for example, because the file may be
-rewritten by an unrelated process), set `check_mtime = true`.
+followed by re-creation). The inode is read without syncing with a network file server, so a lookup doesn't wait for the
+file's dirty pages to be written. By default, the `mtime` of the file is **not** checked: callers are assumed to be the
+sole writers of the file, and their own writes (which bump the `mtime`) must not throw away a cached object that is
+still in use. If the caller instead wants to treat external `mtime` changes as invalidation (for example, because the
+file may be rewritten by an unrelated process), set `check_mtime = true`.
 
 There's a singleton `GLOBAL_CACHE` and all accesses are protected by a single `GLOBAL_LOCK`, so while this is
 thread-safe, it does not support parallelism. It is meant for "expensive" OS operations such as `mmap`, not for
@@ -67,9 +68,8 @@ function get_through_global_weak_cache(
     check_mtime::Bool = false,
 )::Any
     return lock(GLOBAL_LOCK) do
-        file_stat = stat(path)
-        current_mtime = file_stat.mtime
-        current_inode = file_stat.inode
+        current_inode = file_inode(path)
+        current_mtime = check_mtime ? stat(path).mtime : 0.0
         cached_mtime = nothing
         cached_inode = nothing
         cached_value = nothing
@@ -96,6 +96,37 @@ function get_through_global_weak_cache(
         GLOBAL_CACHE[(path, key)] = (current_mtime, current_inode, WeakRef(value))
 
         return value
+    end
+end
+
+const AT_FDCWD = Cint(-100)
+const AT_STATX_DONT_SYNC = Cint(0x4000)
+const STATX_INO = Cuint(0x100)
+const STATX_BUFFER_SIZE = 256  # The size of `struct statx`.
+const STATX_INO_OFFSET = 32  # The offset of `stx_ino` in `struct statx`.
+
+# The inode number of the file at the `path`, or 0 if there is no such file. On Linux, this asks only for what the
+# kernel already knows (`AT_STATX_DONT_SYNC`). A plain `stat` of a file on NFS with dirty pages first writes all of them
+# to the server.
+function file_inode(path::AbstractString)::UInt64
+    @static if Sys.islinux()
+        buffer = Vector{UInt8}(undef, STATX_BUFFER_SIZE)
+        result = ccall(
+            :statx,
+            Cint,
+            (Cint, Cstring, Cint, Cuint, Ptr{UInt8}),
+            AT_FDCWD,
+            path,
+            AT_STATX_DONT_SYNC,
+            STATX_INO,
+            buffer,
+        )
+        if result != 0
+            return UInt64(0)
+        end
+        return GC.@preserve buffer unsafe_load(Ptr{UInt64}(pointer(buffer) + STATX_INO_OFFSET))
+    else
+        return stat(path).inode
     end
 end
 

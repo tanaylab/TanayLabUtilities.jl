@@ -896,7 +896,21 @@ second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
 <code>nested
 </code> loop given readers created before the other loop allocates nothing. The caller runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
 </p>
-<p>The columns are visited in order, one at a time. So a destination written in column order (e.g. a packed matrix) holds few columns at a time, and lazy or memory-mapped data is read from start to end. The 
+<p>The columns are claimed in order, one at a time. So lazy or memory-mapped data is read from start to end. A column is read before 
+<code>visit
+</code> is called. A loop that reads each column inside 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>write_in_turn
+</code>
+</a> uses its own parallel loop and the readers of 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
+<code>new_column_reader_per_worker
+</code>
+</a> instead, as 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.copy_columns!">
+<code>copy_columns!
+</code>
+</a> does. The 
 <code>name
 </code>, the 
 <code>policy
@@ -1219,6 +1233,120 @@ end
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.write_in_turn">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>TanayLabUtilities.ParallelLoops.write_in_turn
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">write_in_turn(write::Function, array::AbstractArray, index::Integer)::Nothing
+</code>
+</pre>
+<p>Run 
+<code>write()
+</code>, which reads and writes one part of the 
+<code>array
+</code>. For a matrix, the part is the column 
+<code>index
+</code>. For a vector, it is the elements starting at 
+<code>index
+</code>. A parallel loop that writes the parts in increasing order calls this for each part, as soon as it claims the part. Such a loop must start only after all the parts before its first one were written. By default, this just calls 
+<code>write()
+</code>. An array that holds the parts written before their turn (e.g., one that encodes them into a file one after the other) adds a method, which uses 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.WriteTurns">
+<code>WriteTurns
+</code>
+</a> to hold a bounded number of them.
+</p>
+</div>
+</section>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">write_in_turn(write::Function, turns::WriteTurns, index::Integer, n_window_indices::Integer)::Nothing
+</code>
+</pre>
+<p>Run 
+<code>write()
+</code>, which writes the part starting at 
+<code>index
+</code> of an array with the 
+<code>turns
+</code>. Wait while the 
+<code>index
+</code> is more than 
+<code>n_window_indices
+</code> after the index of the part whose turn it is. So the array holds only parts that start in this window. The parts must be written as described in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>write_in_turn
+</code>
+</a>. The part whose turn it is was then already claimed, and its write never waits. A write that fails stops all waiting, so the other writes don&#39;t wait forever for it.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.WriteTurns">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.WriteTurns">
+<code>TanayLabUtilities.ParallelLoops.WriteTurns
+</code>
+</a> — 
+<span class="docstring-category">Type
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">WriteTurns(next_index::Integer = 1)
+</code>
+</pre>
+<p>The turns of writing the parts of an array that is written in increasing order (e.g., into a file one part after the other), while several tasks write parts at once. The array holds the parts written before their turn. The array reports the index of the part whose turn it is by 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.advance_turns!">
+<code>advance_turns!
+</code>
+</a>. Its writers call 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>write_in_turn
+</code>
+</a> with the turns, which bounds the number of held parts.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.advance_turns!">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.advance_turns!">
+<code>TanayLabUtilities.ParallelLoops.advance_turns!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">advance_turns!(turns::WriteTurns, next_index::Integer)::Nothing
+</code>
+</pre>
+<p>Report that the part starting at 
+<code>next_index
+</code> is the one whose turn it is, because all the parts before it were written.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.copy_columns!">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.copy_columns!">
 <code>TanayLabUtilities.ParallelLoops.copy_columns!
@@ -1251,13 +1379,19 @@ copy_columns!(
 <code>destination
 </code> that follow its first 
 <code>column_offset
-</code> columns. The columns are copied in parallel through 
+</code> columns. The columns are copied in parallel, in order, and are read as in 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column">
 <code>parallel_foreach_column
 </code>
 </a>, so a lazy 
 <code>source
-</code> is never held in memory as a whole. The values are converted to the element type of the destination.
+</code> is never held in memory as a whole. Each column is read and written inside 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>write_in_turn
+</code>
+</a>. So consecutive parts of the 
+<code>destination
+</code> must be copied one after the other, in order. The values are converted to the element type of the destination.
 </p>
 <p>A dense 
 <code>destination
@@ -1305,7 +1439,13 @@ copy_columns!(
 <code>rowval
 </code> and one into the 
 <code>nzval
-</code>, so a destination that streams its writes gets each column as a whole.
+</code>, so a destination that streams its writes gets each column as a whole. The 
+<code>write_in_turn
+</code> of a column is of the 
+<code>rowval
+</code> and of the 
+<code>nzval
+</code>, at the index of its first stored value.
 </p>
 <p>The 
 <code>destination
@@ -1682,6 +1822,12 @@ copy_columns!(colptr, rowval, nzval, source)
 </a>
 </li>
 <li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.WriteTurns">
+<code>TanayLabUtilities.ParallelLoops.WriteTurns
+</code>
+</a>
+</li>
+<li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.DebugProgress">
 <code>TanayLabUtilities.ParallelLoops.DebugProgress
 </code>
@@ -1690,6 +1836,12 @@ copy_columns!(colptr, rowval, nzval, source)
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.DebugProgressUnknown">
 <code>TanayLabUtilities.ParallelLoops.DebugProgressUnknown
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.advance_turns!">
+<code>TanayLabUtilities.ParallelLoops.advance_turns!
 </code>
 </a>
 </li>
@@ -1798,6 +1950,12 @@ copy_columns!(colptr, rowval, nzval, source)
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.with_global_rng">
 <code>TanayLabUtilities.ParallelLoops.with_global_rng
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.write_in_turn">
+<code>TanayLabUtilities.ParallelLoops.write_in_turn
 </code>
 </a>
 </li>
