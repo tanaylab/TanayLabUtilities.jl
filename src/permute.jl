@@ -417,9 +417,7 @@ function permute_sparse_matrix_columns_buffers!(;
     @assert length(columns_permutation) == n_columns
     @assert source_n_rows >= 0
 
-    destination_colptr[1] = 1
-    @views destination_colptr[2:end] .= diff(source_colptr)[columns_permutation]
-    cumsum!(destination_colptr, destination_colptr)
+    fill_permuted_colptr!(; destination_colptr, source_colptr, columns_permutation)
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_columns_buffers!") do destination_column
         source_column = columns_permutation[destination_column]
@@ -550,28 +548,17 @@ function permute_sparse_matrix_rows_buffers!(;
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_rows_buffers!") do column_index
         source_start = source_colptr[column_index]
-        source_stop = source_colptr[column_index + 1] - 1
-        column_nnz = source_stop - source_start + 1
-        if column_nnz > 0
-            permuted_rowval = Vector{Int}(undef, column_nnz)
-            @inbounds for column_offset in 0:(column_nnz - 1)
-                permuted_rowval[column_offset + 1] =
-                    inverse_rows_permutation[source_rowval[source_start + column_offset]]
-            end
-            sort_order = sortperm(permuted_rowval)
-            destination_start = destination_colptr[column_index]
-            @inbounds for column_offset in 0:(column_nnz - 1)
-                ordered_scan_index = sort_order[column_offset + 1]
-                destination_rowval[destination_start + column_offset] = permuted_rowval[ordered_scan_index]
-            end
-            if source_nzval !== nothing
-                @inbounds for column_offset in 0:(column_nnz - 1)
-                    ordered_scan_index = sort_order[column_offset + 1]
-                    destination_nzval[destination_start + column_offset] =
-                        source_nzval[source_start + ordered_scan_index - 1]
-                end
-            end
-        end
+        column_nnz = source_colptr[column_index + 1] - source_start
+        permute_column_rows!(;
+            destination_rowval,
+            destination_nzval,
+            destination_start = destination_colptr[column_index],
+            source_rowval,
+            source_nzval,
+            source_start,
+            column_nnz,
+            inverse_rows_permutation,
+        )
         if progress !== nothing
             next!(progress; step = column_nnz)  # UNTESTED
         end
@@ -695,41 +682,99 @@ function permute_sparse_matrix_both_buffers!(;
     @assert length(inverse_rows_permutation) == source_n_rows
     @assert length(columns_permutation) == n_columns
 
-    destination_colptr[1] = 1
-    @views destination_colptr[2:end] .= diff(source_colptr)[columns_permutation]
-    cumsum!(destination_colptr, destination_colptr)
+    fill_permuted_colptr!(; destination_colptr, source_colptr, columns_permutation)
 
     parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_both_buffers!") do destination_column
         source_column = columns_permutation[destination_column]
         source_start = source_colptr[source_column]
-        source_stop = source_colptr[source_column + 1] - 1
-        column_nnz = source_stop - source_start + 1
-        if column_nnz > 0
-            permuted_rowval = Vector{Int}(undef, column_nnz)
-            @inbounds for column_offset in 0:(column_nnz - 1)
-                permuted_rowval[column_offset + 1] =
-                    inverse_rows_permutation[source_rowval[source_start + column_offset]]
-            end
-            sort_order = sortperm(permuted_rowval)
-            destination_start = destination_colptr[destination_column]
-            @inbounds for column_offset in 0:(column_nnz - 1)
-                ordered_scan_index = sort_order[column_offset + 1]
-                destination_rowval[destination_start + column_offset] = permuted_rowval[ordered_scan_index]
-            end
-            if source_nzval !== nothing
-                @inbounds for column_offset in 0:(column_nnz - 1)
-                    ordered_scan_index = sort_order[column_offset + 1]
-                    destination_nzval[destination_start + column_offset] =
-                        source_nzval[source_start + ordered_scan_index - 1]
-                end
-            end
-        end
+        column_nnz = source_colptr[source_column + 1] - source_start
+        permute_column_rows!(;
+            destination_rowval,
+            destination_nzval,
+            destination_start = destination_colptr[destination_column],
+            source_rowval,
+            source_nzval,
+            source_start,
+            column_nnz,
+            inverse_rows_permutation,
+        )
         if progress !== nothing
             next!(progress; step = column_nnz)  # UNTESTED
         end
         return nothing
     end
     return nothing
+end
+
+# Fill the `destination_colptr` of the columns of a source, given by its `source_colptr`, permuted by the
+# `columns_permutation`.
+function fill_permuted_colptr!(;
+    destination_colptr::AbstractVector{<:Integer},
+    source_colptr::AbstractVector{<:Integer},
+    columns_permutation::AbstractVector{<:Integer},
+)::Nothing
+    destination_colptr[1] = 1
+    @inbounds for destination_column in eachindex(columns_permutation)
+        source_column = columns_permutation[destination_column]
+        destination_colptr[destination_column + 1] =
+            destination_colptr[destination_column] + source_colptr[source_column + 1] - source_colptr[source_column]
+    end
+    return nothing
+end
+
+# Write the `column_nnz` stored rows (and values) of a source column, starting at `source_start`, into a destination
+# column starting at `destination_start`. The rows are permuted by the `inverse_rows_permutation`, then sorted in place
+# together with their values.
+function permute_column_rows!(;
+    destination_rowval::AbstractVector{<:Integer},
+    destination_nzval::Maybe{AbstractVector},
+    destination_start::Integer,
+    source_rowval::AbstractVector{<:Integer},
+    source_nzval::Maybe{AbstractVector},
+    source_start::Integer,
+    column_nnz::Integer,
+    inverse_rows_permutation::AbstractVector{<:Integer},
+)::Nothing
+    destination_range = destination_start:(destination_start + column_nnz - 1)
+    @inbounds for column_offset in 0:(column_nnz - 1)
+        destination_rowval[destination_start + column_offset] =
+            inverse_rows_permutation[source_rowval[source_start + column_offset]]
+    end
+    @views destination_rows = destination_rowval[destination_range]
+    if source_nzval === nothing
+        sort!(destination_rows; alg = QuickSort)
+    else
+        @inbounds for column_offset in 0:(column_nnz - 1)
+            destination_nzval[destination_start + column_offset] = source_nzval[source_start + column_offset]
+        end
+        @views destination_values = destination_nzval[destination_range]
+        sort!(RowsAndValues(destination_rows, destination_values); alg = QuickSort, by = first)
+    end
+    return nothing
+end
+
+# The rows and values of a sparse column, as one vector of `(row, value)` pairs, so they are sorted together in place.
+struct RowsAndValues{I <: Integer, T, R <: AbstractVector{I}, V <: AbstractVector{T}} <: AbstractVector{Tuple{I, T}}
+    rows::R
+    values::V
+end
+
+function Base.size(rows_and_values::RowsAndValues)::Tuple{Int}
+    return (length(rows_and_values.rows),)
+end
+
+Base.@propagate_inbounds function Base.getindex(rows_and_values::RowsAndValues, index::Int)::Tuple
+    return (rows_and_values.rows[index], rows_and_values.values[index])
+end
+
+Base.@propagate_inbounds function Base.setindex!(
+    rows_and_values::RowsAndValues,
+    row_and_value::Tuple,
+    index::Int,
+)::RowsAndValues
+    rows_and_values.rows[index] = row_and_value[1]
+    rows_and_values.values[index] = row_and_value[2]
+    return rows_and_values
 end
 
 end  # module

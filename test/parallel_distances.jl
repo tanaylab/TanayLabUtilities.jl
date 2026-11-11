@@ -36,6 +36,18 @@ nested_test("parallel_distances") do
         @test size(parallel_pairwise(Euclidean(), zeros(3, 2), zeros(3, 0); dims = 2, policy = :greedy)) == (2, 0)
     end
 
+    nested_test("parallel_pairwise writes its result in place") do
+        X = rand(20, 500)
+        Y = rand(20, 400)
+        @test parallel_pairwise(Euclidean(), X, Y; dims = 2, policy = :greedy) ≈ pairwise(Euclidean(), X, Y; dims = 2)
+        @test parallel_pairwise(Euclidean(), X; dims = 2, policy = :greedy) ≈ pairwise(Euclidean(), X; dims = 2)
+        # A vector per column would add up to the size of the result (or half of it, for one input).
+        @test @allocated(parallel_pairwise(Euclidean(), X, Y; dims = 2, policy = :greedy)) <
+              1.25 * sizeof(Float64) * 500 * 400
+        @test @allocated(parallel_pairwise(Euclidean(), X; dims = 2, policy = :greedy)) <
+              1.25 * sizeof(Float64) * 500 * 500
+    end
+
     nested_test("parallel_pairwise_closest handles no columns") do
         closest_index = Int[]
         parallel_pairwise_closest(Euclidean(), zeros(3, 0), zeros(3, 0); dims = 2, closest_index)

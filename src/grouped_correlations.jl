@@ -20,6 +20,8 @@ using ..FlameTime
 using ..MatrixLayouts
 using ..Types
 
+import ..ParallelLoops.is_stored_in_bits
+
 """
 Incremental Pearson correlations between a fixed and a variable value per point, for each of several series, where the
 points are partitioned into `n_groups` consecutive groups. Values rows are points and columns are series. Points are
@@ -41,9 +43,9 @@ struct GroupedSeriesCorrelations{F <: AbstractFloat}
     sum_variable_per_series::Vector{Float64}
     sum_squared_variable_per_series::Vector{Float64}
     sum_product_per_series::Vector{Float64}
-    sum_variable_per_series_per_group::Matrix{Float32}
-    sum_squared_variable_per_series_per_group::Matrix{Float32}
-    sum_product_per_series_per_group::Matrix{Float32}
+    sum_variable_per_series_per_group::Matrix{Float64}
+    sum_squared_variable_per_series_per_group::Matrix{Float64}
+    sum_product_per_series_per_group::Matrix{Float64}
 end
 
 """
@@ -131,10 +133,10 @@ function GroupedSeriesCorrelations(
             sum_product_per_series[series_index] = sum_xy
         end
 
-        # Per-group sums in Float32, matching the incremental `masked_group_sums` path used by `replace_group!`.
-        sum_variable_per_series_per_group = Matrix{Float32}(undef, n_series, n_groups)
-        sum_squared_variable_per_series_per_group = Matrix{Float32}(undef, n_series, n_groups)
-        sum_product_per_series_per_group = Matrix{Float32}(undef, n_series, n_groups)
+        # Per-group sums, computed by the same `masked_group_sums` as `replace_group!` uses.
+        sum_variable_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
+        sum_squared_variable_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
+        sum_product_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
         for group_index in 1:n_groups
             first_point_index = first_point_index_per_group[group_index]
             n_group_points = first_point_index_per_group[group_index + 1] - first_point_index
@@ -198,7 +200,7 @@ function correlation_from_sums(
 end
 
 # Sums (Σy, Σy², Σx·y) over a group's points for one series, with each point's contribution multiplied by the mask
-# (inactive points contribute 0). Accumulated in Float32, no allocation.
+# (inactive points contribute 0). Accumulated in Float64, no allocation.
 @inline function masked_group_sums(
     fixed_per_point_per_series::AbstractMatrix{<:Real},
     fixed_first_point::Integer,
@@ -208,17 +210,17 @@ end
     active_first_point::Integer,
     n_group_points::Integer,
     series_index::Integer,
-)::NTuple{3, Float32}
-    sum_variable = 0.0f0
-    sum_squared_variable = 0.0f0
-    sum_product = 0.0f0
+)::NTuple{3, Float64}
+    sum_variable = 0.0
+    sum_squared_variable = 0.0
+    sum_product = 0.0
     @check_turbo_matrix(fixed_per_point_per_series)
     @check_turbo_matrix(variable_per_point_per_series)
     @check_turbo_vector(is_active_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
-        contribution = Float32(is_active_per_point[active_first_point + point_offset])
-        fixed_value = fixed_per_point_per_series[fixed_first_point + point_offset, series_index]
-        variable_value = variable_per_point_per_series[variable_first_point + point_offset, series_index]
+        contribution = Float64(is_active_per_point[active_first_point + point_offset])
+        fixed_value = Float64(fixed_per_point_per_series[fixed_first_point + point_offset, series_index])
+        variable_value = Float64(variable_per_point_per_series[variable_first_point + point_offset, series_index])
         sum_variable += contribution * variable_value
         sum_squared_variable += contribution * variable_value * variable_value
         sum_product += contribution * fixed_value * variable_value
@@ -241,22 +243,22 @@ end
     active_new_first_point::Integer,
     n_group_points::Integer,
     series_index::Integer,
-)::NTuple{5, Float32}
-    delta_sum_fixed = 0.0f0
-    delta_sum_squared_fixed = 0.0f0
-    sum_variable = 0.0f0
-    sum_squared_variable = 0.0f0
-    sum_product = 0.0f0
+)::NTuple{5, Float64}
+    delta_sum_fixed = 0.0
+    delta_sum_squared_fixed = 0.0
+    sum_variable = 0.0
+    sum_squared_variable = 0.0
+    sum_product = 0.0
     @check_turbo_matrix(fixed_per_point_per_series)
     @check_turbo_matrix(variable_per_point_per_series)
     @check_turbo_vector(is_active_old_per_point)
     @check_turbo_vector(is_active_new_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
-        was_active = Float32(is_active_old_per_point[active_old_first_point + point_offset])
-        is_active_new = Float32(is_active_new_per_point[active_new_first_point + point_offset])
+        was_active = Float64(is_active_old_per_point[active_old_first_point + point_offset])
+        is_active_new = Float64(is_active_new_per_point[active_new_first_point + point_offset])
         transition = is_active_new - was_active
-        fixed_value = fixed_per_point_per_series[fixed_first_point + point_offset, series_index]
-        variable_value = variable_per_point_per_series[variable_first_point + point_offset, series_index]
+        fixed_value = Float64(fixed_per_point_per_series[fixed_first_point + point_offset, series_index])
+        variable_value = Float64(variable_per_point_per_series[variable_first_point + point_offset, series_index])
         delta_sum_fixed += transition * fixed_value
         delta_sum_squared_fixed += transition * fixed_value * fixed_value
         sum_variable += is_active_new * variable_value
@@ -283,24 +285,24 @@ end
     active_old_first_point::Integer,
     n_group_points::Integer,
     series_index::Integer,
-)::NTuple{5, Float32}
-    delta_sum_fixed = 0.0f0
-    delta_sum_squared_fixed = 0.0f0
-    sum_variable = 0.0f0
-    sum_squared_variable = 0.0f0
-    sum_product = 0.0f0
+)::NTuple{5, Float64}
+    delta_sum_fixed = 0.0
+    delta_sum_squared_fixed = 0.0
+    sum_variable = 0.0
+    sum_squared_variable = 0.0
+    sum_product = 0.0
     @check_turbo_matrix(fixed_per_point_per_series)
     @check_turbo_matrix(variable_per_source_per_series)
     @check_turbo_vector(source_index_per_point)
     @check_turbo_vector(is_active_new_per_source)
     @check_turbo_vector(is_active_old_per_point)
     @turbo for point_offset in 0:(n_group_points - 1)
-        was_active = Float32(is_active_old_per_point[active_old_first_point + point_offset])
+        was_active = Float64(is_active_old_per_point[active_old_first_point + point_offset])
         source_index = source_index_per_point[source_first_point + point_offset]
-        is_active_new = Float32(is_active_new_per_source[source_index])
+        is_active_new = Float64(is_active_new_per_source[source_index])
         transition = is_active_new - was_active
-        fixed_value = fixed_per_point_per_series[fixed_first_point + point_offset, series_index]
-        variable_value = variable_per_source_per_series[source_index, series_position]
+        fixed_value = Float64(fixed_per_point_per_series[fixed_first_point + point_offset, series_index])
+        variable_value = Float64(variable_per_source_per_series[source_index, series_position])
         delta_sum_fixed += transition * fixed_value
         delta_sum_squared_fixed += transition * fixed_value * fixed_value
         sum_variable += is_active_new * variable_value
@@ -513,7 +515,8 @@ and activity flags live in `variable_per_source_per_series_position` and `is_act
 `source_index_per_point[p]` gives the source index for point `p` in the group's canonical layout;
 `series_position_per_series[s]` gives the column position in `variable_per_source_per_series_position` for the group's
 series `s`. Lets the caller skip materializing a `(group_size × n_series)` scratch matrix - the gather happens inside
-`@turbo` via the indirection vectors. Allocation-free. Like the direct variant, does not mutate `grouped`.
+`@turbo` via the indirection vectors, so `is_active_per_source` can't be stored in bits (e.g. a `BitVector`).
+Allocation-free. Like the direct variant, does not mutate `grouped`.
 """
 function mean_correlation_if_group_replaced(
     grouped::GroupedSeriesCorrelations,
@@ -529,6 +532,7 @@ function mean_correlation_if_group_replaced(
     @check_turbo_matrix(variable_per_source_per_series_position)
     @check_turbo_vector(is_active_per_source)
     @check_turbo_vector(source_index_per_point)
+    @assert !is_stored_in_bits(is_active_per_source) "the gathered is_active_per_source can't be stored in bits"
     first_point_index = grouped.first_point_index_per_group[group_index]
     new_n_active_in_group = 0
     @inbounds for point_offset in 0:(group_size - 1)
@@ -686,8 +690,8 @@ Indirect-gather variant of the 5-arg `replace_group!` with a mask: the new varia
 position in a calling block) rather than in a freshly materialized per-group layout. `source_index_per_point[p]` gives
 the source index for point `p` in the group's canonical layout; `series_position_per_series[s]` gives the column
 position in `variable_per_source_per_series_position` for the group's series `s`. Lets the caller skip materializing a
-`(group_size × n_series)` scratch matrix - the gather happens inside `@turbo` via the indirection vectors. Same
-mutation contract as the direct variant.
+`(group_size × n_series)` scratch matrix - the gather happens inside `@turbo` via the indirection vectors, so
+`is_active_per_source` can't be stored in bits (e.g. a `BitVector`). Same mutation contract as the direct variant.
 """
 function replace_group!(
     grouped::GroupedSeriesCorrelations,
@@ -703,6 +707,7 @@ function replace_group!(
     @check_turbo_matrix(variable_per_source_per_series_position)
     @check_turbo_vector(is_active_per_source)
     @check_turbo_vector(source_index_per_point)
+    @assert !is_stored_in_bits(is_active_per_source) "the gathered is_active_per_source can't be stored in bits"
     first_point_index = grouped.first_point_index_per_group[group_index]
     new_n_active_in_group = 0
     @inbounds for point_offset in 0:(group_size - 1)

@@ -94,10 +94,17 @@ nested_test("sparse_statistics") do
     nested_test("whole matrices read their plain storage") do
         dense_matrix = Float64[0 1 0; 2 0 3; 0 4 0; 5 0 6]
         counting = CountingMatrix(dense_matrix, Ref(0))
-        @test sparse_median(counting) ≈ median(dense_matrix)
-        @test sparse_quantile(counting, 0.25) ≈ quantile(vec(dense_matrix), 0.25)
-        @test sparse_var(counting) ≈ var(dense_matrix)
-        @test sparse_std(counting) ≈ std(dense_matrix)
+        @test_throws "without a layout" sparse_median(counting)
+        @test_throws "without a layout" sparse_var(counting)
+        TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+        try
+            @test sparse_median(counting) ≈ median(dense_matrix)
+            @test sparse_quantile(counting, 0.25) ≈ quantile(vec(dense_matrix), 0.25)
+            @test sparse_var(counting) ≈ var(dense_matrix)
+            @test sparse_std(counting) ≈ std(dense_matrix)
+        finally
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+        end
         @test counting.n_reads[] == 0
     end
 
@@ -234,6 +241,24 @@ nested_test("sparse_statistics") do
         @test_throws AssertionError sparse_median([1.0 2.0; 3.0 4.0]; dims = 0)
     end
 
+    nested_test("errors on NaN values") do
+        @test_throws "NaN" sparse_quantile([1.0, NaN, -1.0], 0.5)
+        @test_throws "NaN" sparse_quantile([1.0, NaN, 2.0], 0.5; positive = true)
+        @test_throws "NaN" sparse_quantile(sparse([0.0, NaN, 0.0, 1.0]), 0.5)
+        @test_throws "NaN" sparse_quantile([1.0 NaN; 2.0 3.0], 0.5)
+        @test_throws "NaN" sparse_quantile([1.0 NaN; 2.0 3.0], 0.5; dims = Rows)
+        @test_throws "NaN" sparse_median([1.0, NaN, 2.0])
+        @test_throws "NaN" sparse_quantile!([1.0, NaN, 2.0], 0.5)
+        @test_throws "NaN" rolling_quantile!(zeros(3), [1.0, NaN, 2.0], 0.5; window_size = 3, scratch = zeros(3))
+        @test_throws "NaN" rolling_quantile!(
+            zeros(5),
+            [1.0, 2.0, 3.0, 4.0, NaN],
+            0.5;
+            window_size = 3,
+            scratch = zeros(3),
+        )
+    end
+
     nested_test("caller-provided result and scratch buffers") do
         sparse_vec = sparse([0, 0, 1, 2, 3])
         scratch_vec = Vector{Float64}(undef, nnz(sparse_vec))
@@ -344,6 +369,34 @@ nested_test("sparse_statistics") do
         finally
             TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
         end
+    end
+
+    nested_test("statistics of all the values of a masked input don't copy it") do
+        rng = Random.MersenneTwister(123)
+        sparse_matrix = sprand(rng, 4_000, 200, 0.1)
+        rows = sort!(Random.randperm(rng, 4_000)[1:3_000])
+        masked_sparse_matrix = view(sparse_matrix, rows, :)
+        masked_values = Matrix(masked_sparse_matrix)
+        n_stored = nnz(sparse_matrix[rows, :])
+        @test sparse_var(masked_sparse_matrix) ≈ var(masked_values)
+        @test sparse_std(masked_sparse_matrix; corrected = false) ≈ std(masked_values; corrected = false)
+        @test sparse_quantile(masked_sparse_matrix, 0.95) ≈ quantile(vec(masked_values), 0.95)
+        @test sparse_median(masked_sparse_matrix; positive = true) ≈ median(masked_values)
+        # A copy of the stored values (and their rows) takes 16 bytes per stored value.
+        @test @allocated(sparse_var(masked_sparse_matrix)) < 4 * n_stored
+        # The quantile's scratch takes 8 bytes per stored value. A copy would take 16 more.
+        @test @allocated(sparse_quantile(masked_sparse_matrix, 0.95)) < 16 * n_stored
+        @test_throws "stored in bits" sparse_quantile(sparse(Bool[1 0; 0 1]), 0.5; scratch = falses(2))
+
+        dense_vector = rand(rng, 100_000)
+        indices = sort!(Random.randperm(rng, 100_000)[1:50_000])
+        masked_dense_vector = view(dense_vector, indices)
+        @test sparse_var(masked_dense_vector) ≈ var(dense_vector[indices])
+        @test sparse_quantile(masked_dense_vector, 0.3) ≈ quantile(dense_vector[indices], 0.3)
+        # A copy of the vector takes 8 bytes per value.
+        @test @allocated(sparse_var(masked_dense_vector)) < 1_000
+        # The quantile's scratch takes 8 bytes per value.
+        @test @allocated(sparse_quantile(masked_dense_vector, 0.3)) < 12 * length(indices)
     end
 
     nested_test("quickselect partition path on large shuffled inputs") do

@@ -411,7 +411,11 @@
 <code>(group_size × n_series)
 </code> scratch matrix - the gather happens inside 
 <code>@turbo
-</code> via the indirection vectors. Allocation-free. Like the direct variant, does not mutate 
+</code> via the indirection vectors, so 
+<code>is_active_per_source
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitVector
+</code>). Allocation-free. Like the direct variant, does not mutate 
 <code>grouped
 </code>.
 </p>
@@ -497,7 +501,11 @@
 <code>(group_size × n_series)
 </code> scratch matrix - the gather happens inside 
 <code>@turbo
-</code> via the indirection vectors. Same mutation contract as the direct variant.
+</code> via the indirection vectors, so 
+<code>is_active_per_source
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitVector
+</code>). Same mutation contract as the direct variant.
 </p>
 </div>
 </section>

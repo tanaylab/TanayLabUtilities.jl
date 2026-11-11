@@ -48,8 +48,10 @@ using ..MatrixLayouts
 using ..ParallelLoops
 using ..Types
 
+import ..MatrixFormats.n_stored_values
 import ..ParallelLoops.is_read_by_parent_columns
 import ..ParallelLoops.is_serial_loop
+import ..ParallelLoops.is_stored_in_bits
 import ..ParallelLoops.new_scratch_per_worker
 import Base.Threads.threadid
 import SparseArrays.SparseVectorUnion
@@ -79,7 +81,7 @@ With `dims` given, the matrix variant returns a vector of length `n_columns` (`d
 (`dims = Columns`), holding one quantile value per slice; without `dims`, it returns a scalar `Float64`.
 
 The quantile is computed via the same linear interpolation rule as `Statistics.quantile` (corresponding to `R`'s default
-"type 7"), so the result matches `quantile(Vector(input), p)` exactly.
+"type 7"), so the result matches `quantile(Vector(input), p)` exactly. As in `quantile`, a `NaN` value is an error.
 For a sparse `vector` (or each sparse column slice of a column-major sparse `matrix`, or each sparse row slice of a
 row-major sparse `matrix`), the quantile is located in `O(nnz)` expected time using an in-place quickselect over a copy
 of the stored non-zero values.
@@ -87,16 +89,18 @@ of the stored non-zero values.
 If `positive` is `true`, all input values are assumed to be non-negative; this lets the implementation skip the scan
 that locates the boundary between negative and non-negative values. No validation is performed on this assumption.
 
-If `scratch` is given for a `vector`, or for a whole `matrix` (without `dims`), no allocation is performed. The required
-`scratch` length is `nnz(input)` for sparse data and `length(input)` for dense data. A `scratch` can't be given with
-`dims`, which allocates its own buffers (one per thread, which holds the stored values of one slice). If `result` is
-given for the matrix variant (length `n_columns` for `dims = Rows`, or `n_rows` for `dims = Columns`), no result
-allocation is performed.
+If `scratch` is given for a `vector`, or for a whole `matrix` (without `dims`), the values are copied only into it. The
+required `scratch` length is `nnz(input)` for sparse data and `length(input)` for dense data. A `scratch` for a whole
+`matrix` can't be stored in bits (e.g. a `BitVector`), since its columns are copied into it in parallel. A `scratch`
+can't be given with `dims`, which allocates its own buffers (one per thread, which holds the stored values of one
+slice). If `result` is given for the matrix variant (length `n_columns` for `dims = Rows`, or `n_rows` for
+`dims = Columns`), no result allocation is performed.
 
-When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`) are read via
-[`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`)
-are read as the columns of the [`flip`](@ref) of the `matrix`. Operating against the [`major_axis`](@ref) of a `matrix`
-will trigger the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`, or all the values of the
+`matrix` without `dims`) are read via [`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column
+at a time. The rows (`dims = Columns`) are read as the columns of the [`flip`](@ref) of the `matrix`, as are all the
+values of a row-major `matrix`. Operating against the [`major_axis`](@ref) of a `matrix` will trigger the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 If `progress` is given (matrix variant only), it is advanced once per processed slice; that is, by `n_columns` ticks
 when `dims = Rows`, and by `n_rows` ticks when `dims = Columns`. The `progress_chunk` is passed through to
@@ -284,6 +288,7 @@ end
 
 # Insert a `value` into the first `n_sorted` (sorted) entries of `sorted_values`, which has room for it.
 function insert_sorted!(sorted_values::AbstractVector{<:Real}, n_sorted::Integer, value::Real)::Nothing
+    @assert !isnan(value) "NaN value in a quantile"
     @views insert_index = searchsortedfirst(sorted_values[1:n_sorted], value)::Int
     @inbounds for index in n_sorted:-1:insert_index
         sorted_values[index + 1] = sorted_values[index]
@@ -415,12 +420,15 @@ divided by `n - 1`); otherwise the population variance is returned (divided by `
 
 The implementation runs Welford's algorithm over the stored non-zero values and merges the result with the all-zeros
 stream `(n_zero, 0, 0)` using the standard pairwise variance combiner. This is `O(nnz)` for sparse inputs, numerically
-stable, and allocation-free apart from the result vector. No `scratch` buffer is needed.
+stable, and allocates only the result vector (without `dims`, a count, mean and sum of squares per column instead). No
+`scratch` buffer is needed.
 
-When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`) are read via
-[`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column at a time. The rows (`dims = Columns`)
-are read as the columns of the [`flip`](@ref) of the `matrix`. Operating against the [`major_axis`](@ref) of a `matrix`
-will trigger the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+When operating on a `matrix`, the iteration is parallelized. The columns (`dims = Rows`, or all the values of the
+`matrix` without `dims`) are read via [`parallel_foreach_column_wo_rng`](@ref), so a lazy `matrix` is read one column
+at a time. The rows (`dims = Columns`) are read as the columns of the [`flip`](@ref) of the `matrix`, as are all the
+values of a row-major `matrix`. Without `dims`, the statistics of the columns are merged in their order, so the result
+doesn't depend on the number of threads. Operating against the [`major_axis`](@ref) of a `matrix` will trigger the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 If `progress` is given (matrix variant only), it is advanced once per processed slice (`n_columns` ticks for
 `dims = Rows`, `n_rows` for `dims = Columns`). The `progress_chunk` is passed through to [`parallel_loop_wo_rng`](@ref).
@@ -544,17 +552,23 @@ function compute_sparse_var_of_vector(vector::AbstractVector{<:Real}; corrected:
     if issparse(vector)
         return welford_variance(nzval(plain_array(vector)), length(vector); corrected)
     else
-        return welford_variance(plain_array(vector), length(vector); corrected)
+        return welford_variance(vector, length(vector); corrected)
     end
 end
 
 function compute_sparse_var_of_flat_matrix(matrix::AbstractMatrix{<:Real}; corrected::Bool)::Float64
-    column_major_matrix = column_major_values(matrix)
-    if issparse(column_major_matrix)
-        return welford_variance(nzval(plain_array(column_major_matrix)), length(matrix); corrected)
-    else
-        return welford_variance(vec(plain_array(column_major_matrix)), length(matrix); corrected)
+    columns_matrix = column_major_values(matrix)
+    stream_per_column = Vector{Tuple{Int, Float64, Float64}}(undef, size(columns_matrix, 2))
+    parallel_foreach_column_wo_rng(columns_matrix; name = "sparse_var") do _, column_index, column
+        stream_per_column[column_index] = welford_stream(stored_column_values(column))
+        return nothing
     end
+    # Merged in the order of the columns, so the result doesn't depend on the number of threads.
+    stream = (0, 0.0, 0.0)
+    for column_stream in stream_per_column
+        stream = merged_streams(stream, column_stream)
+    end
+    return variance_with_zeros(stream, length(matrix); corrected)
 end
 
 # The `matrix`, or its flip if it is row-major. A statistic of all the values doesn't depend on their layout.
@@ -642,35 +656,55 @@ function max_stored_column_values(matrix::AbstractMatrix)::Int
     return min(max_stored, n_rows)
 end
 
-function welford_variance(values, n_total::Integer; corrected::Bool)::Float64
-    n_a = 0
-    mean_a = 0.0
-    m2_a = 0.0
+# The variance of the stored `values` together with the implicit zeros, up to `n_total` values.
+function welford_variance(values::AbstractVector, n_total::Integer; corrected::Bool)::Float64
+    return variance_with_zeros(welford_stream(values), n_total; corrected)
+end
+
+# The count, mean and sum of squared deviations of the `values` (Welford's algorithm, in `Float64`).
+function welford_stream(values::AbstractVector)::Tuple{Int, Float64, Float64}
+    n_values = 0
+    mean = 0.0
+    m2 = 0.0
     @inbounds for value in values
         x = Float64(value)
-        n_a += 1
-        delta = x - mean_a
-        mean_a += delta / n_a
-        m2_a += delta * (x - mean_a)
+        n_values += 1
+        delta = x - mean
+        mean += delta / n_values
+        m2 += delta * (x - mean)
     end
-    n_zero = n_total - n_a
+    return (n_values, mean, m2)
+end
+
+# The count, mean and sum of squared deviations of two streams together. The Chan/Golub/LeVeque combiner gives:
+#   M2 = M2_A + M2_B + (mean_B - mean_A)^2 * n_A * n_B / n
+function merged_streams(
+    first_stream::Tuple{Int, Float64, Float64},
+    second_stream::Tuple{Int, Float64, Float64},
+)::Tuple{Int, Float64, Float64}
+    n_first, mean_first, m2_first = first_stream
+    n_second, mean_second, m2_second = second_stream
+    if n_first == 0
+        return second_stream
+    elseif n_second == 0
+        return first_stream
+    end
+    n = n_first + n_second
+    delta = mean_second - mean_first
+    mean = mean_first + delta * n_second / n
+    m2 = m2_first + m2_second + delta^2 * n_first * n_second / n
+    return (n, mean, m2)
+end
+
+# The variance of a `stream` of stored values together with the implicit zeros, up to `n_total` values.
+function variance_with_zeros(stream::Tuple{Int, Float64, Float64}, n_total::Integer; corrected::Bool)::Float64
+    n_zero = n_total - stream[1]
     @assert n_zero >= 0
-    n = n_total
-
-    # Pairwise merge of stream A = `(n_a, mean_a, m2_a)` over the stored values with stream B
-    # `(n_zero, 0, 0)` (the implicit zeros). The Chan/Golub/LeVeque combiner gives:
-    #   M2 = M2_A + M2_B + (mean_B - mean_A)^2 * n_A * n_B / n
-    # Here `mean_B = 0` and `M2_B = 0`, so this collapses to `m2_a + mean_a^2 * n_a * n_zero / n`.
-    if n_a > 0 && n_zero > 0
-        m2 = m2_a + mean_a^2 * n_a * n_zero / n
-    else
-        m2 = m2_a
-    end
-
+    _, _, m2 = merged_streams(stream, (n_zero, 0.0, 0.0))
     if corrected
-        return n < 2 ? NaN : m2 / (n - 1)
+        return n_total < 2 ? NaN : m2 / (n_total - 1)
     else
-        return n < 1 ? NaN : m2 / n
+        return n_total < 1 ? NaN : m2 / n_total
     end
 end
 
@@ -685,7 +719,7 @@ function compute_sparse_quantile_of_vector(
         n_nonzero = length(nonzero_values)
         n_implicit_zero = length(vector) - n_nonzero
     else
-        nonzero_values = plain_array(vector)
+        nonzero_values = vector
         n_nonzero = length(vector)
         n_implicit_zero = 0
     end
@@ -707,26 +741,43 @@ function compute_sparse_quantile_of_flat_matrix(
     positive::Bool,
     scratch::Maybe{AbstractVector{<:Real}},
 )::Float64
-    column_major_matrix = column_major_values(matrix)
-    if issparse(column_major_matrix)
-        nonzero_values = nzval(plain_array(column_major_matrix))
-        n_nonzero = length(nonzero_values)
-        n_implicit_zero = length(matrix) - n_nonzero
-    else
-        nonzero_values = vec(plain_array(column_major_matrix))
-        n_nonzero = length(nonzero_values)
-        n_implicit_zero = 0
+    columns_matrix = column_major_values(matrix)
+    n_stored = n_stored_column_values(columns_matrix)
+    if scratch !== nothing
+        @assert length(scratch) >= n_stored "scratch length: $(length(scratch)) is below required: $(n_stored)"
+        @assert !is_stored_in_bits(scratch) "parallel tasks can't write a scratch stored in bits"
     end
+    values_buffer = scratch === nothing ? Vector{eltype(matrix)}(undef, n_stored) : scratch
 
-    if scratch === nothing
-        scratch = Vector{eltype(nonzero_values)}(undef, n_nonzero)
-    else
-        @assert length(scratch) >= n_nonzero "scratch length: $(length(scratch)) is below required: $(n_nonzero)"
+    # The order of the values doesn't change their quantile, so each column takes the next free range of the buffer.
+    next_position = Threads.Atomic{Int}(1)
+    parallel_foreach_column_wo_rng(columns_matrix; name = "sparse_quantile") do _, _, column
+        values = stored_column_values(column)
+        first_position = Threads.atomic_add!(next_position, length(values))
+        @views values_buffer[first_position:(first_position + length(values) - 1)] .= values
+        return nothing
     end
+    @assert next_position[] == n_stored + 1
 
-    @views scratch[1:n_nonzero] .= nonzero_values
+    return sparse_quantile_from_buffer!(values_buffer, n_stored, length(matrix) - n_stored, p; positive)
+end
 
-    return sparse_quantile_from_buffer!(scratch, n_nonzero, n_implicit_zero, p; positive)
+# The number of `stored_column_values` of all the columns of the `matrix`. If a sparse `matrix` can't count them
+# without reading them (e.g. a view of some of its rows), its columns are read to count them.
+function n_stored_column_values(matrix::AbstractMatrix)::Int
+    if !issparse(matrix)
+        return length(matrix)
+    end
+    n_stored = n_stored_values(matrix)
+    if n_stored !== nothing
+        return n_stored
+    end
+    n_stored_per_column = Vector{Int}(undef, size(matrix, 2))
+    parallel_foreach_column_wo_rng(matrix; name = "n_stored_column_values") do _, column_index, column
+        n_stored_per_column[column_index] = length(stored_column_values(column))
+        return nothing
+    end
+    return sum(n_stored_per_column)
 end
 
 function compute_sparse_quantile_of_matrix(
@@ -793,8 +844,11 @@ function sparse_quantile_from_buffer!(
     n_positive = 0
     if positive
         @inbounds for index in 1:n_in_buffer
-            if buffer[index] > 0
+            value = buffer[index]
+            if value > 0
                 n_positive += 1
+            else
+                @assert !isnan(value) "NaN value in a quantile"
             end
         end
     else
@@ -804,6 +858,8 @@ function sparse_quantile_from_buffer!(
                 n_negative += 1
             elseif value > 0
                 n_positive += 1
+            else
+                @assert !isnan(value) "NaN value in a quantile"
             end
         end
     end

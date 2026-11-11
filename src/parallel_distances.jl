@@ -90,7 +90,7 @@ function parallel_pairwise(
         progress_chunk,
     ) do Y_column_index
         @views Y_column_view = Y[:, Y_column_index]
-        result[:, Y_column_index] = colwise(distance, X, Y_column_view)
+        @views colwise!(distance, result[:, Y_column_index], X, Y_column_view)
         return nothing
     end
 
@@ -128,8 +128,10 @@ function parallel_pairwise(
     ) do column_index
         @views column_view = X[:, column_index]
         @views columns_view = X[:, column_index:n_columns]
-        result[column_index, column_index:n_columns] =
-            result[column_index:n_columns, column_index] = colwise(distance, column_view, columns_view)
+        @views colwise!(distance, result[column_index:n_columns, column_index], column_view, columns_view)
+        @inbounds for other_column_index in column_index:n_columns
+            result[column_index, other_column_index] = result[other_column_index, column_index]
+        end
         return nothing
     end
 

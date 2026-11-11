@@ -73,6 +73,48 @@ nested_test("grouped_correlations") do
         @test mean_correlation(grouped) ≈ reference_mean(fixed, replaced) atol = 1e-5
     end
 
+    nested_test("sums of many values far from zero are accurate") do
+        rng = Random.Xoshiro(1)
+        n_group_points = 100_000
+        fixed = Float32.(-15 .+ 0.5 .* randn(rng, 2 * n_group_points, 2))
+        variable = Float32.(0.3 .* fixed .+ 0.5 .* randn(rng, 2 * n_group_points, 2))
+        new_variable = Float32.(0.6 .* fixed[1:n_group_points, :] .+ 0.5 .* randn(rng, n_group_points, 2))
+        new_is_active = rand(rng, Bool, n_group_points)
+        replaced = copy(variable)
+        replaced[1:n_group_points, :] .= new_variable
+        is_active = vcat(new_is_active, trues(n_group_points))
+        reference = reference_mean(Float64.(fixed), Float64.(replaced))
+        masked_reference = reference_mean(Float64.(fixed[is_active, :]), Float64.(replaced[is_active, :]))
+
+        grouped = GroupedSeriesCorrelations(fixed, variable, [n_group_points, n_group_points])
+        @test mean_correlation(grouped) ≈ reference_mean(Float64.(fixed), Float64.(variable)) atol = 1e-9
+        @test mean_correlation_if_group_replaced(grouped, 1, new_variable) ≈ reference atol = 1e-9
+        @test mean_correlation_if_group_replaced(grouped, 1, new_variable, new_is_active) ≈ masked_reference atol = 1e-9
+        @test mean_correlation_if_group_replaced(
+            grouped,
+            1,
+            new_variable,
+            new_is_active,
+            collect(1:n_group_points),
+            [1, 2],
+        ) ≈ masked_reference atol = 1e-9
+
+        replace_group!(grouped, 1, new_variable)
+        @test mean_correlation(grouped) ≈ reference atol = 1e-9
+        replace_group!(grouped, 1, new_variable, new_is_active)
+        @test mean_correlation(grouped) ≈ masked_reference atol = 1e-9
+        replace_group!(grouped, 1, new_variable, fill(true, n_group_points), collect(1:n_group_points), [1, 2])
+        @test mean_correlation(grouped) ≈ reference atol = 1e-9
+    end
+
+    nested_test("indirect-gather: masks stored in bits are rejected") do
+        fixed = Float32[1 2; 3 1; 2 4; 5 1]
+        variable = Float32[2 1; 1 3; 4 2; 1 5]
+        grouped = GroupedSeriesCorrelations(fixed, variable, [2, 2])
+        @test_throws "stored in bits" mean_correlation_if_group_replaced(grouped, 1, variable, trues(4), [2, 4], [1, 2])
+        @test_throws "stored in bits" replace_group!(grouped, 1, variable, trues(4), [2, 4], [1, 2])
+    end
+
     nested_test("zero-variance series returns 0") do
         constant_fixed = ones(Float32, 4, 2)
         variable = Float32[2 1; 1 3; 4 2; 1 5]

@@ -486,8 +486,9 @@ because K-Means is a heuristic and tends to occasionally get stuck in a local mi
 If `buffer_pool` is specified (a `Channel{KMeansBuffers}` sized to the available concurrency), the rounds run in
 parallel via a nested [`parallel_loop_with_rng`](@ref), which seeds each round's rng reproducibly from `rng` and the
 round index. Each round takes a `KMeansBuffers` from the pool, runs allocation-free [`kmeans_in_buffers`](@ref) /
-[`kmeans_in_buffers!`](@ref), snapshots the result into owned arrays, and returns the buffer to the pool. The argmin
-over rounds picks the winner. Mutually exclusive with `buffers`.
+[`kmeans_in_buffers!`](@ref), and returns the buffer to the pool. A round whose result is the best so far copies it
+into the single returned result. Rounds with equal scores are ranked by their index, so the winner doesn't depend on
+the order in which the rounds finish. Mutually exclusive with `buffers`.
 
 If `buffers` (the legacy swap pair) is specified, runs allocation-free serially: each round overwrites the
 `current_buf` and swaps it with `best_buf` when it improves.
@@ -558,9 +559,9 @@ If `min_size` is specified, rounds are ranked first by the number of clusters wh
 end
 
 # Parallel implementation of `kmeans_in_rounds`: each round runs as a nested task via `parallel_loop_with_rng` (which
-# handles the reproducible per-round rng), with its own per-round buffer taken from `buffer_pool`. Snapshots the
-# per-round result into owned arrays so the buffer can be returned to the pool immediately, then picks the argmin
-# after all rounds complete.
+# handles the reproducible per-round rng), with its own per-round buffer taken from `buffer_pool`. A round whose
+# result is the best so far (by its score, then by its index) copies it into the single owned result, so the buffer
+# can be returned to the pool immediately.
 function kmeans_in_rounds_parallel(
     values_of_points::AbstractMatrix{<:AbstractFloat},
     k::Integer;
@@ -570,11 +571,41 @@ function kmeans_in_rounds_parallel(
     min_size::Maybe{Int},
     rng::AbstractRNG,
 )::KmeansResultView
+    return kmeans_in_rounds_parallel(
+        buffers_element_type(fetch(buffer_pool)),
+        values_of_points,
+        k;
+        centers,
+        buffer_pool,
+        rounds,
+        min_size,
+        rng,
+    )
+end
+
+function kmeans_in_rounds_parallel(
+    ::Type{T},
+    values_of_points::AbstractMatrix{<:AbstractFloat},
+    k::Integer;
+    centers::Maybe{AbstractMatrix{<:AbstractFloat}},
+    buffer_pool::Channel,
+    rounds::Integer,
+    min_size::Maybe{Int},
+    rng::AbstractRNG,
+)::KmeansResultView{T} where {T <: AbstractFloat}
     n_dims = size(values_of_points, 1)
     n_points = size(values_of_points, 2)
 
-    score_per_round = Vector{Tuple{Int, Float64}}(undef, rounds)
-    result_per_round = Vector{KmeansResultView}(undef, rounds)
+    best_centers = Matrix{T}(undef, n_dims, k)
+    best_assignments = Vector{Int}(undef, n_points)
+    best_costs = Vector{T}(undef, n_points)
+    best_counts = Vector{Int}(undef, k)
+    best_wcounts = Vector{Int}(undef, k)
+    best_totalcost = Ref(zero(T))
+    best_iterations = Ref(0)
+    is_best_converged = Ref(false)
+    best_key = Ref((typemax(Int), typemax(Float64), typemax(Int)))
+    best_lock = ReentrantLock()
 
     parallel_loop_with_rng(
         1:rounds;
@@ -598,27 +629,43 @@ function kmeans_in_rounds_parallel(
                 )
             end
 
-            # Snapshot into owned arrays so the buffer can return to the pool while this result still lives.
-            snapshot = KmeansResultView(
-                Matrix(kmeans_result.centers),
-                Vector(kmeans_result.assignments),
-                Vector(kmeans_result.costs),
-                Vector(kmeans_result.counts),
-                Vector(kmeans_result.wcounts),
-                kmeans_result.totalcost,
-                kmeans_result.iterations,
-                kmeans_result.converged,
-            )
-            n_below_min = min_size === nothing ? 0 : count(<(min_size), snapshot.counts)
-            score_per_round[round_index] = (n_below_min, Float64(snapshot.totalcost))
-            result_per_round[round_index] = snapshot
+            n_below_min = min_size === nothing ? 0 : count(<(min_size), kmeans_result.counts)
+            key = (n_below_min, Float64(kmeans_result.totalcost), round_index)
+            lock(best_lock) do
+                if key < best_key[]
+                    best_key[] = key
+                    copyto!(best_centers, kmeans_result.centers)
+                    copyto!(best_assignments, kmeans_result.assignments)
+                    copyto!(best_costs, kmeans_result.costs)
+                    copyto!(best_counts, kmeans_result.counts)
+                    copyto!(best_wcounts, kmeans_result.wcounts)
+                    best_totalcost[] = kmeans_result.totalcost
+                    best_iterations[] = kmeans_result.iterations
+                    is_best_converged[] = kmeans_result.converged
+                end
+                return nothing
+            end
         finally
             put!(buffer_pool, full_buffer)
         end
         return nothing
     end
 
-    return result_per_round[argmin(score_per_round)]
+    return KmeansResultView(
+        best_centers,
+        best_assignments,
+        best_costs,
+        best_counts,
+        best_wcounts,
+        best_totalcost[],
+        best_iterations[],
+        is_best_converged[],
+    )
+end
+
+# The element type of the values of some `buffers`.
+function buffers_element_type(::KMeansBuffers{T})::Type where {T <: AbstractFloat}
+    return T
 end
 
 end

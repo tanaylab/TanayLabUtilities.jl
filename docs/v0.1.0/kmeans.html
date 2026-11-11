@@ -456,7 +456,7 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <a href="kmeans.html#TanayLabUtilities.KMeans.kmeans_in_buffers!">
 <code>kmeans_in_buffers!
 </code>
-</a>, snapshots the result into owned arrays, and returns the buffer to the pool. The argmin over rounds picks the winner. Mutually exclusive with 
+</a>, and returns the buffer to the pool. A round whose result is the best so far copies it into the single returned result. Rounds with equal scores are ranked by their index, so the winner doesn&#39;t depend on the order in which the rounds finish. Mutually exclusive with 
 <code>buffers
 </code>.
 </p>

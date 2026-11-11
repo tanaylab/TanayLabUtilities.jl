@@ -109,6 +109,21 @@ nested_test("kmeans") do
             @test is_split_by_cloud(result.assignments)
         end
 
+        nested_test("buffer_pool keeps one result") do
+            n_points = 10_000
+            many_points = rand(Random.Xoshiro(1), 2, n_points)
+            buffer_pool = Channel{KMeansBuffers}(Threads.nthreads())
+            for _ in 1:Threads.nthreads()
+                put!(buffer_pool, KMeansBuffers{Float64}(; n_dims = 2, max_k = 4, n_points))
+            end
+            run_rounds(rounds) = kmeans_in_rounds(many_points, 3; buffer_pool, rounds, rng = Random.Xoshiro(1))
+            run_rounds(1)
+            run_rounds(8)
+            allocated_by_one_round = @allocated run_rounds(1)
+            allocated_by_eight_rounds = @allocated run_rounds(8)
+            @test allocated_by_eight_rounds - allocated_by_one_round < (sizeof(Int) + sizeof(Float64)) * n_points
+        end
+
         nested_test("centers") do
             centers = Float64[0.0 10.0; 0.0 10.0]
             result = kmeans_in_rounds(

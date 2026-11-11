@@ -670,7 +670,11 @@ sparse_quantile(
 <code>R
 </code>&#39;s default &quot;type 7&quot;), so the result matches 
 <code>quantile(Vector(input), p)
-</code> exactly. For a sparse 
+</code> exactly. As in 
+<code>quantile
+</code>, a 
+<code>NaN
+</code> value is an error. For a sparse 
 <code>vector
 </code> (or each sparse column slice of a column-major sparse 
 <code>matrix
@@ -694,13 +698,19 @@ sparse_quantile(
 <code>matrix
 </code> (without 
 <code>dims
-</code>), no allocation is performed. The required 
+</code>), the values are copied only into it. The required 
 <code>scratch
 </code> length is 
 <code>nnz(input)
 </code> for sparse data and 
 <code>length(input)
 </code> for dense data. A 
+<code>scratch
+</code> for a whole 
+<code>matrix
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitVector
+</code>), since its columns are copied into it in parallel. A 
 <code>scratch
 </code> can&#39;t be given with 
 <code>dims
@@ -720,6 +730,10 @@ sparse_quantile(
 <code>matrix
 </code>, the iteration is parallelized. The columns (
 <code>dims = Rows
+</code>, or all the values of the 
+<code>matrix
+</code> without 
+<code>dims
 </code>) are read via 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
 <code>parallel_foreach_column_wo_rng
@@ -733,6 +747,8 @@ sparse_quantile(
 <code>flip
 </code>
 </a> of the 
+<code>matrix
+</code>, as are all the values of a row-major 
 <code>matrix
 </code>. Operating against the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.major_axis">
@@ -1008,7 +1024,9 @@ sparse_var(
 <code>(n_zero, 0, 0)
 </code> using the standard pairwise variance combiner. This is 
 <code>O(nnz)
-</code> for sparse inputs, numerically stable, and allocation-free apart from the result vector. No 
+</code> for sparse inputs, numerically stable, and allocates only the result vector (without 
+<code>dims
+</code>, a count, mean and sum of squares per column instead). No 
 <code>scratch
 </code> buffer is needed.
 </p>
@@ -1016,6 +1034,10 @@ sparse_var(
 <code>matrix
 </code>, the iteration is parallelized. The columns (
 <code>dims = Rows
+</code>, or all the values of the 
+<code>matrix
+</code> without 
+<code>dims
 </code>) are read via 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
 <code>parallel_foreach_column_wo_rng
@@ -1030,7 +1052,11 @@ sparse_var(
 </code>
 </a> of the 
 <code>matrix
-</code>. Operating against the 
+</code>, as are all the values of a row-major 
+<code>matrix
+</code>. Without 
+<code>dims
+</code>, the statistics of the columns are merged in their order, so the result doesn&#39;t depend on the number of threads. Operating against the 
 <a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.major_axis">
 <code>major_axis
 </code>
