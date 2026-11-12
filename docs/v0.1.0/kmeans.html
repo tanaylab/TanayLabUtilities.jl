@@ -271,6 +271,10 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 </pre>
 <p>Pre-allocate buffers for allocation-free K-Means computation. Create a smaller view sharing the storage with 
 <code>KMeansBuffers(buffers; n_dims, k, n_points)
+</code>. The centers and the costs are of type 
+<code>T
+</code>; the sums of the centers are 
+<code>Float64
 </code>.
 </p>
 </div>
@@ -307,7 +311,9 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>nclusters
 </code>, 
 <code>totalcost
-</code>) without allocating.
+</code>) without allocating. The total cost is 
+<code>Float64
+</code>.
 </p>
 </div>
 </section>
@@ -389,9 +395,17 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>buffers
 </code> are specified, run allocation-free code. Seeding is restricted to 
 <code>:kmpp
-</code>. Implementation is otherwise identical to 
+</code>. Implementation is otherwise the same as 
 <code>Clustering.kmeans!
-</code>.
+</code>, except that with 
+<code>buffers
+</code>, the distances, the total cost and the sums of the centers are summed in 
+<code>Float64
+</code> (the costs and the centers keep the type of the 
+<code>centers
+</code>, and the total cost is 
+<code>Float64
+</code>).
 </p>
 <p>The 
 <code>buffers

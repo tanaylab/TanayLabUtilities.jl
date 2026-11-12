@@ -79,6 +79,59 @@ nested_test("kmeans") do
         end
     end
 
+    nested_test("float32 points") do
+        nested_test("costs are summed in float64") do
+            n_dims = 20_000
+            points = 1000.0f0 .+ randn(Random.Xoshiro(2), Float32, n_dims, 20)
+            buffers = KMeansBuffers{Float32}(; n_dims, max_k = 2, n_points = 20)
+            result = kmeans_in_buffers(points, 2; buffers, rng = Random.Xoshiro(1))
+            expected_costs = [
+                sum((Float64.(result.centers[:, result.assignments[point]]) .- Float64.(points[:, point])) .^ 2) for
+                point in 1:20
+            ]
+            @test result.costs isa AbstractVector{Float32}
+            @test all(abs.(result.costs .- Float32.(expected_costs)) .<= eps.(Float32.(expected_costs)))
+            @test result.totalcost isa Float64
+            @test result.totalcost ≈ sum(Float64, result.costs) rtol = 1e-12
+        end
+
+        nested_test("centers are summed in float64") do
+            n_points = 1_000_000
+            points = Float32[fill(1000.1f0, 1, n_points) fill(2000.3f0, 1, n_points)]
+            points .+= 0.01f0 .* randn(Random.Xoshiro(3), Float32, 1, 2 * n_points)
+            buffers = KMeansBuffers{Float32}(; n_dims = 1, max_k = 2, n_points = 2 * n_points)
+            result = kmeans_in_buffers!(points, Float32[1000.0 2000.0]; buffers, rng = Random.Xoshiro(1))
+            expected_centers =
+                [sum(Float64, points[1, 1:n_points]) sum(Float64, points[1, (n_points + 1):end])] ./ n_points
+            @test result.centers ≈ expected_centers rtol = 1e-7
+        end
+
+        nested_test("ties go to the first center") do
+            points = Float32[0 2 1; 0 0 5]
+            buffers = KMeansBuffers{Float32}(; n_dims = 2, max_k = 2, n_points = 3)
+            result = kmeans_in_buffers!(points, Float32[0 2; 0 0]; buffers, maxiter = 1, rng = Random.Xoshiro(1))
+            @test result.assignments[3] == 1
+        end
+
+        nested_test("non-finite values are errors") do
+            buffers = KMeansBuffers{Float32}(; n_dims = 2, max_k = 2, n_points = 3)
+            for bad_value in (NaN32, Inf32)
+                @test_throws "non-finite k-means point: 2" kmeans_in_buffers!(
+                    Float32[0 bad_value 1; 0 0 5],
+                    Float32[0 2; 0 0];
+                    buffers,
+                    rng = Random.Xoshiro(1),
+                )
+                @test_throws "non-finite k-means centers" kmeans_in_buffers!(
+                    Float32[0 2 1; 0 0 5],
+                    Float32[0 bad_value; 0 0];
+                    buffers,
+                    rng = Random.Xoshiro(1),
+                )
+            end
+        end
+    end
+
     nested_test("kmeans_in_rounds") do
         nested_test("default") do
             result = kmeans_in_rounds(values_of_points, 2; rounds = 3, rng = Random.Xoshiro(1))

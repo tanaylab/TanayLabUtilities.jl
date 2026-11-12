@@ -28,8 +28,9 @@ using ..Types
 
 import Random.default_rng
 
+# The squared distance of each column of `X` from the vector `v`, summed in `Float64`.
 function _sq_euclidean_colwise!(
-    ds::AbstractVector{<:AbstractFloat},
+    ds::AbstractVector{Float64},
     X::AbstractMatrix{<:Real},
     v::AbstractVector{<:Real},
 )::Nothing
@@ -39,9 +40,9 @@ function _sq_euclidean_colwise!(
     @check_turbo_matrix(X)
     @check_turbo_vector(v)
     @turbo for j in 1:n
-        s = zero(eltype(ds))
+        s = 0.0
         for l in 1:d
-            diff = X[l, j] - v[l]
+            diff = Float64(X[l, j] - v[l])
             s += diff * diff
         end
         ds[j] = s
@@ -54,33 +55,38 @@ end
     KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::Integer) where {T <: AbstractFloat}
 
 Pre-allocate buffers for allocation-free K-Means computation. Create a smaller view sharing the storage with
-`KMeansBuffers(buffers; n_dims, k, n_points)`.
+`KMeansBuffers(buffers; n_dims, k, n_points)`. The centers and the costs are of type `T`; the sums of the centers are
+`Float64`.
 """
 struct KMeansBuffers{T <: AbstractFloat}
-    centers::AbstractMatrix{T}         # d × k: working copy of centers
-    assignments::AbstractVector{Int}   # n: point-to-cluster assignments
-    costs::AbstractVector{T}           # n: assignment costs
-    counts::AbstractVector{Int}        # k: points per cluster
-    wcounts::AbstractVector{Int}       # k: weighted counts (Int for unweighted)
-    to_update::AbstractVector{Bool}    # k: which centers need update
-    unused::Vector{Int}                # <=k: clusters with no points (dynamic)
-    ds::AbstractVector{T}              # n: scratch (repick / seed mincosts)
-    tcosts::AbstractVector{T}          # n: scratch (repick / seed tmpcosts)
-    seed_indices::AbstractVector{Int}  # k: seed point indices for kmpp
+    centers::AbstractMatrix{T}               # d × k: working copy of centers
+    flipped_centers::AbstractMatrix{T}       # k × d: the centers, for computing the distances to them
+    center_sums::AbstractMatrix{Float64}     # d × k: the sums of the points of each center
+    assignments::AbstractVector{Int}         # n: point-to-cluster assignments
+    costs::AbstractVector{T}                 # n: assignment costs
+    counts::AbstractVector{Int}              # k: points per cluster
+    wcounts::AbstractVector{Int}             # k: weighted counts (Int for unweighted)
+    to_update::AbstractVector{Bool}          # k: which centers need update
+    unused::Vector{Int}                      # <=k: clusters with no points (dynamic)
+    ds::AbstractVector{Float64}              # n: scratch (repick / seed mincosts)
+    tcosts::AbstractVector{Float64}          # n: scratch (repick / seed tmpcosts)
+    seed_indices::AbstractVector{Int}        # k: seed point indices for kmpp
 end
 
 function KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
-        Matrix{T}(undef, n_dims, max_k),    # centers
-        Vector{Int}(undef, n_points),       # assignments
-        Vector{T}(undef, n_points),         # costs
-        Vector{Int}(undef, max_k),          # counts
-        Vector{Int}(undef, max_k),          # wcounts
-        Vector{Bool}(undef, max_k),         # to_update
-        sizehint!(Vector{Int}(), max_k),    # unused
-        Vector{T}(undef, n_points),         # ds
-        Vector{T}(undef, n_points),         # tcosts
-        Vector{Int}(undef, max_k),          # seed_indices
+        Matrix{T}(undef, n_dims, max_k),          # centers
+        Matrix{T}(undef, max_k, n_dims),          # flipped_centers
+        Matrix{Float64}(undef, n_dims, max_k),    # center_sums
+        Vector{Int}(undef, n_points),             # assignments
+        Vector{T}(undef, n_points),               # costs
+        Vector{Int}(undef, max_k),                # counts
+        Vector{Int}(undef, max_k),                # wcounts
+        Vector{Bool}(undef, max_k),               # to_update
+        sizehint!(Vector{Int}(), max_k),          # unused
+        Vector{Float64}(undef, n_points),         # ds
+        Vector{Float64}(undef, n_points),         # tcosts
+        Vector{Int}(undef, max_k),                # seed_indices
     )
 end
 
@@ -91,16 +97,18 @@ function KMeansBuffers(
     n_points::Integer,
 ) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
-        @view(buffers.centers[1:n_dims, 1:k]),   # centers
-        @view(buffers.assignments[1:n_points]),  # assignments
-        @view(buffers.costs[1:n_points]),        # costs
-        @view(buffers.counts[1:k]),              # counts
-        @view(buffers.wcounts[1:k]),             # wcounts
-        @view(buffers.to_update[1:k]),           # to_update
-        buffers.unused,                          # unused (shared)
-        @view(buffers.ds[1:n_points]),           # ds
-        @view(buffers.tcosts[1:n_points]),       # tcosts
-        @view(buffers.seed_indices[1:k]),        # seed_indices
+        @view(buffers.centers[1:n_dims, 1:k]),          # centers
+        @view(buffers.flipped_centers[1:k, 1:n_dims]),  # flipped_centers
+        @view(buffers.center_sums[1:n_dims, 1:k]),      # center_sums
+        @view(buffers.assignments[1:n_points]),         # assignments
+        @view(buffers.costs[1:n_points]),               # costs
+        @view(buffers.counts[1:k]),                     # counts
+        @view(buffers.wcounts[1:k]),                    # wcounts
+        @view(buffers.to_update[1:k]),                  # to_update
+        buffers.unused,                                 # unused (shared)
+        @view(buffers.ds[1:n_points]),                  # ds
+        @view(buffers.tcosts[1:n_points]),              # tcosts
+        @view(buffers.seed_indices[1:k]),               # seed_indices
     )
 end
 
@@ -108,7 +116,7 @@ end
     KmeansResultView
 
 A view into `KMeansBuffers` that provides the same accessor interface as `Clustering.KmeansResult`
-(`assignments`, `counts`, `wcounts`, `nclusters`, `totalcost`) without allocating.
+(`assignments`, `counts`, `wcounts`, `nclusters`, `totalcost`) without allocating. The total cost is `Float64`.
 """
 struct KmeansResultView{T <: AbstractFloat}
     centers::AbstractMatrix{T}
@@ -116,7 +124,7 @@ struct KmeansResultView{T <: AbstractFloat}
     costs::AbstractVector{T}
     counts::AbstractVector{Int}
     wcounts::AbstractVector{Int}
-    totalcost::T
+    totalcost::Float64
     iterations::Int
     converged::Bool
 end
@@ -138,7 +146,9 @@ Clustering.nclusters(r::KmeansResultView) = length(r.counts)
     )::Union{KmeansResult, KmeansResultView}
 
 Same as `kmeans!`, but if `buffers` are specified, run allocation-free code. Seeding is restricted to `:kmpp`.
-Implementation is otherwise identical to `Clustering.kmeans!`.
+Implementation is otherwise the same as `Clustering.kmeans!`, except that with `buffers`, the distances, the total cost
+and the sums of the centers are summed in `Float64` (the costs and the centers keep the type of the `centers`, and the
+total cost is `Float64`).
 
 The `buffers` must have room for at least the dimensions and points of `X` and the clusters of `centers`. Only the
 part of them that fits these sizes is used.
@@ -176,14 +186,14 @@ part of them that fits these sizes is used.
             buffers.costs,
             buffers.counts,
             buffers.wcounts,
-            zero(eltype(centers)),
+            0.0,
             0,
             true,
         )
     end
 
     if k == 1
-        mean!(centers, X)  # NOLINT
+        _mean_center!(centers, buffers.center_sums, X)
     end
 
     return _kmeans_buffered!(X, centers, buffers, Int(maxiter), Float64(tol), rng)
@@ -300,8 +310,22 @@ function _kmeans_buffered!(
 
     dist_scratch = buffers.tcosts
 
-    _update_assignments!(centers, X, assignments, costs, counts, to_update, unused, dist_scratch; is_init = true)
-    objv = sum(costs)
+    flipped_centers = buffers.flipped_centers
+    center_sums = buffers.center_sums
+
+    _update_assignments!(
+        centers,
+        flipped_centers,
+        X,
+        assignments,
+        costs,
+        counts,
+        to_update,
+        unused,
+        dist_scratch;
+        is_init = true,
+    )
+    objv = sum(Float64, costs)
 
     t = 0
     converged = false
@@ -309,7 +333,7 @@ function _kmeans_buffered!(
     while !converged && t < maxiter
         t += 1
 
-        _update_centers!(X, assignments, to_update, centers, wcounts)
+        _update_centers!(X, assignments, to_update, centers, center_sums, wcounts)
 
         if !isempty(unused)
             _repick_unused_centers!(centers, unused, X, costs, buffers.ds, buffers.tcosts, rng)
@@ -318,10 +342,21 @@ function _kmeans_buffered!(
             end
         end
 
-        _update_assignments!(centers, X, assignments, costs, counts, to_update, unused, dist_scratch; is_init = false)
+        _update_assignments!(
+            centers,
+            flipped_centers,
+            X,
+            assignments,
+            costs,
+            counts,
+            to_update,
+            unused,
+            dist_scratch;
+            is_init = false,
+        )
 
         prev_objv = objv
-        objv = sum(costs)
+        objv = sum(Float64, costs)
         objv_change = objv - prev_objv
 
         if (k == 1) || (abs(objv_change) < tol)
@@ -334,47 +369,51 @@ end
 
 function _update_assignments!(
     centers::AbstractMatrix{<:AbstractFloat},
+    flipped_centers::AbstractMatrix{<:AbstractFloat},
     X::AbstractMatrix{<:Real},
     assignments::AbstractVector{Int},
     costs::AbstractVector{<:AbstractFloat},
     counts::AbstractVector{Int},
     to_update::AbstractVector{Bool},
     unused::Vector{Int},
-    dist_scratch::AbstractVector{<:AbstractFloat};
+    dist_scratch::AbstractVector{Float64};
     is_init::Bool,
 )::Nothing
     d = size(X, 1)
     n = size(X, 2)
     k = size(centers, 2)
-    T = eltype(costs)
 
     fill!(counts, 0)
     empty!(unused)
     fill!(to_update, is_init)
 
-    @check_turbo_matrix(centers)
+    # The distances are computed from a copy of the centers whose rows are the centers, so the loop across the centers
+    # reads contiguous memory.
+    relayout!(flip(flipped_centers), centers)
+    @assert all(isfinite, flipped_centers) "non-finite k-means centers"
+
+    @check_turbo_matrix(flipped_centers)
     @check_turbo_matrix(X)
     @check_turbo_vector(dist_scratch)
     @inbounds for j in 1:n
-        # Compute squared distances to all k centers, vectorized across i
         @turbo for i in 1:k
-            s = zero(T)
+            s = 0.0
             for l in 1:d
-                diff = centers[l, i] - X[l, j]
+                diff = Float64(flipped_centers[i, l] - X[l, j])
                 s += diff * diff
             end
             dist_scratch[i] = s
         end
 
-        # Scalar argmin over k centers
-        min_cost = dist_scratch[1]
+        # The first center at the minimal distance.
+        min_cost = Inf
+        @turbo for i in 1:k  # NOJET
+            min_cost = min(min_cost, dist_scratch[i])
+        end
+        @assert isfinite(min_cost) "non-finite k-means point: $(j)"
         min_a = 1
-        for i in 2:k
-            c = dist_scratch[i]
-            if c < min_cost
-                min_cost = c
-                min_a = i
-            end
+        while dist_scratch[min_a] != min_cost
+            min_a += 1
         end
 
         if !is_init
@@ -404,6 +443,7 @@ function _update_centers!(
     assignments::AbstractVector{Int},
     to_update::AbstractVector{Bool},
     centers::AbstractMatrix{<:AbstractFloat},
+    center_sums::AbstractMatrix{Float64},
     wcounts::AbstractVector{Int},
 )::Nothing
     d, n = size(X)
@@ -413,7 +453,7 @@ function _update_centers!(
         if to_update[j]
             wcounts[j] = 0
             for i in 1:d
-                centers[i, j] = zero(eltype(centers))
+                center_sums[i, j] = 0.0
             end
         end
     end
@@ -422,7 +462,7 @@ function _update_centers!(
         cj = assignments[j]
         if to_update[cj]
             for i in 1:d
-                centers[i, cj] += X[i, j]
+                center_sums[i, cj] += X[i, j]
             end
             wcounts[cj] += 1
         end
@@ -431,13 +471,33 @@ function _update_centers!(
     @inbounds for j in 1:k
         if to_update[j]
             cj = wcounts[j]
-            inv_cj = one(eltype(centers)) / cj
             for i in 1:d
-                centers[i, j] *= inv_cj
+                centers[i, j] = center_sums[i, j] / cj
             end
         end
     end
 
+    return nothing
+end
+
+# Set the single center to the mean of all the points of `X`, summed in `Float64`.
+function _mean_center!(
+    centers::AbstractMatrix{<:AbstractFloat},
+    center_sums::AbstractMatrix{Float64},
+    X::AbstractMatrix{<:Real},
+)::Nothing
+    d, n = size(X)
+    @inbounds for i in 1:d
+        center_sums[i, 1] = 0.0
+    end
+    @inbounds for j in 1:n
+        for i in 1:d
+            center_sums[i, 1] += X[i, j]
+        end
+    end
+    @inbounds for i in 1:d
+        centers[i, 1] = center_sums[i, 1] / n
+    end
     return nothing
 end
 
@@ -601,7 +661,7 @@ function kmeans_in_rounds_parallel(
     best_costs = Vector{T}(undef, n_points)
     best_counts = Vector{Int}(undef, k)
     best_wcounts = Vector{Int}(undef, k)
-    best_totalcost = Ref(zero(T))
+    best_totalcost = Ref(0.0)
     best_iterations = Ref(0)
     is_best_converged = Ref(false)
     best_key = Ref((typemax(Int), typemax(Float64), typemax(Int)))
