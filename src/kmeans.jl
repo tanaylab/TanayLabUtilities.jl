@@ -60,9 +60,10 @@ Pre-allocate buffers for allocation-free K-Means computation. Create a smaller v
 """
 struct KMeansBuffers{T <: AbstractFloat}
     centers::AbstractMatrix{T}               # d × k: working copy of centers
-    flipped_centers::AbstractMatrix{T}       # k × d: the centers, for computing the distances to them
+    flipped_points::AbstractMatrix{T}        # n × d: the points, for computing their distances to the centers
     center_sums::AbstractMatrix{Float64}     # d × k: the sums of the points of each center
     assignments::AbstractVector{Int}         # n: point-to-cluster assignments
+    nearest_centers::AbstractVector{Int}     # n: scratch (the nearest center to each point so far)
     costs::AbstractVector{T}                 # n: assignment costs
     counts::AbstractVector{Int}              # k: points per cluster
     wcounts::AbstractVector{Int}             # k: weighted counts (Int for unweighted)
@@ -76,9 +77,10 @@ end
 function KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
         Matrix{T}(undef, n_dims, max_k),          # centers
-        Matrix{T}(undef, max_k, n_dims),          # flipped_centers
+        Matrix{T}(undef, n_points, n_dims),       # flipped_points
         Matrix{Float64}(undef, n_dims, max_k),    # center_sums
         Vector{Int}(undef, n_points),             # assignments
+        Vector{Int}(undef, n_points),             # nearest_centers
         Vector{T}(undef, n_points),               # costs
         Vector{Int}(undef, max_k),                # counts
         Vector{Int}(undef, max_k),                # wcounts
@@ -97,10 +99,11 @@ function KMeansBuffers(
     n_points::Integer,
 ) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
-        @view(buffers.centers[1:n_dims, 1:k]),          # centers
-        @view(buffers.flipped_centers[1:k, 1:n_dims]),  # flipped_centers
-        @view(buffers.center_sums[1:n_dims, 1:k]),      # center_sums
-        @view(buffers.assignments[1:n_points]),         # assignments
+        @view(buffers.centers[1:n_dims, 1:k]),                # centers
+        @view(buffers.flipped_points[1:n_points, 1:n_dims]),  # flipped_points
+        @view(buffers.center_sums[1:n_dims, 1:k]),            # center_sums
+        @view(buffers.assignments[1:n_points]),               # assignments
+        @view(buffers.nearest_centers[1:n_points]),           # nearest_centers
         @view(buffers.costs[1:n_points]),               # costs
         @view(buffers.counts[1:k]),                     # counts
         @view(buffers.wcounts[1:k]),                    # wcounts
@@ -308,21 +311,25 @@ function _kmeans_buffered!(
     to_update = buffers.to_update
     unused = buffers.unused
 
-    dist_scratch = buffers.tcosts
-
-    flipped_centers = buffers.flipped_centers
     center_sums = buffers.center_sums
+    nearest_centers = buffers.nearest_centers
+    nearest_distances = buffers.ds
+
+    # The distances are computed from a copy of the points whose rows are the points, so the loop across the points
+    # reads contiguous memory.
+    flipped_points = buffers.flipped_points
+    relayout!(flip(flipped_points), X)
 
     _update_assignments!(
         centers,
-        flipped_centers,
-        X,
+        flipped_points,
         assignments,
         costs,
         counts,
         to_update,
         unused,
-        dist_scratch;
+        nearest_centers,
+        nearest_distances;
         is_init = true,
     )
     objv = sum(Float64, costs)
@@ -344,14 +351,14 @@ function _kmeans_buffered!(
 
         _update_assignments!(
             centers,
-            flipped_centers,
-            X,
+            flipped_points,
             assignments,
             costs,
             counts,
             to_update,
             unused,
-            dist_scratch;
+            nearest_centers,
+            nearest_distances;
             is_init = false,
         )
 
@@ -367,54 +374,59 @@ function _kmeans_buffered!(
     return KmeansResultView(centers, assignments, costs, counts, wcounts, objv, t, converged)
 end
 
+# The number of points whose distances to each center are computed together, so their rows of the flipped points stay
+# in the L1 cache while the centers pass over them.
+const ASSIGNMENT_TILE_SIZE = 256
+
 function _update_assignments!(
     centers::AbstractMatrix{<:AbstractFloat},
-    flipped_centers::AbstractMatrix{<:AbstractFloat},
-    X::AbstractMatrix{<:Real},
+    flipped_points::AbstractMatrix{<:Real},
     assignments::AbstractVector{Int},
     costs::AbstractVector{<:AbstractFloat},
     counts::AbstractVector{Int},
     to_update::AbstractVector{Bool},
     unused::Vector{Int},
-    dist_scratch::AbstractVector{Float64};
+    nearest_centers::AbstractVector{Int},
+    nearest_distances::AbstractVector{Float64};
     is_init::Bool,
 )::Nothing
-    d = size(X, 1)
-    n = size(X, 2)
+    n, d = size(flipped_points)
     k = size(centers, 2)
 
     fill!(counts, 0)
     empty!(unused)
     fill!(to_update, is_init)
 
-    # The distances are computed from a copy of the centers whose rows are the centers, so the loop across the centers
-    # reads contiguous memory.
-    relayout!(flip(flipped_centers), centers)
-    @assert all(isfinite, flipped_centers) "non-finite k-means centers"
+    @assert all(isfinite, centers) "non-finite k-means centers"
 
-    @check_turbo_matrix(flipped_centers)
-    @check_turbo_matrix(X)
-    @check_turbo_vector(dist_scratch)
-    @inbounds for j in 1:n
-        @turbo for i in 1:k
-            s = 0.0
-            for l in 1:d
-                diff = Float64(flipped_centers[i, l] - X[l, j])
-                s += diff * diff
+    # Each point keeps the first center at its minimal distance. A non-finite point has no finite distance, so it
+    # keeps none.
+    fill!(nearest_centers, 0)
+    fill!(nearest_distances, Inf)
+    @check_turbo_matrix(centers)
+    @check_turbo_matrix(flipped_points)
+    @check_turbo_vector(nearest_centers)
+    @check_turbo_vector(nearest_distances)
+    for first_point in 1:ASSIGNMENT_TILE_SIZE:n
+        last_point = min(first_point + ASSIGNMENT_TILE_SIZE - 1, n)
+        for i in 1:k
+            @turbo for j in first_point:last_point
+                s = 0.0
+                for l in 1:d
+                    diff = Float64(flipped_points[j, l] - centers[l, i])
+                    s += diff * diff
+                end
+                is_closer = s < nearest_distances[j]
+                nearest_distances[j] = ifelse(is_closer, s, nearest_distances[j])
+                nearest_centers[j] = ifelse(is_closer, i, nearest_centers[j])
             end
-            dist_scratch[i] = s
         end
+    end
 
-        # The first center at the minimal distance.
-        min_cost = Inf
-        @turbo for i in 1:k  # NOJET
-            min_cost = min(min_cost, dist_scratch[i])
-        end
-        @assert isfinite(min_cost) "non-finite k-means point: $(j)"
-        min_a = 1
-        while dist_scratch[min_a] != min_cost
-            min_a += 1
-        end
+    @inbounds for j in 1:n
+        min_a = nearest_centers[j]
+        @assert min_a > 0 "non-finite k-means point: $(j)"
+        min_cost = nearest_distances[j]
 
         if !is_init
             pa = assignments[j]
