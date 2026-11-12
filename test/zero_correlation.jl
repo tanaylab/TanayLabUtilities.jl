@@ -53,6 +53,120 @@ nested_test("zero_correlation") do
         @test zero_cor_between_vectors(left_vector, right_vector) ≈ expected_correlation atol = 1e-7
     end
 
+    nested_test("matrix columns of many float32 values are precise") do
+        n_values = 200_000
+        is_expressed_per_value = rand(n_values) .< 0.05
+        first_column = log2.(is_expressed_per_value .* rand(Float32, n_values) .+ 1.0f-5)
+        matrix =
+            hcat(first_column, 0.7f0 .* first_column .+ 0.3f0 .* randn(Float32, n_values), randn(Float32, n_values))
+        expected_correlations = cor(Float64.(matrix))
+        @test zero_cor_between_matrix_columns(matrix) ≈ expected_correlations atol = 1e-7
+        @test zero_cor_between_matrices_columns(matrix, matrix) ≈ expected_correlations atol = 1e-7
+    end
+
+    nested_test("matrix columns don't depend on the BLAS threads") do
+        left_matrix = randn(Random.Xoshiro(1), Float32, 700, 200)
+        right_matrix = randn(Random.Xoshiro(2), Float32, 700, 300)
+        n_blas_threads = LinearAlgebra.BLAS.get_num_threads()
+        try
+            LinearAlgebra.BLAS.set_num_threads(1)
+            one_thread_correlations = zero_cor_between_matrix_columns(right_matrix)
+            one_thread_cross_correlations = zero_cor_between_matrices_columns(left_matrix, right_matrix)
+            LinearAlgebra.BLAS.set_num_threads(4)
+            @test zero_cor_between_matrix_columns(right_matrix) == one_thread_correlations
+            @test zero_cor_between_matrices_columns(left_matrix, right_matrix) == one_thread_cross_correlations
+        finally
+            LinearAlgebra.BLAS.set_num_threads(n_blas_threads)
+        end
+    end
+
+    nested_test("matrix columns of views, sparse and lazy matrices") do
+        matrix = randn(Random.Xoshiro(3), Float32, 300, 40)
+        rows = collect(1:2:300)
+        columns = [3, 1, 7, 20, 40, 2]
+
+        nested_test("views") do
+            @test zero_cor_between_matrices_columns(view(matrix, rows, 1:10), view(matrix, rows, columns)) ≈
+                  zero_cor_between_matrices_columns(matrix[rows, 1:10], matrix[rows, columns])
+            @test zero_cor_between_matrix_columns(view(matrix, rows, columns)) ≈
+                  zero_cor_between_matrix_columns(matrix[rows, columns])
+            @test zero_cor_between_matrix_columns(view(matrix, 51:250, columns)) ≈
+                  zero_cor_between_matrix_columns(matrix[51:250, columns])
+        end
+
+        # With more than 256 columns, the correlations of a matrix with itself read each column once per block.
+        sparse_matrix = sprand(Random.Xoshiro(4), Float32, 300, 300, 0.1)
+        dense_matrix = Matrix(sparse_matrix)
+
+        nested_test("sparse") do
+            @test zero_cor_between_matrices_columns(dense_matrix[:, 1:40], sparse_matrix) ≈
+                  zero_cor_between_matrices_columns(dense_matrix[:, 1:40], dense_matrix)
+            @test zero_cor_between_matrix_columns(sparse_matrix[:, 1:40]) ≈
+                  zero_cor_between_matrix_columns(dense_matrix[:, 1:40])
+            @test_throws "materializing a matrix for its correlations" zero_cor_between_matrix_columns(sparse_matrix)
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                @test zero_cor_between_matrix_columns(sparse_matrix) ≈ zero_cor_between_matrix_columns(dense_matrix)
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
+
+        nested_test("lazy") do
+            values = Float64.(dense_matrix)
+            lazy_matrix = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            @test zero_cor_between_matrices_columns(values[:, 1:40], lazy_matrix) ≈
+                  zero_cor_between_matrices_columns(values[:, 1:40], values)
+            @test_throws "materializing a matrix for its correlations" zero_cor_between_matrix_columns(lazy_matrix)
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                @test zero_cor_between_matrix_columns(lazy_matrix) ≈ zero_cor_between_matrix_columns(values)
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
+
+        nested_test("row-major") do
+            row_major_matrix = transpose(Matrix(transpose(matrix)))
+            @test_throws "inefficient" zero_cor_between_matrices_columns(matrix, row_major_matrix)
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                @test zero_cor_between_matrices_columns(matrix, row_major_matrix) ≈
+                      zero_cor_between_matrices_columns(matrix, matrix)
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
+    end
+
+    nested_test("matrix columns with buffers don't allocate") do
+        left_matrix = randn(Random.Xoshiro(5), Float32, 261, 186)
+        right_matrix = randn(Random.Xoshiro(6), Float32, 261, 1_000)
+        buffers = ZeroCorrelationBuffers(; n_rows = 261, n_left_columns = 186, n_right_columns = 1_000)
+        cross_result = Matrix{Float32}(undef, 186, 1_000)
+        zero_cor_between_matrices_columns(left_matrix, right_matrix; result = cross_result, buffers)
+        @test @allocated(
+            zero_cor_between_matrices_columns(left_matrix, right_matrix; result = cross_result, buffers)
+        ) == 0
+        @test cross_result ≈ zero_cor_between_matrices_columns(left_matrix, right_matrix)
+
+        square_buffers = ZeroCorrelationBuffers(; n_rows = 261, n_left_columns = 186, n_right_columns = 186)
+        square_result = Matrix{Float32}(undef, 186, 186)
+        zero_cor_between_matrix_columns(left_matrix; result = square_result, buffers = square_buffers)
+        @test @allocated(
+            zero_cor_between_matrix_columns(left_matrix; result = square_result, buffers = square_buffers)
+        ) == 0
+        @test square_result ≈ zero_cor_between_matrix_columns(left_matrix)
+
+        wide_matrix = randn(Random.Xoshiro(7), Float32, 261, 300)
+        wide_buffers = ZeroCorrelationBuffers(; n_rows = 261, n_left_columns = 300, n_right_columns = 300)
+        wide_result = Matrix{Float32}(undef, 300, 300)
+        zero_cor_between_matrix_columns(wide_matrix; result = wide_result, buffers = wide_buffers)
+        @test @allocated(zero_cor_between_matrix_columns(wide_matrix; result = wide_result, buffers = wide_buffers)) ==
+              0
+        @test wide_result == zero_cor_between_matrix_columns(wide_matrix)
+    end
+
     # BLAS sums a matrix-vector product differently for each number of its threads.
     nested_test("vector and matrix columns don't depend on the BLAS threads") do
         left_vector = randn(Random.Xoshiro(1), Float32, 2_000)

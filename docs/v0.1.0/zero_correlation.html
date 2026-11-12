@@ -270,8 +270,7 @@
 <code class="language-julia hljs">zero_cor_between_matrix_columns(
     matrix::AbstractMatrix{&lt;:Real};
     result::Maybe{AbstractMatrix{&lt;:AbstractFloat}} = nothing,
-    scratch_matrix::Maybe{AbstractMatrix{&lt;:AbstractFloat}} = nothing,
-    scratch_column::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    buffers::Maybe{ZeroCorrelationBuffers} = nothing,
 )::AbstractMatrix{&lt;:AbstractFloat}
 </code>
 </pre>
@@ -279,9 +278,31 @@
 <code>cor
 </code>, except that undefined cases return 0.0 instead of NaN. In addition, unlike 
 <code>cor
-</code>, this doesn&#39;t set entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all correlations with such vectors to zero, even with themselves. This does zero allocations if the optional parameters are provided.
+</code>, this doesn&#39;t set entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all correlations with such vectors to zero, even with themselves.
 </p>
-<p>This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs one thread, so results that don&#39;t depend on the number of threads need this to be called outside parallel loops.
+<p>The sums are in 
+<code>Float64
+</code>, and the result doesn&#39;t depend on the number of threads. The result is computed in blocks of columns, each by a BLAS product of 
+<code>Float64
+</code> panels, so the 
+<code>matrix
+</code> is never copied whole. A 
+<code>matrix
+</code> of at most 256 columns is read once. A wider one is read once per block, so if it is costly to read again (sparse, lazy, row-major or without a layout), it is first copied into plain dense storage, which invokes the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
+<code>GLOBAL_INEFFICIENT_ACTION_HANDLER
+</code>
+</a>.
+</p>
+<p>Without 
+<code>buffers
+</code>, the blocks are computed in parallel, each by a single BLAS thread. Given 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers">
+<code>ZeroCorrelationBuffers
+</code>
+</a> and a 
+<code>result
+</code>, this allocates nothing and runs in the calling task only (e.g. in an iteration of a parallel loop, where BLAS runs a single thread).
 </p>
 <pre>
 <code class="language-julia hljs">m = [1 2 3 4; 1 3 2 5];
@@ -317,18 +338,33 @@ zero_cor_between_matrix_columns(m)
     left_matrix::AbstractMatrix{&lt;:Real},
     right_matrix::AbstractMatrix{&lt;:Real};
     result::Maybe{AbstractMatrix{&lt;:AbstractFloat}} = nothing,
-    left_scratch_matrix::Maybe{AbstractMatrix{&lt;:AbstractFloat}} = nothing,
-    right_scratch_matrix::Maybe{AbstractMatrix{&lt;:AbstractFloat}} = nothing,
-    left_scratch_row::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
-    right_scratch_row::Maybe{AbstractVector{&lt;:AbstractFloat}} = nothing,
+    buffers::Maybe{ZeroCorrelationBuffers} = nothing,
 )::AbstractMatrix{&lt;:AbstractFloat}
 </code>
 </pre>
 <p>Same as 
 <code>cor
-</code>, except that undefined cases return 0.0 instead of NaN. This does zero allocations if the optional parameters are provided.
+</code>, except that undefined cases return 0.0 instead of NaN.
 </p>
-<p>This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs one thread, so results that don&#39;t depend on the number of threads need this to be called outside parallel loops.
+<p>The sums are in 
+<code>Float64
+</code>, and the result doesn&#39;t depend on the number of threads. The result is computed in blocks of columns, each by a BLAS product of 
+<code>Float64
+</code> panels, so neither matrix is copied whole. If one of the matrices has at most 256 columns, each value of both is read once, so either may be a view, sparse or lazy. Otherwise, the columns of one matrix are read once per block, so if it is costly to read again (sparse, lazy, row-major or without a layout), it is first copied into plain dense storage, which invokes the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
+<code>GLOBAL_INEFFICIENT_ACTION_HANDLER
+</code>
+</a>.
+</p>
+<p>Without 
+<code>buffers
+</code>, the blocks are computed in parallel, each by a single BLAS thread. Given 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers">
+<code>ZeroCorrelationBuffers
+</code>
+</a> and a 
+<code>result
+</code>, this allocates nothing and runs in the calling task only (e.g. in an iteration of a parallel loop, where BLAS runs a single thread).
 </p>
 <pre>
 <code class="language-julia hljs">m = [1 2 3 4; 1 3 2 5];
@@ -344,6 +380,50 @@ zero_cor_between_matrices_columns(m, n)
  0.0   1.0  -1.0
 </code>
 </pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers">
+<a class="docstring-binding" href="#TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers">
+<code>TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers
+</code>
+</a> — 
+<span class="docstring-category">Type
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">ZeroCorrelationBuffers(; n_rows::Integer, n_left_columns::Integer, n_right_columns::Integer)
+</code>
+</pre>
+<p>Pre-allocated buffers for 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.zero_cor_between_matrices_columns">
+<code>zero_cor_between_matrices_columns
+</code>
+</a> of matrices of at most 
+<code>n_rows
+</code>, with 
+<code>n_left_columns
+</code> and 
+<code>n_right_columns
+</code>, or for 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.zero_cor_between_matrix_columns">
+<code>zero_cor_between_matrix_columns
+</code>
+</a> of a matrix of at most 
+<code>n_rows
+</code> with 
+<code>n_left_columns
+</code> (which must be the same as 
+<code>n_right_columns
+</code>). Given these and a 
+<code>result
+</code>, the correlations allocate nothing, and are computed by the calling task only. A parallel loop that computes correlations in each of its iterations creates these once per worker, before the loop.
+</p>
 </div>
 </section>
 </details>
@@ -460,6 +540,12 @@ println(zero_cor_between_vectors([1.0, 2.0], [1.0, 2.0]))
 <li>
 <a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation">
 <code>TanayLabUtilities.ZeroCorrelation
+</code>
+</a>
+</li>
+<li>
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers">
+<code>TanayLabUtilities.ZeroCorrelation.ZeroCorrelationBuffers
 </code>
 </a>
 </li>

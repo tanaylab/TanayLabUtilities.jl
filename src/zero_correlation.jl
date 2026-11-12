@@ -3,6 +3,7 @@ A version of `cor` that returns 0.0 instead of NaN for undefined correlations.
 """
 module ZeroCorrelation
 
+export ZeroCorrelationBuffers
 export zero_cor_between_matrices_columns
 export zero_cor_between_matrix_columns
 export zero_cor_between_vector_and_matrix_columns
@@ -10,9 +11,13 @@ export zero_cor_between_vectors
 
 using LinearAlgebra
 using LoopVectorization
+using SparseArrays
 
+using ..Brief
 using ..FlameTime
+using ..Handlers
 using ..MatrixLayouts
+using ..ParallelLoops
 using ..Types
 
 # The element type of the correlations of values of type `T`: their own float type, or `Float32` for integers.
@@ -57,21 +62,519 @@ function centered_product_and_squared_norm(
     return (product, squared_norm)
 end
 
+# The number of columns in each panel of a side of the correlations that is converted part by part.
+const PANEL_WIDTH = 64
+
+# A side with at most this many columns is converted whole, once, while the panels of the other side stream past it.
+const MAX_RESIDENT_COLUMNS = 256
+
+# How the correlations of `n_left_columns` with `n_right_columns` are computed in blocks: the width of the panels of
+# the resident side (each converted once, and multiplied by every panel of the other side), the width of the panels of
+# the streamed side, and whether the resident side is the right one. This depends only on the numbers of columns, so the
+# blocks, and the bits of the result, don't depend on the number of threads.
+function panels_plan(n_left_columns::Integer, n_right_columns::Integer)::Tuple{Int, Int, Bool}
+    is_right_resident = n_right_columns < n_left_columns
+    n_resident_columns = is_right_resident ? n_right_columns : n_left_columns
+    n_streamed_columns = is_right_resident ? n_left_columns : n_right_columns
+    resident_width = n_resident_columns <= MAX_RESIDENT_COLUMNS ? n_resident_columns : PANEL_WIDTH
+    streamed_width = min(n_streamed_columns, PANEL_WIDTH)
+    return (resident_width, streamed_width, is_right_resident)
+end
+
+"""
+    ZeroCorrelationBuffers(; n_rows::Integer, n_left_columns::Integer, n_right_columns::Integer)
+
+Pre-allocated buffers for [`zero_cor_between_matrices_columns`](@ref) of matrices of at most `n_rows`, with
+`n_left_columns` and `n_right_columns`, or for [`zero_cor_between_matrix_columns`](@ref) of a matrix of at most
+`n_rows` with `n_left_columns` (which must be the same as `n_right_columns`). Given these and a `result`, the
+correlations allocate nothing, and are computed by the calling task only. A parallel loop that computes correlations in
+each of its iterations creates these once per worker, before the loop.
+"""
+struct ZeroCorrelationBuffers
+    resident_panel::Matrix{Float64}
+    streamed_panel::Matrix{Float64}
+    block::Matrix{Float64}
+    streamed_mean_per_column::Vector{Float64}
+    streamed_scale_per_column::Vector{Float64}
+end
+
+function ZeroCorrelationBuffers(;
+    n_rows::Integer,
+    n_left_columns::Integer,
+    n_right_columns::Integer,
+)::ZeroCorrelationBuffers
+    resident_width, streamed_width, is_right_resident = panels_plan(n_left_columns, n_right_columns)
+    n_resident_columns = is_right_resident ? n_right_columns : n_left_columns
+    n_streamed_columns = is_right_resident ? n_left_columns : n_right_columns
+    is_one_resident_panel = n_resident_columns <= resident_width
+    return new_zero_correlation_buffers(;
+        n_rows,
+        resident_width,
+        streamed_width,
+        n_statistics_columns = is_one_resident_panel ? 0 : n_streamed_columns,
+    )
+end
+
+# Buffers for blocks of `resident_width` by `streamed_width`. If `is_resident_panel_shared`, the resident panel is
+# converted once, into a panel shared by all workers, so these hold none.
+function new_zero_correlation_buffers(;
+    n_rows::Integer,
+    resident_width::Integer,
+    streamed_width::Integer,
+    n_statistics_columns::Integer,
+    is_resident_panel_shared::Bool = false,
+)::ZeroCorrelationBuffers
+    return ZeroCorrelationBuffers(
+        Matrix{Float64}(undef, n_rows, is_resident_panel_shared ? 0 : resident_width),
+        Matrix{Float64}(undef, n_rows, streamed_width),
+        Matrix{Float64}(undef, resident_width, streamed_width),
+        Vector{Float64}(undef, n_statistics_columns),
+        Vector{Float64}(undef, n_statistics_columns),
+    )
+end
+
+# The columns of a dense column-major `Matrix`, or of a view of some of its rows and columns, read directly. The `rows`
+# are a range, or a vector of row indices of the `parent`.
+struct PlainColumns{T <: Real, R <: AbstractVector{<:Integer}, C <: AbstractVector{<:Integer}}
+    parent::Matrix{T}
+    rows::R
+    columns::C
+end
+
+# The columns of any other matrix, read through column readers.
+struct ReadColumns{M <: AbstractMatrix}
+    matrix::M
+end
+
+# How to read the columns of a `matrix`, by the type of its canonical form.
+function column_source(matrix::AbstractMatrix)::Union{PlainColumns, ReadColumns}
+    return canonical_column_source(canonical_array(matrix), matrix)
+end
+
+function canonical_column_source(canonical_matrix::Matrix{<:Real}, ::AbstractMatrix)::PlainColumns
+    return PlainColumns(canonical_matrix, 1:size(canonical_matrix, 1), 1:size(canonical_matrix, 2))
+end
+
+function canonical_column_source(
+    canonical_matrix::SubArray{<:Real, 2, <:Matrix, <:Tuple{AbstractVector{<:Integer}, AbstractVector{<:Integer}}},
+    ::AbstractMatrix,
+)::PlainColumns
+    rows, columns = parentindices(canonical_matrix)
+    return PlainColumns(parent(canonical_matrix), plain_rows(rows), columns)
+end
+
+function canonical_column_source(::AbstractMatrix, matrix::AbstractMatrix)::ReadColumns
+    return ReadColumns(matrix)
+end
+
+function plain_rows(rows::AbstractUnitRange{<:Integer})::UnitRange{Int}
+    return Int(first(rows)):Int(last(rows))
+end
+
+function plain_rows(rows::AbstractVector{<:Integer})::AbstractVector{<:Integer}
+    return rows
+end
+
+# Whether reading the columns of a `matrix` again is cheap (plain dense storage in memory), so correlations can read
+# them once per panel of the other side.
+function is_cheap_to_read_again(matrix::AbstractMatrix)::Bool
+    return column_source(matrix) isa PlainColumns
+end
+
+# A plain copy of a `matrix` whose columns are costly to read again (sparse, lazy, row-major or without a layout), for
+# correlations that read each of its columns once per panel of the other side.
+function materialized_for_correlations(matrix::AbstractMatrix)::Matrix
+    handle_abnormal(GLOBAL_INEFFICIENT_ACTION_HANDLER) do
+        return """
+            materializing a matrix for its correlations
+            for matrix: $(brief(matrix))
+            """
+    end
+    materialized = Matrix{eltype(matrix)}(undef, size(matrix))
+    copy_columns!(materialized, matrix)
+    return materialized
+end
+
+# The columns of a matrix read through a column reader per worker of a loop.
+struct ReaderColumns{V <: AbstractVector{<:ColumnReader}}
+    reader_per_worker::V
+end
+
+# The columns of a `source` for a loop of `n_positions`: plain columns as they are, others through column readers.
+function loop_source(source::PlainColumns, ::Integer)::PlainColumns
+    return source
+end
+
+function loop_source(source::ReadColumns, n_positions::Integer)::ReaderColumns
+    return ReaderColumns(new_column_reader_per_worker(source.matrix; n_positions))
+end
+
+# Fill the `panel` with the values of the columns at `positions` of a `source`, in `Float64`, read by the worker
+# `worker_id`. Each value is read once.
+function fill_panel!(
+    panel::AbstractMatrix{Float64},
+    source::PlainColumns{<:Real, UnitRange{Int}},
+    ::Integer,
+    positions::UnitRange{Int},
+)::Nothing
+    parent_matrix = source.parent
+    first_row = first(source.rows)
+    n_rows = length(source.rows)
+    @check_turbo_matrix(parent_matrix)
+    @check_turbo_matrix(panel)
+    for (panel_column, position) in enumerate(positions)
+        column = Int(source.columns[position])
+        @turbo for index in 1:n_rows
+            panel[index, panel_column] = Float64(parent_matrix[first_row + index - 1, column])
+        end
+    end
+    return nothing
+end
+
+function fill_panel!(
+    panel::AbstractMatrix{Float64},
+    source::PlainColumns,
+    ::Integer,
+    positions::UnitRange{Int},
+)::Nothing
+    parent_matrix = source.parent
+    rows = source.rows
+    @check_turbo_matrix(parent_matrix)
+    @check_turbo_matrix(panel)
+    @check_turbo_vector(rows)
+    for (panel_column, position) in enumerate(positions)
+        column = Int(source.columns[position])
+        @turbo for index in eachindex(rows)
+            panel[index, panel_column] = Float64(parent_matrix[Int(rows[index]), column])
+        end
+    end
+    return nothing
+end
+
+function fill_panel!(
+    panel::AbstractMatrix{Float64},
+    source::ReaderColumns,
+    worker_id::Integer,
+    positions::UnitRange{Int},
+)::Nothing
+    for (panel_column, position) in enumerate(positions)
+        @views fill_panel_column!(panel[:, panel_column], read_column(source.reader_per_worker[worker_id], position))
+    end
+    return nothing
+end
+
+function fill_panel_column!(panel_column::AbstractVector{Float64}, values::AbstractVector{<:Real})::Nothing
+    if issparse(values)
+        panel_column .= 0
+        for (row, stored_value) in zip(SparseArrays.nonzeroinds(values), nonzeros(values))
+            panel_column[row] = stored_value
+        end
+    else
+        copyto!(panel_column, values)
+    end
+    return nothing
+end
+
+# The mean of a column of a `panel`, and the scale that makes its centered values have a unit norm (0 for a constant
+# column, whose correlations are all 0).
+function panel_column_mean_and_scale(panel::AbstractMatrix{Float64}, panel_column::Integer)::Tuple{Float64, Float64}
+    n_rows = size(panel, 1)
+    first_value = panel[1, panel_column]
+    total = 0.0
+    total_distance = 0.0
+    @check_turbo_matrix(panel)
+    @turbo for index in 1:n_rows
+        value = panel[index, panel_column]
+        total += value
+        total_distance += abs(value - first_value)
+    end
+    column_mean = total / n_rows
+    if total_distance == 0.0
+        return (column_mean, 0.0)
+    end
+    squared_norm = 0.0
+    @turbo for index in 1:n_rows
+        centered_value = panel[index, panel_column] - column_mean
+        squared_norm += centered_value * centered_value
+    end
+    return (column_mean, 1.0 / sqrt(squared_norm))
+end
+
+# Center and scale the columns of a `panel`, by their own means and scales.
+function normalize_panel!(panel::AbstractMatrix{Float64})::Nothing
+    n_rows = size(panel, 1)
+    @check_turbo_matrix(panel)
+    for panel_column in axes(panel, 2)
+        column_mean, column_scale = panel_column_mean_and_scale(panel, panel_column)
+        @turbo for index in 1:n_rows
+            panel[index, panel_column] = (panel[index, panel_column] - column_mean) * column_scale
+        end
+    end
+    return nothing
+end
+
+# Center and scale the columns of a `panel` of the columns at `positions`, by their precomputed means and scales.
+function normalize_panel!(
+    panel::AbstractMatrix{Float64},
+    positions::UnitRange{Int},
+    mean_per_column::AbstractVector{Float64},
+    scale_per_column::AbstractVector{Float64},
+)::Nothing
+    n_rows = size(panel, 1)
+    @check_turbo_matrix(panel)
+    for (panel_column, position) in enumerate(positions)
+        column_mean = mean_per_column[position]
+        column_scale = scale_per_column[position]
+        @turbo for index in 1:n_rows
+            panel[index, panel_column] = (panel[index, panel_column] - column_mean) * column_scale
+        end
+    end
+    return nothing
+end
+
+# Write a `block` of correlations to the `output` at the `left_positions` and `right_positions`, clamped to ±1, since
+# rounding may take a correlation slightly past them.
+function write_block!(
+    output::AbstractMatrix{<:AbstractFloat},
+    block::AbstractMatrix{Float64},
+    left_positions::UnitRange{Int},
+    right_positions::UnitRange{Int},
+)::Nothing
+    for (block_column, right_position) in enumerate(right_positions)
+        for (block_row, left_position) in enumerate(left_positions)
+            output[left_position, right_position] = clamp(block[block_row, block_column], -1.0, 1.0)
+        end
+    end
+    return nothing
+end
+
+function write_flipped_block!(
+    output::AbstractMatrix{<:AbstractFloat},
+    block::AbstractMatrix{Float64},
+    left_positions::UnitRange{Int},
+    right_positions::UnitRange{Int},
+)::Nothing
+    for (block_row, right_position) in enumerate(right_positions)
+        for (block_column, left_position) in enumerate(left_positions)
+            output[left_position, right_position] = clamp(block[block_row, block_column], -1.0, 1.0)
+        end
+    end
+    return nothing
+end
+
+# The positions of the columns of the panel at `panel_index`, for panels of `width` of `n_columns`.
+function panel_positions(panel_index::Integer, width::Integer, n_columns::Integer)::UnitRange{Int}
+    return ((panel_index - 1) * width + 1):min(panel_index * width, n_columns)
+end
+
+# The correlations of the columns of the `left_matrix` with those of the `right_matrix` (the same object if
+# `is_symmetric`), into the `output`. Each block of the output is the product of a `Float64` panel of each side, by one
+# BLAS product. Without `buffers`, the blocks are computed in parallel, each by a single BLAS thread.
+function correlate_columns!(
+    output::AbstractMatrix{<:AbstractFloat},
+    left_matrix::AbstractMatrix{<:Real},
+    right_matrix::AbstractMatrix{<:Real};
+    is_symmetric::Bool,
+    buffers::Maybe{ZeroCorrelationBuffers},
+)::Nothing
+    n_rows, n_left_columns = size(left_matrix)
+    n_right_columns = size(right_matrix, 2)
+    @assert size(right_matrix, 1) == n_rows
+    @assert size(output) == (n_left_columns, n_right_columns)
+    if n_rows == 0 || n_left_columns == 0 || n_right_columns == 0
+        output .= 0
+        return nothing
+    end
+
+    resident_width, streamed_width, is_right_resident = panels_plan(n_left_columns, n_right_columns)
+    resident_matrix, streamed_matrix = is_right_resident ? (right_matrix, left_matrix) : (left_matrix, right_matrix)
+    n_resident_columns = size(resident_matrix, 2)
+    n_streamed_columns = size(streamed_matrix, 2)
+    is_one_resident_panel = n_resident_columns <= resident_width
+    if !is_one_resident_panel && !is_cheap_to_read_again(streamed_matrix)
+        streamed_matrix = materialized_for_correlations(streamed_matrix)
+        if is_symmetric
+            resident_matrix = streamed_matrix
+        end
+    end
+
+    if buffers !== nothing
+        @assert size(buffers.resident_panel, 1) >= n_rows
+        @assert size(buffers.resident_panel, 2) == resident_width
+        @assert size(buffers.streamed_panel, 2) == streamed_width
+        @assert length(buffers.streamed_mean_per_column) == (is_one_resident_panel ? 0 : n_streamed_columns)
+    end
+
+    correlate_blocks!(
+        output,
+        column_source(resident_matrix),
+        column_source(streamed_matrix),
+        buffers;
+        n_rows,
+        n_resident_columns,
+        n_streamed_columns,
+        resident_width,
+        streamed_width,
+        is_symmetric,
+        is_right_resident,
+    )
+    return nothing
+end
+
+function correlate_blocks!(
+    output::AbstractMatrix{<:AbstractFloat},
+    resident_source::Union{PlainColumns, ReadColumns},
+    streamed_source::Union{PlainColumns, ReadColumns},
+    buffers::Maybe{ZeroCorrelationBuffers};
+    n_rows::Int,
+    n_resident_columns::Int,
+    n_streamed_columns::Int,
+    resident_width::Int,
+    streamed_width::Int,
+    is_symmetric::Bool,
+    is_right_resident::Bool,
+)::Nothing
+    n_resident_panels = cld(n_resident_columns, resident_width)
+    n_streamed_panels = cld(n_streamed_columns, streamed_width)
+    is_one_resident_panel = n_resident_panels == 1
+    is_upper_blocks_only = is_symmetric && !is_one_resident_panel
+
+    # With one resident panel, it is converted once and shared, each value of both sides is read once, and the loop is
+    # over the streamed panels. Otherwise, the loop is over the resident panels, each worker converts its own, and each
+    # value of the streamed side is read once per resident panel; its means and scales are computed once, first.
+    n_positions = is_one_resident_panel ? n_streamed_panels : n_resident_panels
+    shared_resident_panel = if buffers === nothing
+        Matrix{Float64}(undef, n_rows, is_one_resident_panel ? resident_width : 0)
+    else
+        buffers.resident_panel
+    end
+    streamed_mean_per_column = if buffers === nothing
+        Vector{Float64}(undef, is_one_resident_panel ? 0 : n_streamed_columns)
+    else
+        buffers.streamed_mean_per_column
+    end
+    streamed_scale_per_column = if buffers === nothing
+        Vector{Float64}(undef, is_one_resident_panel ? 0 : n_streamed_columns)
+    else
+        buffers.streamed_scale_per_column
+    end
+
+    if is_one_resident_panel
+        @views shared_panel = shared_resident_panel[1:n_rows, 1:n_resident_columns]
+        fill_panel!(shared_panel, loop_source(resident_source, 1), 1, 1:n_resident_columns)
+        normalize_panel!(shared_panel)
+    end
+
+    statistics_columns = loop_source(streamed_source, buffers === nothing ? n_streamed_panels : 1)
+    resident_columns = loop_source(resident_source, buffers === nothing ? n_positions : 1)
+    streamed_columns = loop_source(streamed_source, buffers === nothing ? n_positions : 1)
+
+    function visit_statistics(panel_index::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
+        positions = panel_positions(panel_index, streamed_width, n_streamed_columns)
+        @views panel = worker_buffers.streamed_panel[1:n_rows, 1:length(positions)]
+        fill_panel!(panel, statistics_columns, worker_id, positions)
+        for (panel_column, position) in enumerate(positions)
+            streamed_mean_per_column[position], streamed_scale_per_column[position] =
+                panel_column_mean_and_scale(panel, panel_column)
+        end
+        return nothing
+    end
+
+    function visit_blocks(position::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
+        if is_one_resident_panel
+            resident_positions = 1:n_resident_columns
+            @views resident_panel = shared_resident_panel[1:n_rows, 1:n_resident_columns]
+            streamed_panel_indices = position:position
+        else
+            resident_positions = panel_positions(position, resident_width, n_resident_columns)
+            @views resident_panel = worker_buffers.resident_panel[1:n_rows, 1:length(resident_positions)]
+            fill_panel!(resident_panel, resident_columns, worker_id, resident_positions)
+            normalize_panel!(resident_panel)
+            streamed_panel_indices = (is_upper_blocks_only ? position : 1):n_streamed_panels
+        end
+        for streamed_panel_index in streamed_panel_indices
+            streamed_positions = panel_positions(streamed_panel_index, streamed_width, n_streamed_columns)
+            @views streamed_panel = worker_buffers.streamed_panel[1:n_rows, 1:length(streamed_positions)]
+            fill_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
+            if is_one_resident_panel
+                normalize_panel!(streamed_panel)
+            else
+                normalize_panel!(
+                    streamed_panel,
+                    streamed_positions,
+                    streamed_mean_per_column,
+                    streamed_scale_per_column,
+                )
+            end
+            @views block = worker_buffers.block[1:length(resident_positions), 1:length(streamed_positions)]
+            mul!(block, transpose(resident_panel), streamed_panel)
+            if is_right_resident
+                write_flipped_block!(output, block, streamed_positions, resident_positions)
+            else
+                write_block!(output, block, resident_positions, streamed_positions)
+                if is_upper_blocks_only && streamed_panel_index != position
+                    write_flipped_block!(output, block, streamed_positions, resident_positions)
+                end
+            end
+        end
+        return nothing
+    end
+
+    if buffers !== nothing
+        if !is_one_resident_panel
+            for panel_index in 1:n_streamed_panels
+                visit_statistics(panel_index, 1, buffers)
+            end
+        end
+        for position in 1:n_positions
+            visit_blocks(position, 1, buffers)
+        end
+    else
+        buffers_per_worker = ZeroCorrelationBuffers[
+            new_zero_correlation_buffers(;
+                n_rows,
+                resident_width,
+                streamed_width,
+                n_statistics_columns = 0,
+                is_resident_panel_shared = is_one_resident_panel,
+            ) for _ in 1:max_worker_id(max(n_positions, n_streamed_panels))
+        ]
+        if !is_one_resident_panel
+            parallel_loop_wo_rng(1:n_streamed_panels; name = "zero_cor.statistics") do panel_index
+                worker_id = current_worker_id(panel_index, n_streamed_panels)
+                visit_statistics(panel_index, worker_id, buffers_per_worker[worker_id])
+                return nothing
+            end
+        end
+        parallel_loop_wo_rng(1:n_positions; name = "zero_cor.blocks") do position
+            worker_id = current_worker_id(position, n_positions)
+            visit_blocks(position, worker_id, buffers_per_worker[worker_id])
+            return nothing
+        end
+    end
+    return nothing
+end
+
 """
     zero_cor_between_matrix_columns(
         matrix::AbstractMatrix{<:Real};
         result::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-        scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-        scratch_column::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        buffers::Maybe{ZeroCorrelationBuffers} = nothing,
     )::AbstractMatrix{<:AbstractFloat}
 
 Same as `cor`, except that undefined cases return 0.0 instead of NaN. In addition, unlike `cor`, this doesn't set
 entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all
-correlations with such vectors to zero, even with themselves. This does zero allocations if the
-optional parameters are provided.
+correlations with such vectors to zero, even with themselves.
 
-This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs
-one thread, so results that don't depend on the number of threads need this to be called outside parallel loops.
+The sums are in `Float64`, and the result doesn't depend on the number of threads. The result is computed in blocks of
+columns, each by a BLAS product of `Float64` panels, so the `matrix` is never copied whole. A `matrix` of at most 256
+columns is read once. A wider one is read once per block, so if it is costly to read again (sparse, lazy, row-major or
+without a layout), it is first copied into plain dense storage, which invokes the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+
+Without `buffers`, the blocks are computed in parallel, each by a single BLAS thread. Given
+[`ZeroCorrelationBuffers`](@ref) and a `result`, this allocates nothing and runs in the calling task only (e.g. in an
+iteration of a parallel loop, where BLAS runs a single thread).
 
 ```jldoctest
 m = [1 2 3 4; 1 3 2 5];
@@ -89,39 +592,14 @@ zero_cor_between_matrix_columns(m)
 function zero_cor_between_matrix_columns(
     matrix::AbstractMatrix{<:Real};
     result::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-    scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-    scratch_row::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    buffers::Maybe{ZeroCorrelationBuffers} = nothing,
 )::AbstractMatrix{<:AbstractFloat}
     return flame_timed("zero_cor_between_matrix_columns") do
-        n_rows, n_columns = size(matrix)
+        n_columns = size(matrix, 2)
         T = correlation_eltype(eltype(matrix))
-
         @assert result === nothing || size(result) == (n_columns, n_columns)
         output = result === nothing ? Matrix{T}(undef, n_columns, n_columns) : result
-
-        @assert scratch_matrix === nothing || size(scratch_matrix) == size(matrix)
-        normalized = scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_columns) : scratch_matrix
-
-        @assert scratch_row === nothing || length(scratch_row) == n_columns
-        norms = scratch_row === nothing ? Vector{T}(undef, n_columns) : scratch_row
-
-        for column_index in 1:n_columns
-            @views column = matrix[:, column_index]
-            @views normalized_column = normalized[:, column_index]
-            mean_column = sum(column) / n_rows
-            normalized_column .= column .- mean_column
-            column_norm = norm(normalized_column)
-            if column_norm == 0 || minimum(column) == maximum(column)
-                normalized_column .= 0
-                norms[column_index] = 1
-            else
-                norms[column_index] = column_norm
-            end
-        end
-
-        normalized ./= transpose(norms)
-        mul!(output, transpose(normalized), normalized)
-
+        correlate_columns!(output, matrix, matrix; is_symmetric = true, buffers)
         return output
     end
 end
@@ -131,17 +609,20 @@ end
         left_matrix::AbstractMatrix{<:Real},
         right_matrix::AbstractMatrix{<:Real};
         result::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-        left_scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-        right_scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-        left_scratch_row::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-        right_scratch_row::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+        buffers::Maybe{ZeroCorrelationBuffers} = nothing,
     )::AbstractMatrix{<:AbstractFloat}
 
-Same as `cor`, except that undefined cases return 0.0 instead of NaN. This does zero allocations if the optional
-parameters are provided.
+Same as `cor`, except that undefined cases return 0.0 instead of NaN.
 
-This uses a BLAS matrix product, whose sums differ between one BLAS thread and more. Inside a parallel loop BLAS runs
-one thread, so results that don't depend on the number of threads need this to be called outside parallel loops.
+The sums are in `Float64`, and the result doesn't depend on the number of threads. The result is computed in blocks of
+columns, each by a BLAS product of `Float64` panels, so neither matrix is copied whole. If one of the matrices has at
+most 256 columns, each value of both is read once, so either may be a view, sparse or lazy. Otherwise, the columns of
+one matrix are read once per block, so if it is costly to read again (sparse, lazy, row-major or without a layout), it
+is first copied into plain dense storage, which invokes the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+
+Without `buffers`, the blocks are computed in parallel, each by a single BLAS thread. Given
+[`ZeroCorrelationBuffers`](@ref) and a `result`, this allocates nothing and runs in the calling task only (e.g. in an
+iteration of a parallel loop, where BLAS runs a single thread).
 
 ```jldoctest
 m = [1 2 3 4; 1 3 2 5];
@@ -161,74 +642,15 @@ function zero_cor_between_matrices_columns(
     left_matrix::AbstractMatrix{<:Real},
     right_matrix::AbstractMatrix{<:Real};
     result::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-    left_scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-    right_scratch_matrix::Maybe{AbstractMatrix{<:AbstractFloat}} = nothing,
-    left_scratch_row::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
-    right_scratch_row::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
+    buffers::Maybe{ZeroCorrelationBuffers} = nothing,
 )::AbstractMatrix{<:AbstractFloat}
     return flame_timed("zero_cor_between_matrices_columns") do
-        n_rows, n_left_columns = size(left_matrix)
+        n_left_columns = size(left_matrix, 2)
         n_right_columns = size(right_matrix, 2)
-        @assert size(right_matrix, 1) == n_rows
         T = correlation_eltype(promote_type(eltype(left_matrix), eltype(right_matrix)))
-
         @assert result === nothing || size(result) == (n_left_columns, n_right_columns)
         output = result === nothing ? Matrix{T}(undef, n_left_columns, n_right_columns) : result
-
-        @assert left_scratch_matrix === nothing || size(left_scratch_matrix) == size(left_matrix)
-        left_normalized =
-            left_scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_left_columns) : left_scratch_matrix
-
-        @assert right_scratch_matrix === nothing || size(right_scratch_matrix) == size(right_matrix)
-        right_normalized =
-            right_scratch_matrix === nothing ? Matrix{T}(undef, n_rows, n_right_columns) : right_scratch_matrix
-
-        @assert left_scratch_row === nothing || length(left_scratch_row) == n_left_columns
-        left_column_norms = left_scratch_row === nothing ? Vector{T}(undef, n_left_columns) : left_scratch_row
-
-        @assert right_scratch_row === nothing || length(right_scratch_row) == n_right_columns
-        right_column_norms = right_scratch_row === nothing ? Vector{T}(undef, n_right_columns) : right_scratch_row
-
-        for column_index in 1:n_left_columns
-            @views left_column = left_matrix[:, column_index]
-            @views left_normalized_column = left_normalized[:, column_index]
-            mean_column = sum(left_column) / n_rows
-            left_normalized_column .= left_column .- mean_column
-            left_norm = norm(left_normalized_column)
-            if left_norm == 0 || minimum(left_column) == maximum(left_column)
-                left_normalized_column .= 0
-                left_column_norms[column_index] = 1
-            else
-                left_column_norms[column_index] = left_norm
-            end
-        end
-        left_normalized ./= transpose(left_column_norms)
-
-        for column_index in 1:n_right_columns
-            @views right_column = right_matrix[:, column_index]
-            @views right_normalized_column = right_normalized[:, column_index]
-            mean_column = sum(right_column) / n_rows
-            right_normalized_column .= right_column .- mean_column
-            right_norm = norm(right_normalized_column)
-            if right_norm == 0 || minimum(right_column) == maximum(right_column)
-                right_normalized_column .= 0
-                right_column_norms[column_index] = 1
-            else
-                right_column_norms[column_index] = right_norm
-            end
-        end
-        right_normalized ./= transpose(right_column_norms)
-
-        mul!(output, transpose(left_normalized), right_normalized)
-
-        for column_index in 1:n_right_columns
-            for row_index in 1:n_left_columns
-                if isnan(output[row_index, column_index])
-                    output[row_index, column_index] = 0  # UNTESTED
-                end
-            end
-        end
-
+        correlate_columns!(output, left_matrix, right_matrix; is_symmetric = false, buffers)
         return output
     end
 end
