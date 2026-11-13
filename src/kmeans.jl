@@ -378,6 +378,36 @@ end
 # in the L1 cache while the centers pass over them.
 const ASSIGNMENT_TILE_SIZE = 256
 
+# Update the nearest center of each point of the tile `tile_index` (and its distance) with each of the `centers`.
+function _assign_tile!(
+    centers::AbstractMatrix{<:AbstractFloat},
+    flipped_points::AbstractMatrix{<:Real},
+    nearest_centers::AbstractVector{Int},
+    nearest_distances::AbstractVector{Float64},
+    tile_index::Integer,
+)::Nothing
+    n, d = size(flipped_points)
+    first_point = (tile_index - 1) * ASSIGNMENT_TILE_SIZE + 1
+    last_point = min(first_point + ASSIGNMENT_TILE_SIZE - 1, n)
+    @check_turbo_matrix(centers)
+    @check_turbo_matrix(flipped_points)
+    @check_turbo_vector(nearest_centers)
+    @check_turbo_vector(nearest_distances)
+    for i in axes(centers, 2)
+        @turbo for j in first_point:last_point
+            s = 0.0
+            for l in 1:d
+                diff = Float64(flipped_points[j, l] - centers[l, i])
+                s += diff * diff
+            end
+            is_closer = s < nearest_distances[j]
+            nearest_distances[j] = ifelse(is_closer, s, nearest_distances[j])
+            nearest_centers[j] = ifelse(is_closer, i, nearest_centers[j])
+        end
+    end
+    return nothing
+end
+
 function _update_assignments!(
     centers::AbstractMatrix{<:AbstractFloat},
     flipped_points::AbstractMatrix{<:Real},
@@ -390,7 +420,7 @@ function _update_assignments!(
     nearest_distances::AbstractVector{Float64};
     is_init::Bool,
 )::Nothing
-    n, d = size(flipped_points)
+    n = size(flipped_points, 1)
     k = size(centers, 2)
 
     fill!(counts, 0)
@@ -403,23 +433,17 @@ function _update_assignments!(
     # keeps none.
     fill!(nearest_centers, 0)
     fill!(nearest_distances, Inf)
-    @check_turbo_matrix(centers)
-    @check_turbo_matrix(flipped_points)
-    @check_turbo_vector(nearest_centers)
-    @check_turbo_vector(nearest_distances)
-    for first_point in 1:ASSIGNMENT_TILE_SIZE:n
-        last_point = min(first_point + ASSIGNMENT_TILE_SIZE - 1, n)
-        for i in 1:k
-            @turbo for j in first_point:last_point
-                s = 0.0
-                for l in 1:d
-                    diff = Float64(flipped_points[j, l] - centers[l, i])
-                    s += diff * diff
-                end
-                is_closer = s < nearest_distances[j]
-                nearest_distances[j] = ifelse(is_closer, s, nearest_distances[j])
-                nearest_centers[j] = ifelse(is_closer, i, nearest_centers[j])
-            end
+    # The tiles are fixed, and each writes only its own points, so the results don't depend on the number of threads.
+    # Inside another parallel loop, the tiles run in a plain loop, which doesn't allocate.
+    n_tiles = cld(n, ASSIGNMENT_TILE_SIZE)
+    if is_in_parallel_loop()
+        for tile_index in 1:n_tiles
+            _assign_tile!(centers, flipped_points, nearest_centers, nearest_distances, tile_index)
+        end
+    else
+        parallel_loop_wo_rng(1:n_tiles; name = "kmeans_assignments") do tile_index
+            _assign_tile!(centers, flipped_points, nearest_centers, nearest_distances, tile_index)
+            return nothing
         end
     end
 

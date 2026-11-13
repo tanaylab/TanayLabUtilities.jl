@@ -130,6 +130,28 @@ nested_test("kmeans") do
                 )
             end
         end
+
+        nested_test("parallel assignments are the same as serial ones") do
+            # Enough points for several tiles. Inside a parallel loop, the assignments run serially.
+            points = randn(Random.Xoshiro(4), Float32, 5, 2_000)
+            initial_centers = points[:, 1:7]
+            buffers = KMeansBuffers{Float32}(; n_dims = 5, max_k = 7, n_points = 2_000)
+            parallel_result = kmeans_in_buffers!(points, copy(initial_centers); buffers, rng = Random.Xoshiro(1))
+            parallel_assignments = copy(parallel_result.assignments)
+            parallel_centers = copy(parallel_result.centers)
+            serial_assignments = nothing
+            serial_centers = nothing
+            parallel_loop_wo_rng(1:1) do _
+                serial_buffers = KMeansBuffers{Float32}(; n_dims = 5, max_k = 7, n_points = 2_000)
+                serial_result =
+                    kmeans_in_buffers!(points, copy(initial_centers); buffers = serial_buffers, rng = Random.Xoshiro(1))
+                serial_assignments = copy(serial_result.assignments)
+                serial_centers = copy(serial_result.centers)
+                return nothing
+            end
+            @test parallel_assignments == serial_assignments
+            @test parallel_centers == serial_centers
+        end
     end
 
     nested_test("kmeans_in_rounds") do
