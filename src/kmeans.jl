@@ -430,7 +430,8 @@ function _update_assignments!(
     @assert all(isfinite, centers) "non-finite k-means centers"
 
     # Each point keeps the first center at its minimal distance. A non-finite point has no finite distance, so it
-    # keeps none.
+    # keeps none. The `Inf` only seeds the minimum (approved). The assert after the tiles checks that each point found a
+    # center.
     fill!(nearest_centers, 0)
     fill!(nearest_distances, Inf)
     # The tiles are fixed, and each writes only its own points, so the results don't depend on the number of threads.
@@ -507,6 +508,7 @@ function _update_centers!(
     @inbounds for j in 1:k
         if to_update[j]
             cj = wcounts[j]
+            @assert cj > 0
             for i in 1:d
                 centers[i, j] = center_sums[i, j] / cj
             end
@@ -523,6 +525,7 @@ function _mean_center!(
     X::AbstractMatrix{<:Real},
 )::Nothing
     d, n = size(X)
+    @assert n > 0
     @inbounds for i in 1:d
         center_sums[i, 1] = 0.0
     end
@@ -616,6 +619,8 @@ If `min_size` is specified, rounds are ranked first by the number of clusters wh
     end
     best_buf = buffers === nothing ? nothing : buffers[1]
     current_buf = buffers === nothing ? nothing : buffers[2]
+    # The `typemax(Float64)` (an `Inf`) only seeds the best score (approved); the assert after the rounds checks one
+    # won.
     best_score = (typemax(Int), typemax(Float64))
     best_kmeans_result = nothing
 
@@ -700,6 +705,7 @@ function kmeans_in_rounds_parallel(
     best_totalcost = Ref(0.0)
     best_iterations = Ref(0)
     is_best_converged = Ref(false)
+    # The `typemax(Float64)` (an `Inf`) only seeds the best key (approved); the assert after the rounds checks one won.
     best_key = Ref((typemax(Int), typemax(Float64), typemax(Int)))
     best_lock = ReentrantLock()
 
@@ -747,6 +753,7 @@ function kmeans_in_rounds_parallel(
         return nothing
     end
 
+    @assert best_key[][3] <= rounds
     return KmeansResultView(
         best_centers,
         best_assignments,

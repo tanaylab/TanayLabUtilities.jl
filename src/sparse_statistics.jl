@@ -416,7 +416,8 @@ conventions match `Statistics.var`: with `dims` the matrix variant returns a vec
 (`dims = Rows`) or `n_rows` (`dims = Columns`); without `dims` it returns a scalar `Float64`.
 
 If `corrected` is `true` (the default), the bias-corrected sample variance is returned (sum of squared deviations
-divided by `n - 1`); otherwise the population variance is returned (divided by `n`).
+divided by `n - 1`), which requires at least 2 values; otherwise the population variance is returned (divided by `n`),
+which requires at least 1 value.
 
 The implementation runs Welford's algorithm over the stored non-zero values and merges the result with the all-zeros
 stream `(n_zero, 0, 0)` using the standard pairwise variance combiner. This is `O(nnz)` for sparse inputs, numerically
@@ -702,9 +703,11 @@ function variance_with_zeros(stream::Tuple{Int, Float64, Float64}, n_total::Inte
     @assert n_zero >= 0
     _, _, m2 = merged_streams(stream, (n_zero, 0.0, 0.0))
     if corrected
-        return n_total < 2 ? NaN : m2 / (n_total - 1)
+        @assert n_total >= 2
+        return m2 / (n_total - 1)
     else
-        return n_total < 1 ? NaN : m2 / n_total
+        @assert n_total >= 1
+        return m2 / n_total
     end
 end
 

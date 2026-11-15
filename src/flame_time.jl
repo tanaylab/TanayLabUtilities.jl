@@ -488,7 +488,12 @@ function finalize_flameview(;
             @assert whole_measurement !== nothing
             @assert measurement isa ParallelMeasurement
             @assert whole_measurement.iterations == -measurement.invocations
-            loop_scale = enclosing_scale * min(whole_measurement.elapsed_ns / measurement.elapsed_ns, 1.0)
+            # A loop whose tasks took no measurable time keeps the enclosing scale.
+            loop_scale = if measurement.elapsed_ns == 0
+                enclosing_scale
+            else
+                enclosing_scale * min(whole_measurement.elapsed_ns / measurement.elapsed_ns, 1.0)
+            end
             push!(scale_per_loop, (stack, loop_scale))
             whole_loop_stack = nothing
             whole_loop_measurement = nothing

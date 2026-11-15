@@ -710,7 +710,9 @@ function zero_cor_between_vectors(
         end
 
         # Rounding may take the ratio slightly past ±1.
-        return T(clamp(sum_product / sqrt(sum_squared_left * sum_squared_right), -1.0, 1.0))
+        correlation = clamp(sum_product / sqrt(sum_squared_left * sum_squared_right), -1.0, 1.0)
+        @assert !isnan(correlation)
+        return T(correlation)
     end
 end
 
@@ -776,7 +778,9 @@ function zero_cor_between_vector_and_matrix_columns(
             else
                 product, right_squared_norm =
                     centered_product_and_squared_norm(left_vector, left_mean, right_column, right_mean)
-                output[column_index] = T(clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0))
+                correlation = clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0)
+                @assert !isnan(correlation)
+                output[column_index] = T(correlation)
             end
         end
 

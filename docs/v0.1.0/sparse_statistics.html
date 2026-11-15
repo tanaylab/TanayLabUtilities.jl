@@ -1016,9 +1016,9 @@ sparse_var(
 <code>true
 </code> (the default), the bias-corrected sample variance is returned (sum of squared deviations divided by 
 <code>n - 1
-</code>); otherwise the population variance is returned (divided by 
+</code>), which requires at least 2 values; otherwise the population variance is returned (divided by 
 <code>n
-</code>).
+</code>), which requires at least 1 value.
 </p>
 <p>The implementation runs Welford&#39;s algorithm over the stored non-zero values and merges the result with the all-zeros stream 
 <code>(n_zero, 0, 0)

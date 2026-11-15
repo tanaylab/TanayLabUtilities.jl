@@ -177,9 +177,9 @@ nested_test("sparse_statistics") do
         end
 
         # Single-element edge cases
-        @test isnan(sparse_var([7.0]))
+        @test_throws AssertionError sparse_var([7.0])
         @test sparse_var([7.0]; corrected = false) == 0.0
-        @test isnan(sparse_var(Float64[]))
+        @test_throws AssertionError sparse_var(Float64[]; corrected = false)
 
         # Per-axis reductions
         dense_matrix = Float64[0 1 0 4; 2 0 0 5; 0 3 0 6; 0 0 0 7]

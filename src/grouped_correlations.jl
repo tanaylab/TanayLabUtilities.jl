@@ -197,7 +197,9 @@ function correlation_from_sums(
     if variance_fixed <= 0 || variance_variable <= 0
         return 0.0
     end
-    return covariance / sqrt(variance_fixed * variance_variable)
+    correlation = covariance / sqrt(variance_fixed * variance_variable)
+    @assert !isnan(correlation)
+    return correlation
 end
 
 # Sums (Σy, Σy², Σx·y) over a group's points for one series, with each point's contribution multiplied by the mask
