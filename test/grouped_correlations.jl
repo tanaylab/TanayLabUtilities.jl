@@ -6,6 +6,21 @@ nested_test("grouped_correlations") do
         return mean(zero_cor_between_vectors(fixed[:, s], variable[:, s]) for s in 1:n_series)
     end
 
+    nested_test("correlation_from_sums of a constant series is zero") do
+        # Repeating 0.1 five times leaves a positive rounding residue in `n Σx² - (Σx)²` and in the covariance.
+        correlation_from_sums = TanayLabUtilities.GroupedCorrelations.correlation_from_sums
+        fixed = fill(0.1, 5)
+        variable = [3.3, 1.7, 8.8, 0.2, 4.4]
+        @test correlation_from_sums(
+            sum(fixed),
+            sum(fixed .^ 2),
+            sum(variable),
+            sum(variable .^ 2),
+            sum(fixed .* variable),
+            5,
+        ) == 0
+    end
+
     nested_test("build + mean_correlation match per-series Pearson") do
         fixed = Float32[1 2 3; 3 1 4; 2 4 2; 5 1 3]
         variable = Float32[2 1 4; 1 3 2; 4 2 1; 1 5 3]

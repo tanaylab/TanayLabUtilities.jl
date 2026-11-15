@@ -62,6 +62,14 @@ function centered_product_and_squared_norm(
     return (product, squared_norm)
 end
 
+# The correlation of two non-constant vectors, from their centered product and centered squared norms. Rounding may take
+# the ratio slightly past ±1, so it is clamped.
+function zero_cor_of_centered_sums(product::Float64, left_squared_norm::Float64, right_squared_norm::Float64)::Float64
+    correlation = clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0)
+    @assert !isnan(correlation)
+    return correlation
+end
+
 # The number of columns in each panel of a side of the correlations that is converted part by part.
 const PANEL_WIDTH = 64
 
@@ -691,28 +699,16 @@ function zero_cor_between_vectors(
         @assert length(right_vector) == n_values
         T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_vector)))
 
-        if minimum(left_vector) == maximum(left_vector) || minimum(right_vector) == maximum(right_vector)
+        left_mean, is_left_constant = mean_and_is_constant(left_vector)
+        right_mean, is_right_constant = mean_and_is_constant(right_vector)
+        if is_left_constant || is_right_constant
             return T(0)
         end
 
-        # Accumulated in Float64 since Float32 sums lose precision over many values.
-        mean_left = sum(Float64, left_vector) / n_values
-        mean_right = sum(Float64, right_vector) / n_values
-        sum_squared_left = 0.0
-        sum_squared_right = 0.0
-        sum_product = 0.0
-        for (left_value, right_value) in zip(left_vector, right_vector)
-            centered_left = left_value - mean_left
-            centered_right = right_value - mean_right
-            sum_squared_left += centered_left * centered_left
-            sum_squared_right += centered_right * centered_right
-            sum_product += centered_left * centered_right
-        end
-
-        # Rounding may take the ratio slightly past ±1.
-        correlation = clamp(sum_product / sqrt(sum_squared_left * sum_squared_right), -1.0, 1.0)
-        @assert !isnan(correlation)
-        return T(correlation)
+        left_squared_norm, _ = centered_product_and_squared_norm(left_vector, left_mean, left_vector, left_mean)
+        product, right_squared_norm =
+            centered_product_and_squared_norm(left_vector, left_mean, right_vector, right_mean)
+        return T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
     end
 end
 
@@ -778,9 +774,7 @@ function zero_cor_between_vector_and_matrix_columns(
             else
                 product, right_squared_norm =
                     centered_product_and_squared_norm(left_vector, left_mean, right_column, right_mean)
-                correlation = clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0)
-                @assert !isnan(correlation)
-                output[column_index] = T(correlation)
+                output[column_index] = T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
             end
         end
 

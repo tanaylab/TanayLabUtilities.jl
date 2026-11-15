@@ -177,9 +177,14 @@ function GroupedSeriesCorrelations(
     end
 end
 
+# How much of `n` times the sum of the squares a variance `n Σx² - (Σx)²` must exceed to count as nonzero. A constant
+# series leaves only the rounding residue of the subtraction, which this rejects.
+const CORRELATION_VARIANCE_RELATIVE_GUARD = 1e-9
+
 # Pearson correlation reconstructed from the sums and the effective active-point count. Returns 0 for an undefined case
-# (fewer than 2 active points or zero variance), as `zero_cor_between_vectors` does. Unlike it, this uses the raw sums
-# without centering, and doesn't clamp the result to [-1, 1].
+# (fewer than 2 active points, or a variance within the `CORRELATION_VARIANCE_RELATIVE_GUARD`), as
+# `zero_cor_between_vectors` returns 0 for a constant series. The raw sums aren't centered, so rounding may take the
+# ratio slightly past ±1, and it is clamped.
 function correlation_from_sums(
     sum_fixed::Float64,
     sum_squared_fixed::Float64,
@@ -194,10 +199,11 @@ function correlation_from_sums(
     covariance = n_active * sum_product - sum_fixed * sum_variable
     variance_fixed = n_active * sum_squared_fixed - sum_fixed * sum_fixed
     variance_variable = n_active * sum_squared_variable - sum_variable * sum_variable
-    if variance_fixed <= 0 || variance_variable <= 0
+    if variance_fixed <= CORRELATION_VARIANCE_RELATIVE_GUARD * n_active * sum_squared_fixed ||
+       variance_variable <= CORRELATION_VARIANCE_RELATIVE_GUARD * n_active * sum_squared_variable
         return 0.0
     end
-    correlation = covariance / sqrt(variance_fixed * variance_variable)
+    correlation = clamp(covariance / sqrt(variance_fixed * variance_variable), -1.0, 1.0)
     @assert !isnan(correlation)
     return correlation
 end
