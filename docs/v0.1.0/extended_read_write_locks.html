@@ -484,7 +484,7 @@ ExtendedReadWriteLock()::ExtendedReadWriteLock{MostlyReadWriteLock}
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">const trylock_write = Base.lock
+<code class="language-julia hljs">const trylock_write = Base.trylock
 </code>
 </pre>
 <p>Alias for 
@@ -508,7 +508,7 @@ ExtendedReadWriteLock()::ExtendedReadWriteLock{MostlyReadWriteLock}
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">const unlock_write = Base.lock
+<code class="language-julia hljs">const unlock_write = Base.unlock
 </code>
 </pre>
 <p>Alias for 

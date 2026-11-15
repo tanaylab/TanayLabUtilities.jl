@@ -216,6 +216,20 @@ nested_test("matrix_formats") do
         expected = zeros(Float32, 300, 400)
         expected[rows_indices, columns_indices] .= dense_values
         @test embedded == expected
+        @test nonzeros(embedded) === vec(dense_values) || pointer(nonzeros(embedded)) == pointer(dense_values)
+
+        for wrapped_values in (flipped(flip(dense_values)), view(rand(Float32, 300, 200), rows_indices, :))
+            embedded = embed_dense_matrix_in_sparse_matrix(
+                wrapped_values;
+                rows_indices,
+                n_rows = 300,
+                columns_indices,
+                n_columns = 400,
+            )
+            expected = zeros(Float32, 300, 400)
+            expected[rows_indices, columns_indices] .= wrapped_values
+            @test embedded == expected
+        end
 
         sparse_values = sprand(Float32, length(rows_indices), length(columns_indices), 0.1)
         embedded = embed_sparse_matrix_in_sparse_matrix(

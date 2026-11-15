@@ -11,7 +11,7 @@ export @foreach_true_index_position
         ...use index...
     end
 
-Iterate on all indices for which `bits` are `true` and invoke `body(index)` for each. This efficiently skips 64-but
+Iterate on all indices for which `bits` are `true` and invoke `body(index)` for each. This efficiently skips 64-bit
 chunks so is reasonably efficient for sparse bit vectors. It also does this with no allocations (unlike using
 `findall`).
 """
@@ -46,7 +46,7 @@ end
     end
 
 Similar to [`@foreach_true_index`](@ref) but calls `body` with both the index of the entry and its position (the number
-of true values before it).
+of true values up to and including it, so the first true entry is at position 1).
 """
 macro foreach_true_index_position(bits, index_var, position_var, body)
     return quote

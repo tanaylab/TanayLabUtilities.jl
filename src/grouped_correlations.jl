@@ -178,7 +178,8 @@ function GroupedSeriesCorrelations(
 end
 
 # Pearson correlation reconstructed from the sums and the effective active-point count. Returns 0 for an undefined case
-# (fewer than 2 active points or zero variance), matching `zero_cor_between_vectors`.
+# (fewer than 2 active points or zero variance), as `zero_cor_between_vectors` does. Unlike it, this uses the raw sums
+# without centering, and doesn't clamp the result to [-1, 1].
 function correlation_from_sums(
     sum_fixed::Float64,
     sum_squared_fixed::Float64,

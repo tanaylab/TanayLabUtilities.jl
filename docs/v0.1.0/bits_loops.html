@@ -276,7 +276,7 @@ end
 <code>true
 </code> and invoke 
 <code>body(index)
-</code> for each. This efficiently skips 64-but chunks so is reasonably efficient for sparse bit vectors. It also does this with no allocations (unlike using 
+</code> for each. This efficiently skips 64-bit chunks so is reasonably efficient for sparse bit vectors. It also does this with no allocations (unlike using 
 <code>findall
 </code>).
 </p>
@@ -308,7 +308,7 @@ end
 </code>
 </a> but calls 
 <code>body
-</code> with both the index of the entry and its position (the number of true values before it).
+</code> with both the index of the entry and its position (the number of true values up to and including it, so the first true entry is at position 1).
 </p>
 </div>
 </section>

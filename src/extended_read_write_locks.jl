@@ -147,7 +147,7 @@ function Base.lock(
     write_depth = get(private_storage, write_key, nothing)
     if write_depth !== nothing
         write_depth[1] += 1
-        @debug "WLOCKED $(UInt64(lock_id)) $(write_depth[1])$(what_suffix(what))) {{{"
+        @debug "WLOCKED $(UInt64(lock_id)) $(write_depth[1])$(what_suffix(what)) {{{"
     else
         read_key = Symbol((lock_id, false))
         @debug "WLOCK $(UInt64(lock_id)) 1$(what_suffix(what)) {{{"
@@ -301,14 +301,14 @@ Alias for `Base.lock` for read-write locks to clarify the intent.
 const lock_write = Base.lock
 
 """
-    const trylock_write = Base.lock
+    const trylock_write = Base.trylock
 
 Alias for `Base.trylock` for read-write locks to clarify the intent.
 """
 const trylock_write = Base.trylock
 
 """
-    const unlock_write = Base.lock
+    const unlock_write = Base.unlock
 
 Alias for `Base.unlock` for read-write locks to clarify the intent.
 """

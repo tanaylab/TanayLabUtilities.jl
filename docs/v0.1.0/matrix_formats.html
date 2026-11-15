@@ -1040,13 +1040,17 @@ sparse_vector(
 <code>columns_indices
 </code> (which must be sorted). All entries of the dense matrix are assumed to be non-zero.
 </p>
-<div class="admonition is-info" id="Note-fb420d28ea1375f">
+<div class="admonition is-info" id="Note-d0ae4241bbab8e3a">
 <header class="admonition-header">Note
-<a class="admonition-anchor" href="#Note-fb420d28ea1375f" title="Permalink">
+<a class="admonition-anchor" href="#Note-d0ae4241bbab8e3a" title="Permalink">
 </a>
 </header>
 <div class="admonition-body">
-<p>The returned sparse matrix uses the same storage as the provided dense matrix. It just wraps it with appropriate indices to appear as a larger sparse matrix.
+<p>If the 
+<code>matrix
+</code> is a plain 
+<code>Matrix
+</code> (possibly wrapped), the returned sparse matrix uses its storage. It just wraps it with appropriate indices to appear as a larger sparse matrix. Otherwise (e.g., a transpose or a view), the returned sparse matrix uses a column-major copy of it.
 </p>
 </div>
 </div>

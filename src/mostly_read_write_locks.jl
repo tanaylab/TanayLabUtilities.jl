@@ -84,12 +84,15 @@ function Base.trylock(lock::MostlyReadWriteLock)::Bool
         return false
     end
 
+    # As in `lock`, the writer is active before the readers are checked. A reader that entered after the first check is
+    # then either counted here, or sees the active writer and backs off.
+    lock.writer_active[] = true
     if lock.readers[] > 0
+        lock.writer_active[] = false  # UNTESTED
         Base.unlock(lock.write_mutex)  # UNTESTED
         return false  # UNTESTED
     end
 
-    lock.writer_active[] = true
     return true
 end
 

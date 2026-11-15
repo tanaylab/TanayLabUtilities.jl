@@ -1881,8 +1881,9 @@ the dense matrix are assumed to be non-zero.
 
 !!! note
 
-    The returned sparse matrix uses the same storage as the provided dense matrix. It just wraps it with appropriate
-    indices to appear as a larger sparse matrix.
+    If the `matrix` is a plain `Matrix` (possibly wrapped), the returned sparse matrix uses its storage. It just wraps
+    it with appropriate indices to appear as a larger sparse matrix. Otherwise (e.g., a transpose or a view), the
+    returned sparse matrix uses a column-major copy of it.
 
 ```jldoctest
 using SparseArrays
@@ -1930,7 +1931,12 @@ function embed_dense_matrix_in_sparse_matrix(
         return nothing
     end
 
-    return SparseMatrixCSC(n_rows, n_columns, colptr, rowval_vector, vec(matrix))
+    dense_matrix = plain_array(matrix)
+    if !(dense_matrix isa Matrix)
+        dense_matrix = Matrix{T}(dense_matrix)
+    end
+
+    return SparseMatrixCSC(n_rows, n_columns, colptr, rowval_vector, vec(dense_matrix))
 end
 
 """
