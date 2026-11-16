@@ -329,6 +329,22 @@ part of them that fits these sizes is used.
     (1 <= k <= n) || throw(ArgumentError("k must be from 1:n (n=$n), k=$k given."))
     buffers = _sized_buffers(buffers; n_dims = d, k, n_points = n)
 
+    return _kmeans_in_sized_buffers!(X, centers, buffers, Int(maxiter), Float64(tol), rng, false)
+end
+
+# Run k-means from the `centers` in `buffers` of exactly the sizes of the input. If `is_flipped`, the buffers' flipped
+# points already hold the points.
+function _kmeans_in_sized_buffers!(
+    X::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    buffers::KMeansBuffers,
+    maxiter::Int,
+    tol::Float64,
+    rng::AbstractRNG,
+    is_flipped::Bool,
+)::KmeansResultView
+    n = size(X, 2)
+    k = size(centers, 2)
     if k == n
         copyto!(centers, X)
         buffers.assignments .= 1:k
@@ -351,7 +367,7 @@ part of them that fits these sizes is used.
         _mean_center!(centers, buffers.center_sums, X)
     end
 
-    return _kmeans_buffered!(X, centers, buffers, Int(maxiter), Float64(tol), rng)
+    return _kmeans_buffered!(X, centers, buffers, maxiter, tol, rng, is_flipped)
 end
 
 """
@@ -390,10 +406,11 @@ that fits these sizes is used.
     (1 <= k <= n) || throw(ArgumentError("k must be from 1:n (n=$n), k=$k given."))
     buffers = _sized_buffers(buffers; n_dims = d, k, n_points = n)
 
-    _kmpp_seed!(X, k, buffers, rng)
-    @views copyto!(buffers.centers[:, 1:k], X[:, buffers.seed_indices[1:k]])
+    relayout!(flip(buffers.flipped_points), X)
+    centers = @view(buffers.centers[:, 1:k])
+    _kmpp_seed!(centers, buffers.flipped_points, buffers.seed_indices, buffers.ds, buffers.tcosts, rng)
 
-    return kmeans_in_buffers!(X, @view(buffers.centers[:, 1:k]); buffers, maxiter, tol, distance, rng)
+    return _kmeans_in_sized_buffers!(X, centers, buffers, Int(maxiter), Float64(tol), rng, true)
 end
 
 # The part of the `buffers` that fits the input. Buffers of exactly this size are returned as they are.
@@ -417,29 +434,95 @@ function _are_sized(
     return size(centers) == (n_dims, k) && length(assignments) == n_points
 end
 
-function _kmpp_seed!(X::AbstractMatrix{<:Real}, k::Integer, buffers::KMeansBuffers, rng::AbstractRNG)::Nothing
-    n = size(X, 2)
-    iseeds = buffers.seed_indices
-    mincosts = buffers.ds
-    tmpcosts = buffers.tcosts
+# The number of points per block of the seeding's running totals.
+const SEEDING_BLOCK_SIZE = 256
 
-    p = rand(rng, 1:n)
-    iseeds[1] = p
+# Fold the squared distance of each point of block `block_index` of the flipped points from the seed in column
+# `center_index` of `centers` into the point's minimal squared distance from the seeds, and return the block's total of
+# these.
+function _fold_seed_block!(
+    min_cost_per_point::AbstractVector{Float64},
+    flipped_points::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    center_index::Int,
+    block_index::Int,
+)::Float64
+    n_points, n_dims = size(flipped_points)
+    first_point = (block_index - 1) * SEEDING_BLOCK_SIZE + 1
+    last_point = min(first_point + SEEDING_BLOCK_SIZE - 1, n_points)
+    @check_turbo_vector(min_cost_per_point)
+    @check_turbo_matrix(flipped_points)
+    @check_turbo_matrix(centers)
+    block_total = 0.0
+    @turbo for point_index in first_point:last_point
+        squared_distance = 0.0
+        for dimension_index in 1:n_dims
+            difference = Float64(flipped_points[point_index, dimension_index] - centers[dimension_index, center_index])
+            squared_distance += difference * difference
+        end
+        min_cost = min(min_cost_per_point[point_index], squared_distance)
+        min_cost_per_point[point_index] = min_cost
+        block_total += min_cost
+    end
+    return block_total
+end
 
-    if k > 1
-        _sq_euclidean_colwise!(mincosts, X, view(X, :, p))
-        mincosts[p] = 0
+# Pick `k` k-means++ seeds of the flipped points into the columns of `centers` (and their indices into the
+# `seed_indices`): the first uniformly, and each next one with probability proportional to its minimal squared distance
+# from the seeds so far. The draw walks the totals of blocks of points (in the first entries of `total_per_block`), then
+# the points of the chosen block.
+function _kmpp_seed!(
+    centers::AbstractMatrix{<:AbstractFloat},
+    flipped_points::AbstractMatrix{<:Real},
+    seed_indices::AbstractVector{Int},
+    min_cost_per_point::AbstractVector{Float64},
+    total_per_block::AbstractVector{Float64},
+    rng::AbstractRNG,
+)::Nothing
+    n_points, n_dims = size(flipped_points)
+    k = size(centers, 2)
+    n_blocks = cld(n_points, SEEDING_BLOCK_SIZE)
+    fill!(min_cost_per_point, Inf)  # Only seeds the minimum (approved).
 
-        @check_turbo_vector(mincosts)
-        @check_turbo_vector(tmpcosts)
-        for j in 2:k
-            p = wsample(rng, 1:n, mincosts)
-            iseeds[j] = p
-            _sq_euclidean_colwise!(tmpcosts, X, view(X, :, p))
-            @turbo for i in eachindex(mincosts)
-                mincosts[i] = min(mincosts[i], tmpcosts[i])
+    seed = rand(rng, 1:n_points)
+    for center_index in 1:k
+        if center_index > 1
+            total = 0.0
+            for block_index in 1:n_blocks
+                total += total_per_block[block_index]
             end
-            mincosts[p] = 0
+            target = rand(rng) * total
+            block_index = 1
+            cumulative = total_per_block[1]
+            while cumulative < target && block_index < n_blocks
+                block_index += 1
+                cumulative += total_per_block[block_index]
+            end
+            cumulative -= total_per_block[block_index]
+
+            # Rounding may leave the target past the block's points; then the last point with a cost is picked. If no
+            # point has a cost (all are seeds), the block's first point is picked.
+            first_point = (block_index - 1) * SEEDING_BLOCK_SIZE + 1
+            last_point = min(first_point + SEEDING_BLOCK_SIZE - 1, n_points)
+            seed = first_point
+            for point_index in first_point:last_point
+                cost = min_cost_per_point[point_index]
+                if cost > 0
+                    seed = point_index
+                    cumulative += cost
+                    cumulative >= target && break
+                end
+            end
+        end
+        seed_indices[center_index] = seed
+        for dimension_index in 1:n_dims
+            centers[dimension_index, center_index] = flipped_points[seed, dimension_index]
+        end
+        if center_index < k
+            for block_index in 1:n_blocks
+                total_per_block[block_index] =
+                    _fold_seed_block!(min_cost_per_point, flipped_points, centers, center_index, block_index)
+            end
         end
     end
 
@@ -453,6 +536,7 @@ function _kmeans_buffered!(
     maxiter::Int,
     tol::Float64,
     rng::AbstractRNG,
+    is_flipped::Bool,
 )::Union{KmeansResult, KmeansResultView}
     k = size(centers, 2)
 
@@ -490,11 +574,14 @@ function _kmeans_buffered!(
             maxiter,
             tol,
             rng,
+            is_flipped,
         )
         return KmeansResultView(centers, assignments, costs, counts, wcounts, objv, t, converged)
     end
 
-    relayout!(flip(flipped_points), X)
+    if !is_flipped
+        relayout!(flip(flipped_points), X)
+    end
 
     _update_assignments!(
         centers,
@@ -1287,6 +1374,7 @@ function _pruned_kmeans!(
     maxiter::Int,
     tol::Float64,
     rng::AbstractRNG,
+    is_flipped::Bool,
 )::Tuple{Float64, Int, Bool}
     n_dims, n_points = size(values_of_points)
     k = size(centers, 2)
@@ -1309,7 +1397,9 @@ function _pruned_kmeans!(
     _fill_group_ordered_centers!(pruning, centers)
 
     # The initial full search, with the slots in point order.
-    relayout!(flip(flipped_points), values_of_points)
+    if !is_flipped
+        relayout!(flip(flipped_points), values_of_points)
+    end
     @inbounds for point_index in 1:n_points
         pruning.point_per_slot[point_index] = point_index
         pruning.slot_per_point[point_index] = point_index
