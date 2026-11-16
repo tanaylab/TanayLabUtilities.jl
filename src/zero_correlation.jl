@@ -217,58 +217,78 @@ function loop_source(source::ReadColumns, n_positions::Integer)::ReaderColumns
     return ReaderColumns(new_column_reader_per_worker(source.matrix; n_positions))
 end
 
-# Fill the `panel` with the values of the columns at `positions` of a `source`, in `Float64`, read by the worker
-# `worker_id`. Each value is read once.
-function fill_panel!(
+# Fill the column `panel_column` of the `panel` with the values of the column at `position` of a `source`, in `Float64`,
+# read by the worker `worker_id`. Return the mean of the values, and the scale that makes their centered values have a
+# unit norm (0 for a constant column, whose correlations are all 0). Each value is read once.
+function fill_panel_column_with_statistics!(
     panel::AbstractMatrix{Float64},
+    panel_column::Integer,
     source::PlainColumns{<:Real, UnitRange{Int}},
     ::Integer,
-    positions::UnitRange{Int},
-)::Nothing
+    position::Integer,
+)::Tuple{Float64, Float64}
     parent_matrix = source.parent
     first_row = first(source.rows)
     n_rows = length(source.rows)
+    column = Int(source.columns[position])
+    first_value = Float64(parent_matrix[first_row, column])
+    total = 0.0
+    total_distance = 0.0
     @check_turbo_matrix(parent_matrix)
     @check_turbo_matrix(panel)
-    for (panel_column, position) in enumerate(positions)
-        column = Int(source.columns[position])
-        @turbo for index in 1:n_rows
-            panel[index, panel_column] = Float64(parent_matrix[first_row + index - 1, column])
-        end
+    @turbo for index in 1:n_rows
+        value = Float64(parent_matrix[first_row + index - 1, column])
+        panel[index, panel_column] = value
+        total += value
+        total_distance += abs(value - first_value)
     end
-    return nothing
+    return panel_column_mean_and_scale(panel, panel_column, total, total_distance)
 end
 
-function fill_panel!(
+function fill_panel_column_with_statistics!(
     panel::AbstractMatrix{Float64},
+    panel_column::Integer,
     source::PlainColumns,
     ::Integer,
-    positions::UnitRange{Int},
-)::Nothing
+    position::Integer,
+)::Tuple{Float64, Float64}
     parent_matrix = source.parent
     rows = source.rows
+    column = Int(source.columns[position])
+    first_value = Float64(parent_matrix[Int(rows[1]), column])
+    total = 0.0
+    total_distance = 0.0
     @check_turbo_matrix(parent_matrix)
     @check_turbo_matrix(panel)
     @check_turbo_vector(rows)
-    for (panel_column, position) in enumerate(positions)
-        column = Int(source.columns[position])
-        @turbo for index in eachindex(rows)
-            panel[index, panel_column] = Float64(parent_matrix[Int(rows[index]), column])
-        end
+    @turbo for index in eachindex(rows)
+        value = Float64(parent_matrix[Int(rows[index]), column])
+        panel[index, panel_column] = value
+        total += value
+        total_distance += abs(value - first_value)
     end
-    return nothing
+    return panel_column_mean_and_scale(panel, panel_column, total, total_distance)
 end
 
-function fill_panel!(
+function fill_panel_column_with_statistics!(
     panel::AbstractMatrix{Float64},
+    panel_column::Integer,
     source::ReaderColumns,
     worker_id::Integer,
-    positions::UnitRange{Int},
-)::Nothing
-    for (panel_column, position) in enumerate(positions)
-        @views fill_panel_column!(panel[:, panel_column], read_column(source.reader_per_worker[worker_id], position))
+    position::Integer,
+)::Tuple{Float64, Float64}
+    @views fill_panel_column!(panel[:, panel_column], read_column(source.reader_per_worker[worker_id], position))
+    n_rows = size(panel, 1)
+    first_value = panel[1, panel_column]
+    total = 0.0
+    total_distance = 0.0
+    @check_turbo_matrix(panel)
+    @turbo for index in 1:n_rows
+        value = panel[index, panel_column]
+        total += value
+        total_distance += abs(value - first_value)
     end
-    return nothing
+    return panel_column_mean_and_scale(panel, panel_column, total, total_distance)
 end
 
 function fill_panel_column!(panel_column::AbstractVector{Float64}, values::AbstractVector{<:Real})::Nothing
@@ -283,24 +303,21 @@ function fill_panel_column!(panel_column::AbstractVector{Float64}, values::Abstr
     return nothing
 end
 
-# The mean of a column of a `panel`, and the scale that makes its centered values have a unit norm (0 for a constant
-# column, whose correlations are all 0).
-function panel_column_mean_and_scale(panel::AbstractMatrix{Float64}, panel_column::Integer)::Tuple{Float64, Float64}
+# The mean of a column of a `panel` from the `total` of its values, and the scale that makes its centered values have a
+# unit norm. The scale is 0 for a constant column, whose `total_distance` of its values from its first one is 0.
+function panel_column_mean_and_scale(
+    panel::AbstractMatrix{Float64},
+    panel_column::Integer,
+    total::Float64,
+    total_distance::Float64,
+)::Tuple{Float64, Float64}
     n_rows = size(panel, 1)
-    first_value = panel[1, panel_column]
-    total = 0.0
-    total_distance = 0.0
-    @check_turbo_matrix(panel)
-    @turbo for index in 1:n_rows
-        value = panel[index, panel_column]
-        total += value
-        total_distance += abs(value - first_value)
-    end
     column_mean = total / n_rows
     if total_distance == 0.0
         return (column_mean, 0.0)
     end
     squared_norm = 0.0
+    @check_turbo_matrix(panel)
     @turbo for index in 1:n_rows
         centered_value = panel[index, panel_column] - column_mean
         squared_norm += centered_value * centered_value
@@ -308,12 +325,18 @@ function panel_column_mean_and_scale(panel::AbstractMatrix{Float64}, panel_colum
     return (column_mean, 1.0 / sqrt(squared_norm))
 end
 
-# Center and scale the columns of a `panel`, by their own means and scales.
-function normalize_panel!(panel::AbstractMatrix{Float64})::Nothing
+# Fill the `panel` with the values of the columns at `positions` of a `source`, read by the worker `worker_id`, centered
+# and scaled by their own means and scales.
+function fill_normalized_panel!(
+    panel::AbstractMatrix{Float64},
+    source::Union{PlainColumns, ReaderColumns},
+    worker_id::Integer,
+    positions::UnitRange{Int},
+)::Nothing
     n_rows = size(panel, 1)
     @check_turbo_matrix(panel)
-    for panel_column in axes(panel, 2)
-        column_mean, column_scale = panel_column_mean_and_scale(panel, panel_column)
+    for (panel_column, position) in enumerate(positions)
+        column_mean, column_scale = fill_panel_column_with_statistics!(panel, panel_column, source, worker_id, position)
         @turbo for index in 1:n_rows
             panel[index, panel_column] = (panel[index, panel_column] - column_mean) * column_scale
         end
@@ -321,22 +344,67 @@ function normalize_panel!(panel::AbstractMatrix{Float64})::Nothing
     return nothing
 end
 
-# Center and scale the columns of a `panel` of the columns at `positions`, by their precomputed means and scales.
-function normalize_panel!(
+# Fill the `panel` with the values of the columns at `positions` of a `source`, read by the worker `worker_id`, centered
+# and scaled by their precomputed means and scales. Each value is read once.
+function fill_normalized_panel!(
     panel::AbstractMatrix{Float64},
+    source::PlainColumns{<:Real, UnitRange{Int}},
+    ::Integer,
     positions::UnitRange{Int},
     mean_per_column::AbstractVector{Float64},
     scale_per_column::AbstractVector{Float64},
 )::Nothing
-    n_rows = size(panel, 1)
+    parent_matrix = source.parent
+    first_row = first(source.rows)
+    n_rows = length(source.rows)
+    @check_turbo_matrix(parent_matrix)
     @check_turbo_matrix(panel)
     for (panel_column, position) in enumerate(positions)
+        column = Int(source.columns[position])
         column_mean = mean_per_column[position]
         column_scale = scale_per_column[position]
         @turbo for index in 1:n_rows
-            panel[index, panel_column] = (panel[index, panel_column] - column_mean) * column_scale
+            panel[index, panel_column] =
+                (Float64(parent_matrix[first_row + index - 1, column]) - column_mean) * column_scale
         end
     end
+    return nothing
+end
+
+function fill_normalized_panel!(
+    panel::AbstractMatrix{Float64},
+    source::PlainColumns,
+    ::Integer,
+    positions::UnitRange{Int},
+    mean_per_column::AbstractVector{Float64},
+    scale_per_column::AbstractVector{Float64},
+)::Nothing
+    parent_matrix = source.parent
+    rows = source.rows
+    @check_turbo_matrix(parent_matrix)
+    @check_turbo_matrix(panel)
+    @check_turbo_vector(rows)
+    for (panel_column, position) in enumerate(positions)
+        column = Int(source.columns[position])
+        column_mean = mean_per_column[position]
+        column_scale = scale_per_column[position]
+        @turbo for index in eachindex(rows)
+            panel[index, panel_column] = (Float64(parent_matrix[Int(rows[index]), column]) - column_mean) * column_scale
+        end
+    end
+    return nothing
+end
+
+# The streamed side of several resident panels is always plain (a costly one is materialized first).
+function fill_normalized_panel!(  # UNTESTED
+    ::AbstractMatrix{Float64},
+    ::ReaderColumns,
+    ::Integer,
+    ::UnitRange{Int},
+    ::AbstractVector{Float64},
+    ::AbstractVector{Float64},
+)::Nothing
+    @assert false
     return nothing
 end
 
@@ -469,8 +537,7 @@ function correlate_blocks!(
 
     if is_one_resident_panel
         @views shared_panel = shared_resident_panel[1:n_rows, 1:n_resident_columns]
-        fill_panel!(shared_panel, loop_source(resident_source, 1), 1, 1:n_resident_columns)
-        normalize_panel!(shared_panel)
+        fill_normalized_panel!(shared_panel, loop_source(resident_source, 1), 1, 1:n_resident_columns)
     end
 
     statistics_columns = loop_source(streamed_source, buffers === nothing ? n_streamed_panels : 1)
@@ -480,10 +547,9 @@ function correlate_blocks!(
     function visit_statistics(panel_index::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
         positions = panel_positions(panel_index, streamed_width, n_streamed_columns)
         @views panel = worker_buffers.streamed_panel[1:n_rows, 1:length(positions)]
-        fill_panel!(panel, statistics_columns, worker_id, positions)
         for (panel_column, position) in enumerate(positions)
             streamed_mean_per_column[position], streamed_scale_per_column[position] =
-                panel_column_mean_and_scale(panel, panel_column)
+                fill_panel_column_with_statistics!(panel, panel_column, statistics_columns, worker_id, position)
         end
         return nothing
     end
@@ -496,19 +562,19 @@ function correlate_blocks!(
         else
             resident_positions = panel_positions(position, resident_width, n_resident_columns)
             @views resident_panel = worker_buffers.resident_panel[1:n_rows, 1:length(resident_positions)]
-            fill_panel!(resident_panel, resident_columns, worker_id, resident_positions)
-            normalize_panel!(resident_panel)
+            fill_normalized_panel!(resident_panel, resident_columns, worker_id, resident_positions)
             streamed_panel_indices = (is_upper_blocks_only ? position : 1):n_streamed_panels
         end
         for streamed_panel_index in streamed_panel_indices
             streamed_positions = panel_positions(streamed_panel_index, streamed_width, n_streamed_columns)
             @views streamed_panel = worker_buffers.streamed_panel[1:n_rows, 1:length(streamed_positions)]
-            fill_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
             if is_one_resident_panel
-                normalize_panel!(streamed_panel)
+                fill_normalized_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
             else
-                normalize_panel!(
+                fill_normalized_panel!(
                     streamed_panel,
+                    streamed_columns,
+                    worker_id,
                     streamed_positions,
                     streamed_mean_per_column,
                     streamed_scale_per_column,
