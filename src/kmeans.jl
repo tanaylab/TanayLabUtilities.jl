@@ -202,6 +202,7 @@ struct KMeansBuffers{T <: AbstractFloat}
     flipped_points::AbstractMatrix{T}        # n × d: the points, for computing their distances to the centers
     center_sums::AbstractMatrix{Float64}     # d × k: the sums of the points of each center
     assignments::AbstractVector{Int}         # n: point-to-cluster assignments
+    previous_assignments::AbstractVector{Int}  # n: point-to-cluster assignments at the last update of the centers
     nearest_centers::AbstractVector{Int}     # n: scratch (the nearest center to each point so far)
     costs::AbstractVector{T}                 # n: assignment costs
     counts::AbstractVector{Int}              # k: points per cluster
@@ -225,6 +226,7 @@ function KMeansBuffers{T}(;
         Matrix{T}(undef, n_points, n_dims),       # flipped_points
         Matrix{Float64}(undef, n_dims, max_k),    # center_sums
         Vector{Int}(undef, n_points),             # assignments
+        Vector{Int}(undef, n_points),             # previous_assignments
         Vector{Int}(undef, n_points),             # nearest_centers
         Vector{T}(undef, n_points),               # costs
         Vector{Int}(undef, max_k),                # counts
@@ -249,6 +251,7 @@ function KMeansBuffers(
         @view(buffers.flipped_points[1:n_points, 1:n_dims]),  # flipped_points
         @view(buffers.center_sums[1:n_dims, 1:k]),            # center_sums
         @view(buffers.assignments[1:n_points]),               # assignments
+        @view(buffers.previous_assignments[1:n_points]),      # previous_assignments
         @view(buffers.nearest_centers[1:n_points]),           # nearest_centers
         @view(buffers.costs[1:n_points]),               # costs
         @view(buffers.counts[1:k]),                     # counts
@@ -298,7 +301,8 @@ Clustering.nclusters(r::KmeansResultView) = length(r.counts)
 Same as `kmeans!`, but if `buffers` are specified, run allocation-free code. Seeding is restricted to `:kmpp`.
 Implementation is otherwise the same as `Clustering.kmeans!`, except that with `buffers`, the distances, the total cost
 and the sums of the centers are summed in `Float64` (the costs and the centers keep the type of the `centers`, and the
-total cost is `Float64`).
+total cost is `Float64`). After the first iteration, the sums of the centers are updated by the points that moved,
+instead of being summed again.
 
 If the `buffers` were created with `pruning`, the assignments of the points to the centers are pruned when there are at
 least $(MIN_PRUNED_K) centers, or $(MIN_PRUNED_K_OF_LARGE_DIMS) centers in at least $(MIN_LARGE_DIMS) dimensions: a
@@ -541,6 +545,7 @@ function _kmeans_buffered!(
     k = size(centers, 2)
 
     assignments = buffers.assignments
+    previous_assignments = buffers.previous_assignments
     costs = buffers.costs
     counts = buffers.counts
     wcounts = buffers.wcounts
@@ -563,6 +568,7 @@ function _kmeans_buffered!(
             pruning,
             flipped_points,
             assignments,
+            previous_assignments,
             costs,
             counts,
             wcounts,
@@ -603,7 +609,16 @@ function _kmeans_buffered!(
     while !converged && t < maxiter
         t += 1
 
-        _update_centers!(X, assignments, to_update, centers, center_sums, wcounts)
+        _update_centers!(
+            X,
+            assignments,
+            previous_assignments,
+            to_update,
+            centers,
+            center_sums,
+            wcounts;
+            is_first = t == 1,
+        )
 
         if !isempty(unused)
             _repick_unused_centers!(centers, unused, X, costs, buffers.ds, buffers.tcosts, rng)
@@ -741,33 +756,55 @@ function _collect_unused!(unused::Vector{Int}, to_update::AbstractVector{Bool}, 
     return nothing
 end
 
+# Set the `centers` marked `to_update` to the means of their points. The first update of a call sums the points of every
+# center. A later update moves the points whose center changed since the previous update from the sums of their old
+# center to those of their new one, in point order, so the sums don't depend on how the assignments were found. The
+# sums of a center with no points are exactly zero.
 function _update_centers!(
     X::AbstractMatrix{<:Real},
     assignments::AbstractVector{Int},
+    previous_assignments::AbstractVector{Int},
     to_update::AbstractVector{Bool},
     centers::AbstractMatrix{<:AbstractFloat},
     center_sums::AbstractMatrix{Float64},
-    wcounts::AbstractVector{Int},
+    wcounts::AbstractVector{Int};
+    is_first::Bool,
 )::Nothing
     d, n = size(X)
     k = size(centers, 2)
 
-    @inbounds for j in 1:k
-        if to_update[j]
-            wcounts[j] = 0
-            for i in 1:d
-                center_sums[i, j] = 0.0
-            end
-        end
-    end
-
-    @inbounds for j in 1:n
-        cj = assignments[j]
-        if to_update[cj]
+    if is_first
+        fill!(center_sums, 0.0)
+        fill!(wcounts, 0)
+        @inbounds for j in 1:n
+            cj = assignments[j]
             for i in 1:d
                 center_sums[i, cj] += X[i, j]
             end
             wcounts[cj] += 1
+            previous_assignments[j] = cj
+        end
+    else
+        @inbounds for j in 1:n
+            cj = assignments[j]
+            pj = previous_assignments[j]
+            if cj != pj
+                for i in 1:d
+                    value = X[i, j]
+                    center_sums[i, pj] -= value
+                    center_sums[i, cj] += value
+                end
+                wcounts[pj] -= 1
+                wcounts[cj] += 1
+                previous_assignments[j] = cj
+            end
+        end
+        @inbounds for j in 1:k
+            if wcounts[j] == 0
+                for i in 1:d
+                    center_sums[i, j] = 0.0
+                end
+            end
         end
     end
 
@@ -1363,6 +1400,7 @@ function _pruned_kmeans!(
     pruning::PruningBuffers,
     flipped_points::AbstractMatrix{<:Real},
     assignments::AbstractVector{Int},
+    previous_assignments::AbstractVector{Int},
     costs::AbstractVector{<:AbstractFloat},
     counts::AbstractVector{Int},
     wcounts::AbstractVector{Int},
@@ -1455,7 +1493,16 @@ function _pruned_kmeans!(
         t += 1
 
         previous_centers .= centers
-        _update_centers!(values_of_points, assignments, to_update, centers, center_sums, wcounts)
+        _update_centers!(
+            values_of_points,
+            assignments,
+            previous_assignments,
+            to_update,
+            centers,
+            center_sums,
+            wcounts;
+            is_first = t == 1,
+        )
         if !isempty(unused)
             _repick_unused_centers!(centers, unused, values_of_points, costs, ds, tcosts, rng)
             for i in unused

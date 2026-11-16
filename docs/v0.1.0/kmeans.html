@@ -416,7 +416,7 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>centers
 </code>, and the total cost is 
 <code>Float64
-</code>).
+</code>). After the first iteration, the sums of the centers are updated by the points that moved, instead of being summed again.
 </p>
 <p>If the 
 <code>buffers

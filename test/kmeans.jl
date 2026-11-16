@@ -106,6 +106,33 @@ nested_test("kmeans") do
             @test result.centers ≈ expected_centers rtol = 1e-7
         end
 
+        nested_test("centers are the means of their points") do
+            # The centers after `maxiter` iterations are the means of the assignments after `maxiter - 1` iterations.
+            # The last center starts with no points, so it is repicked, and its sums start again from zero.
+            points = randn(Random.Xoshiro(13), Float32, 4, 2_000)
+            initial_centers = points[:, 1:33]
+            initial_centers[:, 33] .= 100
+            for pruning in (false, true)
+                buffers = KMeansBuffers{Float32}(; n_dims = 4, max_k = 33, n_points = 2_000, pruning)
+                previous_assignments = nothing
+                for maxiter in 1:8
+                    result =
+                        kmeans_in_buffers!(points, copy(initial_centers); buffers, maxiter, rng = Random.Xoshiro(1))
+                    if previous_assignments !== nothing
+                        for center_index in 1:33
+                            member_indices = findall(==(center_index), previous_assignments)
+                            if !isempty(member_indices)
+                                expected_center =
+                                    vec(sum(Float64, points[:, member_indices]; dims = 2)) ./ length(member_indices)
+                                @test result.centers[:, center_index] ≈ expected_center atol = 1e-6
+                            end
+                        end
+                    end
+                    previous_assignments = copy(result.assignments)
+                end
+            end
+        end
+
         nested_test("ties go to the first center") do
             points = Float32[0 2 1; 0 0 5]
             buffers = KMeansBuffers{Float32}(; n_dims = 2, max_k = 2, n_points = 3)
