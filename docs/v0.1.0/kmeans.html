@@ -265,7 +265,12 @@
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer)::KMeansBuffers where {T&lt;: AbstractFloat}
+<code class="language-julia hljs">KMeansBuffers{T}(;
+    n_dims::Integer,
+    max_k::Integer,
+    n_points::Integer,
+    pruning::Bool = false,
+)::KMeansBuffers where {T&lt;: AbstractFloat}
 KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::Integer) where {T &lt;: AbstractFloat}
 </code>
 </pre>
@@ -275,7 +280,13 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>T
 </code>; the sums of the centers are 
 <code>Float64
-</code>.
+</code>. With 
+<code>pruning
+</code>, also pre-allocate the buffers for pruning the assignments of the points to the centers (see 
+<a href="kmeans.html#TanayLabUtilities.KMeans.kmeans_in_buffers!">
+<code>kmeans_in_buffers!
+</code>
+</a>).
 </p>
 </div>
 </section>
@@ -406,6 +417,12 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 </code>, and the total cost is 
 <code>Float64
 </code>).
+</p>
+<p>If the 
+<code>buffers
+</code> were created with 
+<code>pruning
+</code>, the assignments of the points to the centers are pruned when there are at least 32 centers, or 24 centers in at least 31 dimensions: a point skips the centers that bounds on their distances prove to be farther than its own center. This gives the same results, and is faster for many centers, but it runs serially, so it suits calls inside a parallel loop.
 </p>
 <p>The 
 <code>buffers

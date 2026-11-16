@@ -50,13 +50,152 @@ function _sq_euclidean_colwise!(
     return nothing
 end
 
+# Pruned assignments. The centers are split into groups, and each point keeps a lower bound on its distance to the
+# centers of each group other than its own (Yinyang k-means). A point whose own distance is below a group's bound skips
+# the group's centers. This gives the same results as the plain assignment: a center is skipped only if it is strictly
+# farther than the point's center, so ties still go to the first center, and every computed distance has the plain
+# kernel's arithmetic. The points that kept their center since the last re-sort are searched in place in the flipped
+# points, sorted by their centers; the points that moved since are gathered from their columns and searched apart.
+
+# Below this many centers, the plain assignment is faster.
+const MIN_PRUNED_K = 32
+
+# With at least this many dimensions, pruning is faster from `MIN_PRUNED_K_OF_LARGE_DIMS` centers.
+const MIN_LARGE_DIMS = 31
+
+# The fewest centers for pruning with at least `MIN_LARGE_DIMS` dimensions.
+const MIN_PRUNED_K_OF_LARGE_DIMS = 24
+
+# The centers per group, from `MIN_PRUNED_K` centers.
+const CENTERS_PER_GROUP = 32
+
+# The centers per group, below `MIN_PRUNED_K` centers.
+const CENTERS_PER_GROUP_OF_SMALL_K = 12
+
+# When more than this fraction of the points moved since the last re-sort, the flipped points are sorted again.
+const MAX_STRAYS_FRACTION = 0.1
+
+# A group needed by at most this fraction of a tile's points is searched for these points only, gathered.
+const MAX_GATHERED_FRACTION = 0.5
+
+# The relative margin a bound must clear to skip a distance, covering the rounding of the bounds.
+const BOUND_MARGIN = 1e-9
+
+# Whether to prune the assignments of `k` centers in `n_dims` dimensions.
+function _is_pruned_by_size(n_dims::Integer, k::Integer)::Bool
+    return k >= MIN_PRUNED_K || (n_dims >= MIN_LARGE_DIMS && k >= MIN_PRUNED_K_OF_LARGE_DIMS)
+end
+
+# The number of groups for pruning the assignments of `k` centers.
+function _n_groups(k::Integer)::Int
+    return cld(k, k >= MIN_PRUNED_K ? CENTERS_PER_GROUP : CENTERS_PER_GROUP_OF_SMALL_K)
+end
+
+# The most groups for any number of centers up to `max_k`.
+function _max_n_groups(max_k::Integer)::Int
+    return max(_n_groups(max_k), _n_groups(min(max_k, MIN_PRUNED_K - 1)))
+end
+
+# The buffers of the pruned assignments, for up to `max_k` centers, `n_points` points and `n_dims` dimensions. The rows
+# of the tile buffers are a tile's points; their columns, where they have any, are groups.
+struct PruningBuffers{T <: AbstractFloat}
+    group_per_center::Vector{Int}
+    center_per_group_position::Vector{Int}           # the centers, by group
+    first_position_per_group::Vector{Int}            # into `center_per_group_position`, and one past the last group
+    group_centers::Matrix{Float64}                   # d × groups: the mean of each group's centers, for grouping them
+    n_centers_per_group::Vector{Int}
+    group_ordered_centers::Matrix{T}                 # k × d: the centers, by group
+    previous_centers::Matrix{T}                      # d × k
+    max_movement_per_group::Vector{Float64}
+    point_per_slot::Vector{Int}                      # the flipped points' rows, sorted by center at the last re-sort
+    home_point_per_slot::Vector{Int}                 # 0 for a point that moved since the last re-sort
+    home_center_per_slot::Vector{Int}
+    slot_per_point::Vector{Int}
+    first_slot_per_center::Vector{Int}               # and one past the last center
+    own_squared_per_slot::Vector{Float64}
+    best_squared_per_slot::Vector{Float64}
+    best_center_per_slot::Vector{Int}
+    lower_per_slot_per_group::Matrix{Float64}        # n × groups
+    other_lower_per_slot_per_group::Matrix{Float64}  # n × groups: the destination of a re-sort
+    stray_points::Vector{Int}                        # the points that moved since the last re-sort
+    best_center_per_stray::Vector{Int}
+    best_squared_per_stray::Vector{Float64}
+    stray_tile_points::Matrix{T}                     # tile × d
+    stray_tile_point::Vector{Int}
+    stray_tile_assigned::Vector{Int}
+    stray_tile_own::Vector{Float64}
+    stray_tile_best_squared::Vector{Float64}
+    stray_tile_best_center::Vector{Int}
+    stray_tile_lower::Matrix{Float64}                # tile × groups
+    min1_per_row_per_group::Matrix{Float64}          # tile × groups: the smallest distance to the group's centers
+    argmin1_per_row_per_group::Matrix{Int}           # tile × groups
+    min2_per_row_per_group::Matrix{Float64}          # tile × groups: the second smallest distance
+    mode_per_group::Vector{Int}                      # 0: skipped, 1: dense, 2: gathered
+    needed_rows_per_group::Matrix{Int}               # tile × groups: the tile's rows that need the group, if gathered
+    n_needed_per_group::Vector{Int}
+    gathered_points::Matrix{T}                       # tile × d
+    gathered_best_squared::Vector{Float64}
+    gathered_best_center::Vector{Int}
+    distance_block::Matrix{Float64}                  # tile × k
+end
+
+function PruningBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) where {T <: AbstractFloat}
+    max_n_groups = _max_n_groups(max_k)
+    return PruningBuffers{T}(
+        Vector{Int}(undef, max_k),
+        Vector{Int}(undef, max_k),
+        Vector{Int}(undef, max_n_groups + 1),
+        Matrix{Float64}(undef, n_dims, max_n_groups),
+        Vector{Int}(undef, max_n_groups),
+        Matrix{T}(undef, max_k, n_dims),
+        Matrix{T}(undef, n_dims, max_k),
+        Vector{Float64}(undef, max_n_groups),
+        Vector{Int}(undef, n_points),
+        Vector{Int}(undef, n_points),
+        Vector{Int}(undef, n_points),
+        Vector{Int}(undef, n_points),
+        Vector{Int}(undef, max_k + 1),
+        Vector{Float64}(undef, n_points),
+        Vector{Float64}(undef, n_points),
+        Vector{Int}(undef, n_points),
+        Matrix{Float64}(undef, n_points, max_n_groups),
+        Matrix{Float64}(undef, n_points, max_n_groups),
+        Vector{Int}(undef, n_points),
+        Vector{Int}(undef, n_points),
+        Vector{Float64}(undef, n_points),
+        Matrix{T}(undef, ASSIGNMENT_TILE_SIZE, n_dims),
+        Vector{Int}(undef, ASSIGNMENT_TILE_SIZE),
+        Vector{Int}(undef, ASSIGNMENT_TILE_SIZE),
+        Vector{Float64}(undef, ASSIGNMENT_TILE_SIZE),
+        Vector{Float64}(undef, ASSIGNMENT_TILE_SIZE),
+        Vector{Int}(undef, ASSIGNMENT_TILE_SIZE),
+        Matrix{Float64}(undef, ASSIGNMENT_TILE_SIZE, max_n_groups),
+        Matrix{Float64}(undef, ASSIGNMENT_TILE_SIZE, max_n_groups),
+        Matrix{Int}(undef, ASSIGNMENT_TILE_SIZE, max_n_groups),
+        Matrix{Float64}(undef, ASSIGNMENT_TILE_SIZE, max_n_groups),
+        Vector{Int}(undef, max_n_groups),
+        Matrix{Int}(undef, ASSIGNMENT_TILE_SIZE, max_n_groups),
+        Vector{Int}(undef, max_n_groups),
+        Matrix{T}(undef, ASSIGNMENT_TILE_SIZE, n_dims),
+        Vector{Float64}(undef, ASSIGNMENT_TILE_SIZE),
+        Vector{Int}(undef, ASSIGNMENT_TILE_SIZE),
+        Matrix{Float64}(undef, ASSIGNMENT_TILE_SIZE, max_k),
+    )
+end
+
 """
-    KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer)::KMeansBuffers where {T<: AbstractFloat}
+    KMeansBuffers{T}(;
+        n_dims::Integer,
+        max_k::Integer,
+        n_points::Integer,
+        pruning::Bool = false,
+    )::KMeansBuffers where {T<: AbstractFloat}
     KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::Integer) where {T <: AbstractFloat}
 
 Pre-allocate buffers for allocation-free K-Means computation. Create a smaller view sharing the storage with
 `KMeansBuffers(buffers; n_dims, k, n_points)`. The centers and the costs are of type `T`; the sums of the centers are
-`Float64`.
+`Float64`. With `pruning`, also pre-allocate the buffers for pruning the assignments of the points to the centers (see
+[`kmeans_in_buffers!`](@ref)).
 """
 struct KMeansBuffers{T <: AbstractFloat}
     centers::AbstractMatrix{T}               # d × k: working copy of centers
@@ -72,9 +211,15 @@ struct KMeansBuffers{T <: AbstractFloat}
     ds::AbstractVector{Float64}              # n: scratch (repick / seed mincosts)
     tcosts::AbstractVector{Float64}          # n: scratch (repick / seed tmpcosts)
     seed_indices::AbstractVector{Int}        # k: seed point indices for kmpp
+    pruning::Maybe{PruningBuffers{T}}        # the buffers of the pruned assignments (shared by the views)
 end
 
-function KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) where {T <: AbstractFloat}
+function KMeansBuffers{T}(;
+    n_dims::Integer,
+    max_k::Integer,
+    n_points::Integer,
+    pruning::Bool = false,
+) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
         Matrix{T}(undef, n_dims, max_k),          # centers
         Matrix{T}(undef, n_points, n_dims),       # flipped_points
@@ -89,6 +234,7 @@ function KMeansBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) 
         Vector{Float64}(undef, n_points),         # ds
         Vector{Float64}(undef, n_points),         # tcosts
         Vector{Int}(undef, max_k),                # seed_indices
+        pruning ? PruningBuffers{T}(; n_dims, max_k, n_points) : nothing,  # pruning
     )
 end
 
@@ -112,6 +258,7 @@ function KMeansBuffers(
         @view(buffers.ds[1:n_points]),                  # ds
         @view(buffers.tcosts[1:n_points]),              # tcosts
         @view(buffers.seed_indices[1:k]),               # seed_indices
+        buffers.pruning,                                # pruning (shared)
     )
 end
 
@@ -152,6 +299,11 @@ Same as `kmeans!`, but if `buffers` are specified, run allocation-free code. See
 Implementation is otherwise the same as `Clustering.kmeans!`, except that with `buffers`, the distances, the total cost
 and the sums of the centers are summed in `Float64` (the costs and the centers keep the type of the `centers`, and the
 total cost is `Float64`).
+
+If the `buffers` were created with `pruning`, the assignments of the points to the centers are pruned when there are at
+least $(MIN_PRUNED_K) centers, or $(MIN_PRUNED_K_OF_LARGE_DIMS) centers in at least $(MIN_LARGE_DIMS) dimensions: a
+point skips the centers that bounds on their distances prove to be farther than its own center. This gives the same
+results, and is faster for many centers, but it runs serially, so it suits calls inside a parallel loop.
 
 The `buffers` must have room for at least the dimensions and points of `X` and the clusters of `centers`. Only the
 part of them that fits these sizes is used.
@@ -318,6 +470,30 @@ function _kmeans_buffered!(
     # The distances are computed from a copy of the points whose rows are the points, so the loop across the points
     # reads contiguous memory.
     flipped_points = buffers.flipped_points
+
+    pruning = buffers.pruning
+    if pruning !== nothing && _is_pruned_by_size(size(X, 1), k)
+        objv, t, converged = _pruned_kmeans!(
+            X,
+            centers,
+            pruning,
+            flipped_points,
+            assignments,
+            costs,
+            counts,
+            wcounts,
+            to_update,
+            unused,
+            center_sums,
+            buffers.ds,
+            buffers.tcosts,
+            maxiter,
+            tol,
+            rng,
+        )
+        return KmeansResultView(centers, assignments, costs, counts, wcounts, objv, t, converged)
+    end
+
     relayout!(flip(flipped_points), X)
 
     _update_assignments!(
@@ -421,10 +597,7 @@ function _update_assignments!(
     is_init::Bool,
 )::Nothing
     n = size(flipped_points, 1)
-    k = size(centers, 2)
-
     fill!(counts, 0)
-    empty!(unused)
     fill!(to_update, is_init)
 
     @assert all(isfinite, centers) "non-finite k-means centers"
@@ -465,13 +638,19 @@ function _update_assignments!(
         counts[min_a] += 1
     end
 
-    for i in 1:k
-        if counts[i] == 0
-            push!(unused, i)
-            to_update[i] = false
+    _collect_unused!(unused, to_update, counts)
+    return nothing
+end
+
+# Collect the centers with no points into `unused`, and mark them as not needing an update.
+function _collect_unused!(unused::Vector{Int}, to_update::AbstractVector{Bool}, counts::AbstractVector{Int})::Nothing
+    empty!(unused)
+    for center_index in eachindex(counts)
+        if counts[center_index] == 0
+            push!(unused, center_index)
+            to_update[center_index] = false
         end
     end
-
     return nothing
 end
 
@@ -565,6 +744,759 @@ function _repick_unused_centers!(
     end
 
     return nothing
+end
+
+# The squared distance of each row of `rows` from the single `center_index`, also as the row's best.
+function _run_own_pass!(
+    own_squared_per_row::AbstractVector{Float64},
+    best_squared_per_row::AbstractVector{Float64},
+    best_center_per_row::AbstractVector{Int},
+    row_points::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    center_index::Int,
+    rows::UnitRange{Int},
+)::Nothing
+    n_dims = size(row_points, 2)
+    @check_turbo_vector(own_squared_per_row)
+    @check_turbo_vector(best_squared_per_row)
+    @check_turbo_vector(best_center_per_row)
+    @check_turbo_matrix(row_points)
+    @check_turbo_matrix(centers)
+    @turbo for row in rows
+        squared_distance = 0.0
+        for dimension_index in 1:n_dims
+            difference = Float64(row_points[row, dimension_index] - centers[dimension_index, center_index])
+            squared_distance += difference * difference
+        end
+        own_squared_per_row[row] = squared_distance
+        best_squared_per_row[row] = squared_distance
+        best_center_per_row[row] = center_index
+    end
+    return nothing
+end
+
+# The squared distance of each row of `rows` from its own assigned center, also as the row's best.
+function _gathered_own_pass!(
+    own_squared_per_row::AbstractVector{Float64},
+    best_squared_per_row::AbstractVector{Float64},
+    best_center_per_row::AbstractVector{Int},
+    assigned_center_per_row::AbstractVector{Int},
+    row_points::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    rows::UnitRange{Int},
+)::Nothing
+    n_dims = size(row_points, 2)
+    @check_turbo_vector(own_squared_per_row)
+    @check_turbo_vector(best_squared_per_row)
+    @check_turbo_vector(best_center_per_row)
+    @check_turbo_vector(assigned_center_per_row)
+    @check_turbo_matrix(row_points)
+    @check_turbo_matrix(centers)
+    @turbo for row in rows
+        center_index = assigned_center_per_row[row]
+        squared_distance = 0.0
+        for dimension_index in 1:n_dims
+            difference = Float64(row_points[row, dimension_index] - centers[dimension_index, center_index])
+            squared_distance += difference * difference
+        end
+        own_squared_per_row[row] = squared_distance
+        best_squared_per_row[row] = squared_distance
+        best_center_per_row[row] = center_index
+    end
+    return nothing
+end
+
+# How many rows of `rows` with a point can't skip the group whose lower bounds are `lower_per_row`.
+function _count_needing_rows(
+    point_per_row::AbstractVector{Int},
+    own_squared_per_row::AbstractVector{Float64},
+    lower_per_row::AbstractVector{Float64},
+    rows::UnitRange{Int},
+)::Int
+    @check_turbo_vector(point_per_row)
+    @check_turbo_vector(own_squared_per_row)
+    @check_turbo_vector(lower_per_row)
+    n_needed = 0
+    @turbo for row in rows
+        lower = lower_per_row[row] * (1 - BOUND_MARGIN)
+        is_skipped = (point_per_row[row] == 0) | ((lower > 0) & (own_squared_per_row[row] < lower * lower))
+        n_needed += ifelse(is_skipped, 0, 1)
+    end
+    return n_needed
+end
+
+# Whether a row can't skip a group, by its own squared distance and its lower bound of the group.
+@inline function _is_needing(own_squared::Float64, lower::Float64)::Bool
+    margin_lower = lower * (1 - BOUND_MARGIN)
+    return !(margin_lower > 0 && own_squared < margin_lower * margin_lower)
+end
+
+# The squared distances of the rows `1:n_rows` from the group's centers (the rows of `group_centers`), with the plain
+# kernel's arithmetic.
+function _fill_distance_block!(
+    squared_per_row_per_center::AbstractMatrix{Float64},
+    row_points::AbstractMatrix,
+    group_centers::AbstractMatrix,
+    n_rows::Int,
+)::Nothing
+    n_dims = size(row_points, 2)
+    n_group_centers = size(group_centers, 1)
+    @check_turbo_matrix(squared_per_row_per_center)
+    @check_turbo_matrix(row_points)
+    @check_turbo_matrix(group_centers)
+    @turbo for center_position in 1:n_group_centers, row in 1:n_rows
+        squared_distance = 0.0
+        for dimension_index in 1:n_dims
+            difference = Float64(row_points[row, dimension_index] - group_centers[center_position, dimension_index])
+            squared_distance += difference * difference
+        end
+        squared_per_row_per_center[row, center_position] = squared_distance
+    end
+    return nothing
+end
+
+# Fold one center's column of the distance block into the rows' best (the first center on ties) and into the rows' two
+# smallest distances to the group's centers.
+function _merge_center_column!(
+    squared_per_row_per_center::AbstractMatrix{Float64},
+    center_position::Int,
+    center_index::Int,
+    n_rows::Int,
+    best_squared_per_row::AbstractVector{Float64},
+    best_center_per_row::AbstractVector{Int},
+    min1_per_row::AbstractVector{Float64},
+    argmin1_per_row::AbstractVector{Int},
+    min2_per_row::AbstractVector{Float64},
+)::Nothing
+    @check_turbo_matrix(squared_per_row_per_center)
+    @check_turbo_vector(best_squared_per_row)
+    @check_turbo_vector(best_center_per_row)
+    @check_turbo_vector(min1_per_row)
+    @check_turbo_vector(argmin1_per_row)
+    @check_turbo_vector(min2_per_row)
+    @turbo for row in 1:n_rows
+        squared_distance = squared_per_row_per_center[row, center_position]
+        is_closer =
+            (squared_distance < best_squared_per_row[row]) |
+            ((squared_distance == best_squared_per_row[row]) & (center_index < best_center_per_row[row]))
+        best_squared_per_row[row] = ifelse(is_closer, squared_distance, best_squared_per_row[row])
+        best_center_per_row[row] = ifelse(is_closer, center_index, best_center_per_row[row])
+        is_new_min = squared_distance < min1_per_row[row]
+        min2_per_row[row] = ifelse(is_new_min, min1_per_row[row], min(min2_per_row[row], squared_distance))
+        argmin1_per_row[row] = ifelse(is_new_min, center_index, argmin1_per_row[row])
+        min1_per_row[row] = ifelse(is_new_min, squared_distance, min1_per_row[row])
+    end
+    return nothing
+end
+
+# Search the centers of a group for the rows `1:n_rows`, updating their best and their two smallest distances to the
+# group's centers. The two smallest distances start as `Inf`, which a group with no other center keeps (a bound of no
+# candidate, approved).
+function _search_group_centers!(
+    pruning::PruningBuffers,
+    group_index::Int,
+    row_points::AbstractMatrix,
+    n_rows::Int,
+    best_squared_per_row::AbstractVector{Float64},
+    best_center_per_row::AbstractVector{Int},
+    min1_per_row::AbstractVector{Float64},
+    argmin1_per_row::AbstractVector{Int},
+    min2_per_row::AbstractVector{Float64},
+)::Nothing
+    @views fill!(min1_per_row[1:n_rows], Inf)
+    @views fill!(min2_per_row[1:n_rows], Inf)
+    @views fill!(argmin1_per_row[1:n_rows], 0)
+    positions = pruning.first_position_per_group[group_index]:(pruning.first_position_per_group[group_index + 1] - 1)
+    _fill_distance_block!(pruning.distance_block, row_points, view(pruning.group_ordered_centers, positions, :), n_rows)
+    for (center_position, position) in enumerate(positions)
+        _merge_center_column!(
+            pruning.distance_block,
+            center_position,
+            pruning.center_per_group_position[position],
+            n_rows,
+            best_squared_per_row,
+            best_center_per_row,
+            min1_per_row,
+            argmin1_per_row,
+            min2_per_row,
+        )
+    end
+    return nothing
+end
+
+# Set the lower bound of each row of `rows` with a point to its distance to the group's nearest center other than its
+# best. A row with no point keeps its bound.
+function _update_dense_lower_bounds!(
+    lower_per_row::AbstractVector{Float64},
+    point_per_row::AbstractVector{Int},
+    best_center_per_row::AbstractVector{Int},
+    min1_per_row::AbstractVector{Float64},
+    argmin1_per_row::AbstractVector{Int},
+    min2_per_row::AbstractVector{Float64},
+    rows::UnitRange{Int},
+)::Nothing
+    @check_turbo_vector(lower_per_row)
+    @check_turbo_vector(point_per_row)
+    @check_turbo_vector(best_center_per_row)
+    @check_turbo_vector(min1_per_row)
+    @check_turbo_vector(argmin1_per_row)
+    @check_turbo_vector(min2_per_row)
+    @turbo for row in rows
+        lower_squared = ifelse(argmin1_per_row[row] == best_center_per_row[row], min2_per_row[row], min1_per_row[row])
+        lower_per_row[row] = ifelse(point_per_row[row] == 0, lower_per_row[row], sqrt(lower_squared))
+    end
+    return nothing
+end
+
+# Search the groups for the rows of a tile, whose points (0 for a row to skip) are `point_per_row`, updating their best
+# centers and the lower bounds of the groups searched for them. With `is_init`, all the groups are searched for all the
+# rows. A group needed by few rows is searched for them only, gathered from the columns of `values_of_points`.
+function _search_tile!(
+    pruning::PruningBuffers,
+    values_of_points::AbstractMatrix{<:Real},
+    row_points::AbstractMatrix,
+    point_per_row::AbstractVector{Int},
+    own_squared_per_row::AbstractVector{Float64},
+    best_squared_per_row::AbstractVector{Float64},
+    best_center_per_row::AbstractVector{Int},
+    assigned_center_per_row::AbstractVector{Int},
+    lower_per_row_per_group::AbstractMatrix{Float64},
+    n_groups::Int,
+    is_init::Bool,
+)::Nothing
+    n_rows = length(point_per_row)
+    rows = 1:n_rows
+    n_dims = size(row_points, 2)
+    for group_index in 1:n_groups
+        lower_per_row = view(lower_per_row_per_group, :, group_index)
+        min1_per_row = view(pruning.min1_per_row_per_group, :, group_index)
+        argmin1_per_row = view(pruning.argmin1_per_row_per_group, :, group_index)
+        min2_per_row = view(pruning.min2_per_row_per_group, :, group_index)
+        n_needed = is_init ? n_rows : _count_needing_rows(point_per_row, own_squared_per_row, lower_per_row, rows)
+        if n_needed == 0
+            pruning.mode_per_group[group_index] = 0
+        elseif is_init || n_needed > MAX_GATHERED_FRACTION * n_rows
+            pruning.mode_per_group[group_index] = 1
+            _search_group_centers!(
+                pruning,
+                group_index,
+                row_points,
+                n_rows,
+                best_squared_per_row,
+                best_center_per_row,
+                min1_per_row,
+                argmin1_per_row,
+                min2_per_row,
+            )
+        else
+            pruning.mode_per_group[group_index] = 2
+            n_needed_rows = 0
+            @inbounds for row in rows
+                if point_per_row[row] != 0 && _is_needing(own_squared_per_row[row], lower_per_row[row])
+                    n_needed_rows += 1
+                    pruning.needed_rows_per_group[n_needed_rows, group_index] = row
+                end
+            end
+            pruning.n_needed_per_group[group_index] = n_needed_rows
+            @inbounds for position in 1:n_needed_rows
+                row = pruning.needed_rows_per_group[position, group_index]
+                pruning.gathered_best_squared[position] = best_squared_per_row[row]
+                pruning.gathered_best_center[position] = best_center_per_row[row]
+                point_index = point_per_row[row]
+                for dimension_index in 1:n_dims
+                    pruning.gathered_points[position, dimension_index] = values_of_points[dimension_index, point_index]
+                end
+            end
+            _search_group_centers!(
+                pruning,
+                group_index,
+                pruning.gathered_points,
+                n_needed_rows,
+                pruning.gathered_best_squared,
+                pruning.gathered_best_center,
+                min1_per_row,
+                argmin1_per_row,
+                min2_per_row,
+            )
+            @inbounds for position in 1:n_needed_rows
+                row = pruning.needed_rows_per_group[position, group_index]
+                best_squared_per_row[row] = pruning.gathered_best_squared[position]
+                best_center_per_row[row] = pruning.gathered_best_center[position]
+            end
+        end
+    end
+
+    # The bounds of the searched groups, by the rows' final best centers.
+    for group_index in 1:n_groups
+        mode = pruning.mode_per_group[group_index]
+        if mode == 1
+            _update_dense_lower_bounds!(
+                view(lower_per_row_per_group, :, group_index),
+                point_per_row,
+                best_center_per_row,
+                view(pruning.min1_per_row_per_group, :, group_index),
+                view(pruning.argmin1_per_row_per_group, :, group_index),
+                view(pruning.min2_per_row_per_group, :, group_index),
+                rows,
+            )
+        elseif mode == 2
+            @inbounds for position in 1:pruning.n_needed_per_group[group_index]
+                row = pruning.needed_rows_per_group[position, group_index]
+                lower_squared = if pruning.argmin1_per_row_per_group[position, group_index] == best_center_per_row[row]
+                    pruning.min2_per_row_per_group[position, group_index]
+                else
+                    pruning.min1_per_row_per_group[position, group_index]
+                end
+                lower_per_row_per_group[row, group_index] = sqrt(lower_squared)
+            end
+        end
+    end
+
+    # A row whose best changed keeps its old center's distance in the bound of that center's group, unless the group
+    # was searched for it.
+    if !is_init
+        @inbounds for row in rows
+            assigned_center = assigned_center_per_row[row]
+            if point_per_row[row] != 0 && best_center_per_row[row] != assigned_center
+                assigned_group = pruning.group_per_center[assigned_center]
+                mode = pruning.mode_per_group[assigned_group]
+                if mode != 1
+                    is_searched = false
+                    if mode == 2
+                        for position in 1:pruning.n_needed_per_group[assigned_group]
+                            if pruning.needed_rows_per_group[position, assigned_group] == row
+                                is_searched = true
+                                break
+                            end
+                        end
+                    end
+                    if !is_searched
+                        lower_per_row_per_group[row, assigned_group] =
+                            min(lower_per_row_per_group[row, assigned_group], sqrt(own_squared_per_row[row]))
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# Group the `k` centers into `n_groups` by a few Lloyd iterations over the centers, and list the centers by group.
+function _group_centers!(pruning::PruningBuffers, centers::AbstractMatrix{<:AbstractFloat}, n_groups::Int)::Nothing
+    n_dims, k = size(centers)
+    group_per_center = view(pruning.group_per_center, 1:k)
+    group_centers = view(pruning.group_centers, 1:n_dims, 1:n_groups)
+    n_centers_per_group = view(pruning.n_centers_per_group, 1:n_groups)
+    for center_index in 1:k
+        group_per_center[center_index] = mod1(center_index, n_groups)
+    end
+    for _ in 1:5
+        fill!(group_centers, 0.0)
+        fill!(n_centers_per_group, 0)
+        @inbounds for center_index in 1:k
+            group_index = group_per_center[center_index]
+            for dimension_index in 1:n_dims
+                group_centers[dimension_index, group_index] += centers[dimension_index, center_index]
+            end
+            n_centers_per_group[group_index] += 1
+        end
+        @inbounds for group_index in 1:n_groups, dimension_index in 1:n_dims
+            if n_centers_per_group[group_index] > 0
+                group_centers[dimension_index, group_index] /= n_centers_per_group[group_index]
+            end
+        end
+        @inbounds for center_index in 1:k
+            nearest_group = 0
+            nearest_squared_distance = Inf  # Only seeds the minimum (approved).
+            for group_index in 1:n_groups
+                squared_distance = 0.0
+                for dimension_index in 1:n_dims
+                    difference =
+                        Float64(centers[dimension_index, center_index]) - group_centers[dimension_index, group_index]
+                    squared_distance += difference * difference
+                end
+                if squared_distance < nearest_squared_distance
+                    nearest_squared_distance = squared_distance
+                    nearest_group = group_index
+                end
+            end
+            @assert nearest_group > 0
+            group_per_center[center_index] = nearest_group
+        end
+    end
+
+    fill!(n_centers_per_group, 0)
+    for center_index in 1:k
+        n_centers_per_group[group_per_center[center_index]] += 1
+    end
+    pruning.first_position_per_group[1] = 1
+    for group_index in 1:n_groups
+        pruning.first_position_per_group[group_index + 1] =
+            pruning.first_position_per_group[group_index] + n_centers_per_group[group_index]
+    end
+    fill!(n_centers_per_group, 0)
+    for center_index in 1:k
+        group_index = group_per_center[center_index]
+        position = pruning.first_position_per_group[group_index] + n_centers_per_group[group_index]
+        n_centers_per_group[group_index] += 1
+        pruning.center_per_group_position[position] = center_index
+    end
+    return nothing
+end
+
+# Copy the centers, by group, into the rows of `group_ordered_centers`.
+function _fill_group_ordered_centers!(pruning::PruningBuffers, centers::AbstractMatrix{<:AbstractFloat})::Nothing
+    n_dims, k = size(centers)
+    @inbounds for dimension_index in 1:n_dims, position in 1:k
+        pruning.group_ordered_centers[position, dimension_index] =
+            centers[dimension_index, pruning.center_per_group_position[position]]
+    end
+    return nothing
+end
+
+# Sort the flipped points by their `assignments`, from the columns of `values_of_points`, carrying each point's bounds
+# from `old_lower_per_slot_per_group` at its old slot to `new_lower_per_slot_per_group` at its new one.
+function _sort_home_slots!(
+    pruning::PruningBuffers,
+    flipped_points::AbstractMatrix{<:Real},
+    values_of_points::AbstractMatrix{<:Real},
+    assignments::AbstractVector{Int},
+    k::Int,
+    n_groups::Int,
+    old_lower_per_slot_per_group::AbstractMatrix{Float64},
+    new_lower_per_slot_per_group::AbstractMatrix{Float64},
+)::Nothing
+    n_dims, n_points = size(values_of_points)
+    first_slot_per_center = pruning.first_slot_per_center
+    fill!(view(first_slot_per_center, 1:(k + 1)), 0)
+    @inbounds for point_index in 1:n_points
+        first_slot_per_center[assignments[point_index] + 1] += 1
+    end
+    first_slot_per_center[1] = 1
+    @inbounds for center_index in 1:k
+        first_slot_per_center[center_index + 1] += first_slot_per_center[center_index]
+    end
+    @inbounds for point_index in 1:n_points
+        center_index = assignments[point_index]
+        slot = first_slot_per_center[center_index]
+        first_slot_per_center[center_index] = slot + 1
+        old_slot = pruning.slot_per_point[point_index]
+        for group_index in 1:n_groups
+            new_lower_per_slot_per_group[slot, group_index] = old_lower_per_slot_per_group[old_slot, group_index]
+        end
+        pruning.point_per_slot[slot] = point_index
+        pruning.home_point_per_slot[slot] = point_index
+        pruning.home_center_per_slot[slot] = center_index
+        for dimension_index in 1:n_dims
+            flipped_points[slot, dimension_index] = values_of_points[dimension_index, point_index]
+        end
+    end
+    @inbounds for center_index in k:-1:1
+        first_slot_per_center[center_index + 1] = first_slot_per_center[center_index]
+    end
+    first_slot_per_center[1] = 1
+    @inbounds for slot in 1:n_points
+        pruning.slot_per_point[pruning.point_per_slot[slot]] = slot
+    end
+    return nothing
+end
+
+# Search the strays of tile `tile_index`: gather them from the columns of `values_of_points` with their bounds, search
+# them, scatter their bounds back, and keep their best centers and distances by position.
+function _search_stray_tile!(
+    pruning::PruningBuffers,
+    values_of_points::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    assignments::AbstractVector{Int},
+    lower_per_slot_per_group::AbstractMatrix{Float64},
+    tile_index::Int,
+    n_strays::Int,
+    n_groups::Int,
+)::Nothing
+    n_dims = size(values_of_points, 1)
+    first_position = (tile_index - 1) * ASSIGNMENT_TILE_SIZE + 1
+    positions = first_position:min(first_position + ASSIGNMENT_TILE_SIZE - 1, n_strays)
+    @inbounds for (tile_row, position) in enumerate(positions)
+        point_index = pruning.stray_points[position]
+        pruning.stray_tile_point[tile_row] = point_index
+        pruning.stray_tile_assigned[tile_row] = assignments[point_index]
+        for dimension_index in 1:n_dims
+            pruning.stray_tile_points[tile_row, dimension_index] = values_of_points[dimension_index, point_index]
+        end
+        slot = pruning.slot_per_point[point_index]
+        for group_index in 1:n_groups
+            pruning.stray_tile_lower[tile_row, group_index] = lower_per_slot_per_group[slot, group_index]
+        end
+    end
+    tile_rows = 1:length(positions)
+    _gathered_own_pass!(
+        pruning.stray_tile_own,
+        pruning.stray_tile_best_squared,
+        pruning.stray_tile_best_center,
+        pruning.stray_tile_assigned,
+        pruning.stray_tile_points,
+        centers,
+        tile_rows,
+    )
+    _search_tile!(
+        pruning,
+        values_of_points,
+        view(pruning.stray_tile_points, tile_rows, :),
+        view(pruning.stray_tile_point, tile_rows),
+        view(pruning.stray_tile_own, tile_rows),
+        view(pruning.stray_tile_best_squared, tile_rows),
+        view(pruning.stray_tile_best_center, tile_rows),
+        view(pruning.stray_tile_assigned, tile_rows),
+        view(pruning.stray_tile_lower, tile_rows, :),
+        n_groups,
+        false,
+    )
+    @inbounds for (tile_row, position) in enumerate(positions)
+        slot = pruning.slot_per_point[pruning.stray_points[position]]
+        for group_index in 1:n_groups
+            lower_per_slot_per_group[slot, group_index] = pruning.stray_tile_lower[tile_row, group_index]
+        end
+        pruning.best_center_per_stray[position] = pruning.stray_tile_best_center[tile_row]
+        pruning.best_squared_per_stray[position] = pruning.stray_tile_best_squared[tile_row]
+    end
+    return nothing
+end
+
+# Run k-means from the `centers` with pruned assignments, serially. The same as the plain `_kmeans_buffered!`, and
+# gives the same results.
+function _pruned_kmeans!(
+    values_of_points::AbstractMatrix{<:Real},
+    centers::AbstractMatrix{<:AbstractFloat},
+    pruning::PruningBuffers,
+    flipped_points::AbstractMatrix{<:Real},
+    assignments::AbstractVector{Int},
+    costs::AbstractVector{<:AbstractFloat},
+    counts::AbstractVector{Int},
+    wcounts::AbstractVector{Int},
+    to_update::AbstractVector{Bool},
+    unused::Vector{Int},
+    center_sums::AbstractMatrix{Float64},
+    ds::AbstractVector{Float64},
+    tcosts::AbstractVector{Float64},
+    maxiter::Int,
+    tol::Float64,
+    rng::AbstractRNG,
+)::Tuple{Float64, Int, Bool}
+    n_dims, n_points = size(values_of_points)
+    k = size(centers, 2)
+    n_groups = _n_groups(k)
+    n_tiles = cld(n_points, ASSIGNMENT_TILE_SIZE)
+    max_strays = max(1, floor(Int, MAX_STRAYS_FRACTION * n_points))
+
+    lower_per_slot_per_group = view(pruning.lower_per_slot_per_group, 1:n_points, 1:n_groups)
+    other_lower_per_slot_per_group = view(pruning.other_lower_per_slot_per_group, 1:n_points, 1:n_groups)
+    previous_centers = view(pruning.previous_centers, 1:n_dims, 1:k)
+    max_movement_per_group = view(pruning.max_movement_per_group, 1:n_groups)
+    home_point_per_slot = view(pruning.home_point_per_slot, 1:n_points)
+    home_center_per_slot = view(pruning.home_center_per_slot, 1:n_points)
+    own_squared_per_slot = view(pruning.own_squared_per_slot, 1:n_points)
+    best_squared_per_slot = view(pruning.best_squared_per_slot, 1:n_points)
+    best_center_per_slot = view(pruning.best_center_per_slot, 1:n_points)
+
+    @assert all(isfinite, centers) "non-finite k-means centers"
+    _group_centers!(pruning, centers, n_groups)
+    _fill_group_ordered_centers!(pruning, centers)
+
+    # The initial full search, with the slots in point order.
+    relayout!(flip(flipped_points), values_of_points)
+    @inbounds for point_index in 1:n_points
+        pruning.point_per_slot[point_index] = point_index
+        pruning.slot_per_point[point_index] = point_index
+        home_point_per_slot[point_index] = point_index
+        home_center_per_slot[point_index] = 0
+    end
+    # The `Inf` only seeds the minimum (approved); a non-finite point keeps no center, as the assert below checks.
+    fill!(best_squared_per_slot, Inf)
+    fill!(best_center_per_slot, 0)
+    for tile_index in 1:n_tiles
+        first_slot = (tile_index - 1) * ASSIGNMENT_TILE_SIZE + 1
+        slots = first_slot:min(first_slot + ASSIGNMENT_TILE_SIZE - 1, n_points)
+        _search_tile!(
+            pruning,
+            values_of_points,
+            view(flipped_points, slots, :),
+            view(home_point_per_slot, slots),
+            view(own_squared_per_slot, slots),
+            view(best_squared_per_slot, slots),
+            view(best_center_per_slot, slots),
+            view(home_center_per_slot, slots),
+            view(other_lower_per_slot_per_group, slots, :),
+            n_groups,
+            true,
+        )
+    end
+    fill!(counts, 0)
+    fill!(to_update, true)
+    @inbounds for point_index in 1:n_points
+        best_center = best_center_per_slot[point_index]
+        @assert best_center > 0 "non-finite k-means point: $(point_index)"
+        assignments[point_index] = best_center
+        costs[point_index] = best_squared_per_slot[point_index]
+        counts[best_center] += 1
+    end
+    _collect_unused!(unused, to_update, counts)
+    _sort_home_slots!(
+        pruning,
+        flipped_points,
+        values_of_points,
+        assignments,
+        k,
+        n_groups,
+        other_lower_per_slot_per_group,
+        lower_per_slot_per_group,
+    )
+    n_strays = 0
+    objv = sum(Float64, costs)
+
+    t = 0
+    converged = false
+    while !converged && t < maxiter
+        t += 1
+
+        previous_centers .= centers
+        _update_centers!(values_of_points, assignments, to_update, centers, center_sums, wcounts)
+        if !isempty(unused)
+            _repick_unused_centers!(centers, unused, values_of_points, costs, ds, tcosts, rng)
+            for i in unused
+                to_update[i] = true
+            end
+        end
+        @assert all(isfinite, centers) "non-finite k-means centers"
+        _fill_group_ordered_centers!(pruning, centers)
+
+        # The bounds drop by the largest movement of a center of their group.
+        fill!(max_movement_per_group, 0.0)
+        @inbounds for center_index in 1:k
+            squared_movement = 0.0
+            for dimension_index in 1:n_dims
+                difference =
+                    Float64(centers[dimension_index, center_index]) -
+                    Float64(previous_centers[dimension_index, center_index])
+                squared_movement += difference * difference
+            end
+            group_index = pruning.group_per_center[center_index]
+            max_movement_per_group[group_index] = max(max_movement_per_group[group_index], sqrt(squared_movement))
+        end
+        @check_turbo_matrix(lower_per_slot_per_group)
+        for group_index in 1:n_groups
+            movement = max_movement_per_group[group_index]
+            @turbo for slot in 1:n_points
+                lower_per_slot_per_group[slot, group_index] -= movement
+            end
+        end
+
+        # The points that kept their center since the last re-sort, in place.
+        for center_index in 1:k
+            slots = pruning.first_slot_per_center[center_index]:(pruning.first_slot_per_center[center_index + 1] - 1)
+            if !isempty(slots)
+                _run_own_pass!(
+                    own_squared_per_slot,
+                    best_squared_per_slot,
+                    best_center_per_slot,
+                    flipped_points,
+                    centers,
+                    center_index,
+                    slots,
+                )
+            end
+        end
+        for tile_index in 1:n_tiles
+            first_slot = (tile_index - 1) * ASSIGNMENT_TILE_SIZE + 1
+            slots = first_slot:min(first_slot + ASSIGNMENT_TILE_SIZE - 1, n_points)
+            _search_tile!(
+                pruning,
+                values_of_points,
+                view(flipped_points, slots, :),
+                view(home_point_per_slot, slots),
+                view(own_squared_per_slot, slots),
+                view(best_squared_per_slot, slots),
+                view(best_center_per_slot, slots),
+                view(home_center_per_slot, slots),
+                view(lower_per_slot_per_group, slots, :),
+                n_groups,
+                false,
+            )
+        end
+
+        # The points that moved since the last re-sort, gathered.
+        fill!(to_update, false)
+        for tile_index in 1:cld(n_strays, ASSIGNMENT_TILE_SIZE)
+            _search_stray_tile!(
+                pruning,
+                values_of_points,
+                centers,
+                assignments,
+                lower_per_slot_per_group,
+                tile_index,
+                n_strays,
+                n_groups,
+            )
+        end
+        @inbounds for position in 1:n_strays
+            point_index = pruning.stray_points[position]
+            best_center = pruning.best_center_per_stray[position]
+            assigned_center = assignments[point_index]
+            if best_center != assigned_center
+                to_update[best_center] = true
+                to_update[assigned_center] = true
+                assignments[point_index] = best_center
+            end
+            costs[point_index] = pruning.best_squared_per_stray[position]
+        end
+
+        # A point that moved away from its home center becomes a stray.
+        @inbounds for slot in 1:n_points
+            point_index = home_point_per_slot[slot]
+            if point_index != 0
+                best_center = best_center_per_slot[slot]
+                costs[point_index] = best_squared_per_slot[slot]
+                home_center = home_center_per_slot[slot]
+                if best_center != home_center
+                    to_update[best_center] = true
+                    to_update[home_center] = true
+                    assignments[point_index] = best_center
+                    home_point_per_slot[slot] = 0
+                    n_strays += 1
+                    pruning.stray_points[n_strays] = point_index
+                end
+            end
+        end
+        if n_strays > max_strays
+            _sort_home_slots!(
+                pruning,
+                flipped_points,
+                values_of_points,
+                assignments,
+                k,
+                n_groups,
+                lower_per_slot_per_group,
+                other_lower_per_slot_per_group,
+            )
+            lower_per_slot_per_group, other_lower_per_slot_per_group =
+                other_lower_per_slot_per_group, lower_per_slot_per_group
+            n_strays = 0
+        end
+
+        fill!(counts, 0)
+        @inbounds for point_index in 1:n_points
+            counts[assignments[point_index]] += 1
+        end
+        _collect_unused!(unused, to_update, counts)
+
+        prev_objv = objv
+        objv = sum(Float64, costs)
+        objv_change = objv - prev_objv
+        if (k == 1) || (abs(objv_change) < tol)
+            converged = true
+        end
+    end
+
+    return (objv, t, converged)
 end
 
 """

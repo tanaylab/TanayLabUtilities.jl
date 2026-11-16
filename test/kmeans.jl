@@ -154,6 +154,76 @@ nested_test("kmeans") do
         end
     end
 
+    nested_test("pruning") do
+        # The same call with plain and with pruned assignments, which must give the same results, bit for bit.
+        function is_same_with_pruning(
+            points::AbstractMatrix{T},
+            initial_centers::AbstractMatrix{T},
+        )::Bool where {T <: AbstractFloat}
+            n_dims, n_points = size(points)
+            k = size(initial_centers, 2)
+            results = map((false, true)) do pruning
+                buffers = KMeansBuffers{T}(; n_dims, max_k = k, n_points, pruning)
+                result = kmeans_in_buffers!(points, copy(initial_centers); buffers, rng = Random.Xoshiro(1))
+                return (;
+                    assignments = copy(result.assignments),
+                    costs = copy(result.costs),
+                    centers = copy(result.centers),
+                    totalcost = result.totalcost,
+                    iterations = result.iterations,
+                )
+            end
+            return results[1].assignments == results[2].assignments &&
+                   results[1].costs == results[2].costs &&
+                   results[1].centers == results[2].centers &&
+                   results[1].totalcost === results[2].totalcost &&
+                   results[1].iterations == results[2].iterations
+        end
+
+        nested_test("many centers") do
+            points = randn(Random.Xoshiro(5), Float32, 5, 3_000)
+            @test is_same_with_pruning(points, points[:, 1:40])
+        end
+
+        nested_test("large dimensions") do
+            points = randn(Random.Xoshiro(6), Float32, 40, 1_500)
+            @test is_same_with_pruning(points, points[:, 1:24])
+        end
+
+        nested_test("ties") do
+            points = Float32.(rand(Random.Xoshiro(7), 0:3, 3, 2_000))
+            @test is_same_with_pruning(points, points[:, 1:64])
+        end
+
+        nested_test("a center with no points") do
+            points = randn(Random.Xoshiro(8), Float32, 4, 2_000)
+            initial_centers = points[:, 1:33]
+            initial_centers[:, 33] .= 100
+            @test is_same_with_pruning(points, initial_centers)
+        end
+
+        nested_test("float64 points") do
+            points = randn(Random.Xoshiro(9), Float64, 6, 2_500)
+            @test is_same_with_pruning(points, points[:, 1:48])
+        end
+
+        nested_test("seeded") do
+            points = randn(Random.Xoshiro(10), Float32, 5, 3_000)
+            results = map((false, true)) do pruning
+                buffers = KMeansBuffers{Float32}(; n_dims = 5, max_k = 40, n_points = 3_000, pruning)
+                result = kmeans_in_buffers(points, 40; buffers, rng = Random.Xoshiro(1))
+                return (copy(result.assignments), result.totalcost)
+            end
+            @test results[1][1] == results[2][1]
+            @test results[1][2] === results[2][2]
+        end
+
+        nested_test("few centers are not pruned") do
+            points = randn(Random.Xoshiro(11), Float32, 5, 1_000)
+            @test is_same_with_pruning(points, points[:, 1:8])
+        end
+    end
+
     nested_test("kmeans_in_rounds") do
         nested_test("default") do
             result = kmeans_in_rounds(values_of_points, 2; rounds = 3, rng = Random.Xoshiro(1))
