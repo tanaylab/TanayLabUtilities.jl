@@ -73,4 +73,27 @@ nested_test("flame_time") do
             @test any(line -> startswith(line, "part;"), eachline(flameview_path))
         end
     end
+
+    nested_test("a loop whose tasks took no measurable time keeps the enclosing scale") do
+        mktempdir() do directory
+            measurements_path = joinpath(directory, "measurements.txt")
+            flameview_path = joinpath(directory, "flameview.txt")
+            write(
+                measurements_path,
+                """
+                Main false 1 0 5000000 0 0 0 0 0 0 0 0 0 0 0
+                Main;loop false 1 -4 1000000 0 0 0 0 0 0 0 0 0 0 0
+                Main;loop true 4 0 3000000
+                Main;loop;step true 4 0 3000000
+                Main;loop;step;idle nested 1 -2 900000
+                Main;loop;step;idle true 2 0 0
+                Main;loop;step;idle;work true 2 0 600000
+                """,
+            )
+            finalize_flameview(; measurements_path, flameview_path)
+            @test all(>=(0), self_values(flameview_path))
+            # The work is scaled by the outer loop's 1/3.
+            @test any(line -> startswith(line, "Main;loop;step;idle;work_[1] 200000 "), eachline(flameview_path))
+        end
+    end
 end
