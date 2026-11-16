@@ -907,7 +907,13 @@ function _search_group_centers!(
     @views fill!(min2_per_row[1:n_rows], Inf)
     @views fill!(argmin1_per_row[1:n_rows], 0)
     positions = pruning.first_position_per_group[group_index]:(pruning.first_position_per_group[group_index + 1] - 1)
-    _fill_distance_block!(pruning.distance_block, row_points, view(pruning.group_ordered_centers, positions, :), n_rows)
+    n_dims = size(row_points, 2)
+    _fill_distance_block!(
+        pruning.distance_block,
+        row_points,
+        view(pruning.group_ordered_centers, positions, 1:n_dims),
+        n_rows,
+    )
     for (center_position, position) in enumerate(positions)
         _merge_center_column!(
             pruning.distance_block,
@@ -1010,7 +1016,7 @@ function _search_tile!(
             _search_group_centers!(
                 pruning,
                 group_index,
-                pruning.gathered_points,
+                view(pruning.gathered_points, :, 1:n_dims),
                 n_needed_rows,
                 pruning.gathered_best_squared,
                 pruning.gathered_best_center,
@@ -1234,14 +1240,14 @@ function _search_stray_tile!(
         pruning.stray_tile_best_squared,
         pruning.stray_tile_best_center,
         pruning.stray_tile_assigned,
-        pruning.stray_tile_points,
+        view(pruning.stray_tile_points, :, 1:n_dims),
         centers,
         tile_rows,
     )
     _search_tile!(
         pruning,
         values_of_points,
-        view(pruning.stray_tile_points, tile_rows, :),
+        view(pruning.stray_tile_points, tile_rows, 1:n_dims),
         view(pruning.stray_tile_point, tile_rows),
         view(pruning.stray_tile_own, tile_rows),
         view(pruning.stray_tile_best_squared, tile_rows),

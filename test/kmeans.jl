@@ -218,6 +218,20 @@ nested_test("kmeans") do
             @test results[1][2] === results[2][2]
         end
 
+        nested_test("larger buffers") do
+            points = randn(Random.Xoshiro(12), Float32, 5, 3_000)
+            initial_centers = points[:, 1:40]
+            results = map((false, true)) do pruning
+                buffers = KMeansBuffers{Float32}(; n_dims = 9, max_k = 50, n_points = 4_000, pruning)
+                result = kmeans_in_buffers!(points, copy(initial_centers); buffers, rng = Random.Xoshiro(1))
+                return (copy(result.assignments), copy(result.costs), result.totalcost, result.iterations)
+            end
+            @test results[1][1] == results[2][1]
+            @test results[1][2] == results[2][2]
+            @test results[1][3] === results[2][3]
+            @test results[1][4] == results[2][4]
+        end
+
         nested_test("few centers are not pruned") do
             points = randn(Random.Xoshiro(11), Float32, 5, 1_000)
             @test is_same_with_pruning(points, points[:, 1:8])
