@@ -62,6 +62,71 @@ function __init__()::Nothing
     global N_TASK_THREADS
     N_TASK_THREADS = nthreads(:interactive) + nthreads(:default)
     @assert sort!(vcat(Threads.threadpooltids(:interactive), Threads.threadpooltids(:default))) == 1:N_TASK_THREADS
+    set_blas_threads_from_environment(ENV)
+    return nothing
+end
+
+# The environment variables that set the number of BLAS threads. The first three are those of OpenBLAS, which
+# `LinearAlgebra` reads. The last is that of MKL.
+const BLAS_THREADS_VARIABLES = ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
+
+# Set BLAS to a single thread, unless the `environment` sets the number of BLAS threads. A number other than one is
+# warned about, since BLAS results depend on the number of its threads.
+function set_blas_threads_from_environment(environment::AbstractDict)::Nothing
+    is_set_by_environment = false
+    for variable in BLAS_THREADS_VARIABLES
+        value = get(environment, variable, nothing)
+        if value !== nothing
+            is_set_by_environment = true
+            if tryparse(Int, strip(value)) != 1
+                @warn "Results are not reproducible because the environment variable: $(variable) is set to: $(value)"
+            end
+        end
+    end
+    if !is_set_by_environment
+        BLAS.set_num_threads(1)
+    end
+    return nothing
+end
+
+# Guards switching BLAS to a single thread while top-level parallel loops run.
+const BLAS_SWITCH_LOCK = SpinLock()
+
+# The number of running top-level parallel loops.
+N_RUNNING_TOP_LEVEL_LOOPS::Int = 0
+
+# The number of BLAS threads to restore when the last running top-level parallel loop ends.
+SAVED_BLAS_THREADS::Int = 1
+
+# Start a top-level parallel loop. The first running loop sets BLAS to a single thread, so the workers don't each start
+# BLAS threads.
+function enter_top_level_loop()::Nothing
+    lock(BLAS_SWITCH_LOCK) do
+        global N_RUNNING_TOP_LEVEL_LOOPS
+        global SAVED_BLAS_THREADS
+        N_RUNNING_TOP_LEVEL_LOOPS += 1
+        if N_RUNNING_TOP_LEVEL_LOOPS == 1
+            SAVED_BLAS_THREADS = BLAS.get_num_threads()
+            if SAVED_BLAS_THREADS != 1
+                BLAS.set_num_threads(1)
+            end
+        end
+        return nothing
+    end
+    return nothing
+end
+
+# End a top-level parallel loop. The last running loop restores the number of BLAS threads.
+function exit_top_level_loop()::Nothing
+    lock(BLAS_SWITCH_LOCK) do
+        global N_RUNNING_TOP_LEVEL_LOOPS
+        @assert N_RUNNING_TOP_LEVEL_LOOPS > 0
+        N_RUNNING_TOP_LEVEL_LOOPS -= 1
+        if N_RUNNING_TOP_LEVEL_LOOPS == 0 && SAVED_BLAS_THREADS != 1
+            BLAS.set_num_threads(SAVED_BLAS_THREADS)
+        end
+        return nothing
+    end
     return nothing
 end
 
@@ -831,12 +896,11 @@ function parallel_loop_wo_rng(
                     run_nested_loop(caller_iteration_body, iteration_body, n_index_positions)
 
                 else
-                    saved_blas_threads = BLAS.get_num_threads()
-                    BLAS.set_num_threads(1)
+                    enter_top_level_loop()
                     try
                         run_top_level_loop(iteration_body, n_index_positions, loop_policy; nesting)
                     finally
-                        BLAS.set_num_threads(saved_blas_threads)
+                        exit_top_level_loop()
                     end
                 end
             end

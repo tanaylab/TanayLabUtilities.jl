@@ -109,6 +109,69 @@ nested_test("parallel_loops") do
         @test worker_id_per_position == 1:2
     end
 
+    nested_test("overlapping loops run BLAS at one thread and restore it") do
+        if Threads.nthreads() > 1
+            saved_blas_threads = BLAS.get_num_threads()
+            BLAS.set_num_threads(2)
+            try
+                # The first loop ends while the second one runs. Only a non-static policy allows overlapping loops.
+                is_first_running = Base.Event()
+                is_second_running = Base.Event()
+                is_first_done = Base.Event()
+                blas_threads_in_second = Ref(0)
+                first_loop = Threads.@spawn parallel_loop_wo_rng(1:2; policy = :dynamic) do position
+                    if position == 1
+                        notify(is_first_running)
+                        wait(is_second_running)
+                    end
+                    return nothing
+                end
+                wait(is_first_running)
+                second_loop = Threads.@spawn try
+                    parallel_loop_wo_rng(1:2; policy = :dynamic) do position
+                        if position == 1
+                            notify(is_second_running)
+                            wait(is_first_done)
+                            blas_threads_in_second[] = BLAS.get_num_threads()
+                        end
+                        return nothing
+                    end
+                finally
+                    notify(is_second_running)
+                end
+                wait(first_loop)
+                notify(is_first_done)
+                wait(second_loop)
+                @test blas_threads_in_second[] == 1
+                @test BLAS.get_num_threads() == 2
+            finally
+                BLAS.set_num_threads(saved_blas_threads)
+            end
+        end
+    end
+
+    nested_test("BLAS threads from the environment") do
+        set_blas_threads_from_environment = TanayLabUtilities.ParallelLoops.set_blas_threads_from_environment
+        saved_blas_threads = BLAS.get_num_threads()
+        try
+            BLAS.set_num_threads(2)
+            @test_logs set_blas_threads_from_environment(Dict{String, String}())
+            @test BLAS.get_num_threads() == 1
+
+            BLAS.set_num_threads(2)
+            @test_logs set_blas_threads_from_environment(Dict("OMP_NUM_THREADS" => "1"))
+            @test BLAS.get_num_threads() == 2
+
+            @test_logs (
+                :warn,
+                "Results are not reproducible because the environment variable: GOTO_NUM_THREADS is set to: 8",
+            ) set_blas_threads_from_environment(Dict("GOTO_NUM_THREADS" => "8"))
+            @test BLAS.get_num_threads() == 2
+        finally
+            BLAS.set_num_threads(saved_blas_threads)
+        end
+    end
+
     nested_test("a loop of one position runs in the caller") do
         caller_task = current_task()
         is_in_caller = Ref(false)

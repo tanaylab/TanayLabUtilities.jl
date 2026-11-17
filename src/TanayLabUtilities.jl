@@ -8,6 +8,15 @@ If you write `using TanayLabUtilities` everything will be exported into your glo
 collection of loosely related functions, you may prefer to write `using TanayLabUtilities.SomethingSpecific` instead, or
 just import the specific symbol(s) you need.
 
+!!! note
+
+    Loading this package sets BLAS to a single thread for the whole process. BLAS results depend on the number of its
+    threads, so this makes results reproducible. The setting is left alone if any of `OPENBLAS_NUM_THREADS`,
+    `GOTO_NUM_THREADS`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` is set. A value other than 1 logs a warning, since
+    results then aren't reproducible. Calling `BLAS.set_num_threads` after loading the package also overrides the
+    setting. Either way, BLAS uses a single thread while parallel loops run, so their workers don't each start BLAS
+    threads.
+
 The included modules are:
 
 ![](assets/modules.svg)

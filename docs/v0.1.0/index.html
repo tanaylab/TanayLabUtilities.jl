@@ -256,6 +256,26 @@
 <code>using TanayLabUtilities.SomethingSpecific
 </code> instead, or just import the specific symbol(s) you need.
 </p>
+<div class="admonition is-info" id="Note-5dc446fda6838641">
+<header class="admonition-header">Note
+<a class="admonition-anchor" href="#Note-5dc446fda6838641" title="Permalink">
+</a>
+</header>
+<div class="admonition-body">
+<p>Loading this package sets BLAS to a single thread for the whole process. BLAS results depend on the number of its threads, so this makes results reproducible. The setting is left alone if any of 
+<code>OPENBLAS_NUM_THREADS
+</code>, 
+<code>GOTO_NUM_THREADS
+</code>, 
+<code>OMP_NUM_THREADS
+</code> or 
+<code>MKL_NUM_THREADS
+</code> is set. A value other than 1 logs a warning, since results then aren&#39;t reproducible. Calling 
+<code>BLAS.set_num_threads
+</code> after loading the package also overrides the setting. Either way, BLAS uses a single thread while parallel loops run, so their workers don&#39;t each start BLAS threads.
+</p>
+</div>
+</div>
 <p>The included modules are:
 </p>
 <p>
