@@ -522,11 +522,17 @@ end
 <code>seed + index
 </code>. If no 
 <code>seed
-</code> is specified, it is sampled from a copy of the 
+</code> is specified, it is sampled from the 
 <code>rng
-</code> (or of the 
+</code> before the loop starts, which advances it, so consecutive loops given the same 
+<code>rng
+</code> draw differently. If the 
+<code>rng
+</code> is the 
 <code>default_rng()
-</code>) before the loop starts. The body must draw only from the 
+</code> or isn&#39;t given, the seed is sampled from a copy of the 
+<code>default_rng()
+</code>, which is left as it was. The body must draw only from the 
 <code>rng
 </code> it is given; as in 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">

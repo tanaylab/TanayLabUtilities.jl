@@ -320,6 +320,20 @@ nested_test("parallel_loops") do
             end
         end
 
+        nested_test("consecutive loops given the same generator draw differently") do
+            for policy in policies
+                rng = Random.Xoshiro(1)
+                draws_per_loop = [zeros(Float64, 8) for _ in 1:2]
+                for draws in draws_per_loop
+                    parallel_loop_with_rng(1:8; policy, rng) do index, iteration_rng
+                        draws[index] = rand(iteration_rng)
+                        return nothing
+                    end
+                end
+                @test all(draws_per_loop[1] .!= draws_per_loop[2])
+            end
+        end
+
         nested_test("global draws come from the given generator") do
             next_draw = rand(copy(Random.default_rng()), UInt64)
             first_draw = with_global_rng(() -> rand(UInt64), Random.Xoshiro(1))

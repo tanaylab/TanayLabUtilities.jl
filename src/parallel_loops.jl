@@ -959,8 +959,10 @@ end
 
 Run the `body` in parallel, passing it the iteration `index` and a separate `rng` that is seeded to a reproducible
 state regardless of the allocation of tasks to threads. Each iteration gets a copy of the given `rng` (or a new
-`Xoshiro` if none is given), seeded to `seed + index`. If no `seed` is specified, it is sampled from a copy of the `rng`
-(or of the `default_rng()`) before the loop starts. The body must draw only from the `rng` it is given; as in
+`Xoshiro` if none is given), seeded to `seed + index`. If no `seed` is specified, it is sampled from the `rng` before
+the loop starts, which advances it, so consecutive loops given the same `rng` draw differently. If the `rng` is the
+`default_rng()` or isn't given, the seed is sampled from a copy of the `default_rng()`, which is left as it was. The
+body must draw only from the `rng` it is given; as in
 [`parallel_loop_wo_rng`](@ref), it is asserted that the loop doesn't change the `default_rng()` of any task.
 
 The `policy` is one of those of [`parallel_loop_wo_rng`](@ref). If it is `:serial`, then the loop is not run in parallel
@@ -1046,9 +1048,16 @@ function parallel_loop_with_rng(
     return nothing
 end
 
-# The seed of a loop: the given `seed`, or one sampled from a copy of the `rng` (or of the `default_rng()`).
+# The seed of a loop: the given `seed`, or one sampled from the `rng`, which advances it. The global generator (if the
+# `rng` is it or is `nothing`) is sampled through a copy, so the loop leaves it as it was.
 function new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
-    return seed === nothing ? rand(copy(rng === nothing ? default_rng() : rng), Int64) : seed  # NOFLOSS
+    if seed !== nothing
+        return seed
+    elseif rng === nothing || is_global_rng(rng)
+        return rand(copy(default_rng()), Int64)  # NOFLOSS
+    else
+        return rand(rng, Int64)
+    end
 end
 
 # The generator of the iteration of the `index` of a loop: a copy of the `rng` (or a new `Xoshiro`), seeded to
