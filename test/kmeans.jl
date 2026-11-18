@@ -48,6 +48,19 @@ nested_test("kmeans") do
             @test is_split_by_cloud(result.assignments)
         end
 
+        nested_test("repicks a center that lost its points") do
+            # The middle center has 2.0 and 2.9 after the first iteration, and loses both after its update. Removing
+            # them leaves a rounding error in its sums, unless they are reset. After its repick, it has only 1.6.
+            points = Float64[1.6 1.9 2.0 2.9 3.1 3.4; 0 0 0 0 0 0]
+            initial_centers = Float64[1.4 2.5 3.6; 0 0 0]
+            buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 3, n_points = 6)
+            result = kmeans_in_buffers!(points, copy(initial_centers); buffers, maxiter = 1, rng = Random.Xoshiro(1))
+            @test result.assignments == [1, 1, 1, 3, 3, 3]
+            result = kmeans_in_buffers!(points, copy(initial_centers); buffers, rng = Random.Xoshiro(1))
+            @test result.assignments == [2, 1, 1, 3, 3, 3]
+            @test result.centers[:, 2] == [1.6, 0.0]
+        end
+
         nested_test("with larger buffers") do
             centers = Float64[0.0 100.0; 0.0 100.0]
             result = kmeans_in_buffers!(values_of_points, centers; buffers = make_buffers(), rng = Random.Xoshiro(1))

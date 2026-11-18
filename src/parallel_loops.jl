@@ -779,8 +779,13 @@ function parallel_loop_wo_rng(
 
     # When `:greedy_sticky` would have at most one iteration per thread, the atomic counter buys nothing - degrade to
     # `:static` (which gives each iteration its own thread directly).
+    # Inside a threaded loop of the caller (e.g. its own `@threads`), Julia doesn't allow a `:static` loop, and the
+    # sticky policy runs on one.
+    is_in_threaded_region = ccall(:jl_in_threaded_region, Cint, ()) != 0
     loop_policy = if nthreads() == 1 || is_nested_in_parallel_loop || is_run_in_caller
         :serial
+    elseif is_in_threaded_region && policy in (:static, :greedy_sticky)
+        :dynamic
     elseif policy == :greedy_sticky && length(indices) <= nthreads()
         :static
     else

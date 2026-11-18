@@ -190,6 +190,19 @@ nested_test("parallel_loops") do
         @test @allocated(parallel_loop_wo_rng(do_nothing, 1:1)) < 1000
     end
 
+    nested_test("a loop inside the caller's threaded loop runs under every policy") do
+        for policy in (:static, :greedy_sticky, :greedy, :dynamic)
+            product_per_outer_per_inner = zeros(Int, 2, 8)
+            Threads.@threads :dynamic for outer_index in 1:2
+                parallel_loop_wo_rng(1:8; policy) do inner_index
+                    product_per_outer_per_inner[outer_index, inner_index] = outer_index * inner_index
+                    return nothing
+                end
+            end
+            @test product_per_outer_per_inner == [1:8 2:2:16]'
+        end
+    end
+
     nested_test("a nested loop is only in a loop that declares nesting") do
         @test_throws AssertionError parallel_loop_wo_rng(_ -> nothing, 1:2; nesting = true, nested = true)
         if Threads.nthreads() > 1

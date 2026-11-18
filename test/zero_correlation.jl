@@ -92,6 +92,9 @@ nested_test("zero_correlation") do
                   zero_cor_between_matrix_columns(matrix[rows, columns])
             @test zero_cor_between_matrix_columns(view(matrix, 51:250, columns)) ≈
                   zero_cor_between_matrix_columns(matrix[51:250, columns])
+            wide_matrix = randn(Random.Xoshiro(5), Float32, 300, 300)
+            @test zero_cor_between_matrix_columns(view(wide_matrix, rows, :)) ≈
+                  zero_cor_between_matrix_columns(wide_matrix[rows, :])
         end
 
         # With more than 256 columns, the correlations of a matrix with itself read each column once per block.
