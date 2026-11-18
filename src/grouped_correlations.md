@@ -7,6 +7,7 @@ TanayLabUtilities.GroupedCorrelations.correlation_per_series!
 TanayLabUtilities.GroupedCorrelations.mean_correlation
 TanayLabUtilities.GroupedCorrelations.mean_correlation_if_group_replaced
 TanayLabUtilities.GroupedCorrelations.replace_group!
+TanayLabUtilities.GroupedCorrelations.update_totals!
 ```
 
 ## Index

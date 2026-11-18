@@ -66,6 +66,8 @@ nested_test("grouped_correlations") do
         new_variable = Float32[5 5; 1 2]
         what_if_score = mean_correlation_if_group_replaced(grouped, 1, new_variable)
         replace_group!(grouped, 1, new_variable)
+        @test_throws "the totals are stale" mean_correlation(grouped)
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ what_if_score atol = 1e-7
         replaced = copy(variable)
         replaced[1:2, :] .= new_variable
@@ -82,10 +84,35 @@ nested_test("grouped_correlations") do
         new_variable_3 = rand(Float32, 4, n_series)
         replace_group!(grouped, 1, new_variable_1)
         replace_group!(grouped, 3, new_variable_3)
+        update_totals!(grouped)
         replaced = copy(variable)
         replaced[1:4, :] .= new_variable_1
         replaced[9:12, :] .= new_variable_3
         @test mean_correlation(grouped) ≈ reference_mean(fixed, replaced) atol = 1e-5
+    end
+
+    nested_test("the totals don't depend on the order of the replaced groups") do
+        rng = Random.Xoshiro(1)
+        sizes = [5, 7, 6, 9]
+        n_points, n_series = sum(sizes), 6
+        fixed = randn(rng, n_points, n_series) .* 100
+        variable = randn(rng, n_points, n_series) .* 100
+        new_variable_per_group = [randn(rng, size, n_series) .* 1000 for size in sizes]
+        new_is_active_per_group = [rand(rng, Bool, size) for size in sizes]
+        correlations_per_order = map((1:4, 4:-1:1)) do order
+            grouped = GroupedSeriesCorrelations(fixed, variable, sizes)
+            for group_index in order
+                replace_group!(
+                    grouped,
+                    group_index,
+                    new_variable_per_group[group_index],
+                    new_is_active_per_group[group_index],
+                )
+            end
+            update_totals!(grouped)
+            return correlation_per_series!(grouped, zeros(n_series))
+        end
+        @test correlations_per_order[1] == correlations_per_order[2]
     end
 
     nested_test("sums of many values far from zero are accurate") do
@@ -115,10 +142,13 @@ nested_test("grouped_correlations") do
         ) ≈ masked_reference atol = 1e-9
 
         replace_group!(grouped, 1, new_variable)
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ reference atol = 1e-9
         replace_group!(grouped, 1, new_variable, new_is_active)
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ masked_reference atol = 1e-9
         replace_group!(grouped, 1, new_variable, fill(true, n_group_points), collect(1:n_group_points), [1, 2])
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ reference atol = 1e-9
     end
 
@@ -210,6 +240,7 @@ nested_test("grouped_correlations") do
         new_variable = Float32[5 5; 1 2]
         new_mask = Bool[false, true]
         replace_group!(grouped, 1, new_variable, new_mask)
+        update_totals!(grouped)
         replaced_variable = copy(variable)
         replaced_variable[1:2, :] .= new_variable
         is_active_now = Bool[false, true, true, true]
@@ -231,6 +262,7 @@ nested_test("grouped_correlations") do
         @test mean_correlation(grouped) == baseline
         @test grouped.is_active_per_point == baseline_mask
         replace_group!(grouped, 1, new_variable, new_mask)
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ score_what_if atol = 1e-7
     end
 
@@ -251,6 +283,7 @@ nested_test("grouped_correlations") do
         grouped = GroupedSeriesCorrelations(fixed, variable, [2, 2])
         replace_group!(grouped, 1, variable[1:2, :], Bool[false, true])
         replace_group!(grouped, 1, variable[1:2, :], Bool[true, true])
+        update_totals!(grouped)
         @test mean_correlation(grouped) ≈ baseline_mean atol = 1e-5
         @test grouped.n_active_per_group == [2, 2]
     end
@@ -292,6 +325,8 @@ nested_test("grouped_correlations") do
         # Commit via the indirect-gather variant; result must match a direct commit.
         replace_group!(reference, 1, direct_new, is_active_per_group_point)
         replace_group!(indirect, 1, wide_variable, wide_is_active, source_index_per_point, series_position_per_series)
+        update_totals!(reference)
+        update_totals!(indirect)
         @test mean_correlation(indirect) ≈ mean_correlation(reference) atol = 1e-7
         @test indirect.is_active_per_point == reference.is_active_per_point
         @test indirect.n_active_per_group == reference.n_active_per_group

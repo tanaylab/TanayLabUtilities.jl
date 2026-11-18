@@ -246,7 +246,7 @@
 </summary>
 <section>
 <div>
-<p>Incremental Pearson correlations, one per series, between a fixed set of per-point values and a mutable set of per-point values, where the points are partitioned into consecutive groups. Replacing the variable values of a single group cheaply updates every per-series correlation. A per-point 
+<p>Incremental Pearson correlations, one per series, between a fixed set of per-point values and a mutable set of per-point values, where the points are partitioned into consecutive groups. Replacing the variable values of some groups, then updating the totals, cheaply updates every per-series correlation. A per-point 
 <code>is_active
 </code> mask filters which points contribute to the correlations - inactive points are excluded from every sum (both the fixed totals and the variable/product sums) and from the effective 
 <code>n
@@ -278,11 +278,7 @@
 <code>is_active
 </code> mask filters which points contribute - inactive points are excluded from every sum and from the effective 
 <code>n
-</code> used in the correlation. The per- group active counts are tracked so that mask changes during 
-<code>replace_group!
-</code> cheaply update both the fixed-side totals (via a transition delta) and the effective 
-<code>n
-</code>.
+</code> used in the correlation. The sums are kept per group, and the per-series totals add the groups in order, so they don&#39;t depend on the order in which groups were replaced.
 </p>
 </div>
 </section>
@@ -363,7 +359,7 @@
 </code>&#39;s variable values were replaced by 
 <code>variable_per_point_per_series
 </code> (a 
-<code>group_size × n_series
+<code>group_size x n_series
 </code> matrix in the group&#39;s point order), without committing the change. The values matrix is indexed by all 
 <code>group_size
 </code> points (entries for inactive points are still passed - they are multiplied out by the mask). If 
@@ -408,7 +404,7 @@
 </code> for the group&#39;s series 
 <code>s
 </code>. Lets the caller skip materializing a 
-<code>(group_size × n_series)
+<code>(group_size x n_series)
 </code> scratch matrix - the gather happens inside 
 <code>@turbo
 </code> via the indirection vectors, so 
@@ -447,24 +443,20 @@
 <p>Commit new variable values for group 
 <code>group_index
 </code> (a 
-<code>group_size × n_series
-</code> matrix in the group&#39;s point order), updating the kept sums in place. If 
+<code>group_size x n_series
+</code> matrix in the group&#39;s point order), updating the group&#39;s sums in place. If 
 <code>is_active_per_group_point
 </code> is supplied (a 
 <code>group_size
 </code>-vector of 
 <code>Bool
-</code>), the group&#39;s mask is also updated and the fixed-side totals are adjusted for the activity transitions; otherwise the current mask is kept. Does not compute correlations - call 
-<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.mean_correlation">
-<code>mean_correlation
+</code>), the group&#39;s mask is also updated, and its fixed-side sums are adjusted for the activity transitions; otherwise the current mask is kept. This doesn&#39;t update the totals: call 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.update_totals!">
+<code>update_totals!
 </code>
-</a> or 
-<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.correlation_per_series!">
-<code>correlation_per_series!
-</code>
-</a> once after committing all the changed groups. Allocation-free; not safe to call concurrently with itself or with queries on the same 
+</a> once after committing all the changed groups, before querying the correlations. Allocation-free. Calls for different groups of the same 
 <code>grouped
-</code>.
+</code> may run concurrently, but not with queries of it.
 </p>
 </div>
 </section>
@@ -498,7 +490,7 @@
 </code> for the group&#39;s series 
 <code>s
 </code>. Lets the caller skip materializing a 
-<code>(group_size × n_series)
+<code>(group_size x n_series)
 </code> scratch matrix - the gather happens inside 
 <code>@turbo
 </code> via the indirection vectors, so 
@@ -506,6 +498,32 @@
 </code> can&#39;t be stored in bits (e.g. a 
 <code>BitVector
 </code>). Same mutation contract as the direct variant.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.GroupedCorrelations.update_totals!">
+<a class="docstring-binding" href="#TanayLabUtilities.GroupedCorrelations.update_totals!">
+<code>TanayLabUtilities.GroupedCorrelations.update_totals!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">update_totals!(grouped::GroupedSeriesCorrelations)::Nothing
+</code>
+</pre>
+<p>Compute the per-series totals from the sums of the groups, adding the groups in order. This is required after 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.replace_group!">
+<code>replace_group!
+</code>
+</a> calls, before querying the correlations. The totals don&#39;t depend on the order of the replacements.
 </p>
 </div>
 </section>
@@ -553,6 +571,12 @@
 <li>
 <a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.replace_group!">
 <code>TanayLabUtilities.GroupedCorrelations.replace_group!
+</code>
+</a>
+</li>
+<li>
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.update_totals!">
+<code>TanayLabUtilities.GroupedCorrelations.update_totals!
 </code>
 </a>
 </li>

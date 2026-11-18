@@ -1,10 +1,10 @@
 """
 Incremental Pearson correlations, one per series, between a fixed set of per-point values and a mutable set of per-point
-values, where the points are partitioned into consecutive groups. Replacing the variable values of a single group
-cheaply updates every per-series correlation. A per-point `is_active` mask filters which points contribute to the
-correlations - inactive points are excluded from every sum (both the fixed totals and the variable/product sums) and
-from the effective `n` used in the correlation. The mask can be supplied at build, and a new mask for a single group
-can be passed on a `replace_group!` / `mean_correlation_if_group_replaced` call.
+values, where the points are partitioned into consecutive groups. Replacing the variable values of some groups, then
+updating the totals, cheaply updates every per-series correlation. A per-point `is_active` mask filters which points
+contribute to the correlations - inactive points are excluded from every sum (both the fixed totals and the
+variable/product sums) and from the effective `n` used in the correlation. The mask can be supplied at build, and a new
+mask for a single group can be passed on a `replace_group!` / `mean_correlation_if_group_replaced` call.
 """
 module GroupedCorrelations
 
@@ -13,7 +13,9 @@ export correlation_per_series!
 export mean_correlation
 export mean_correlation_if_group_replaced
 export replace_group!
+export update_totals!
 
+using Base.Threads
 using LoopVectorization
 
 using ..FlameTime
@@ -26,9 +28,9 @@ import ..ParallelLoops.is_stored_in_bits
 Incremental Pearson correlations between a fixed and a variable value per point, for each of several series, where the
 points are partitioned into `n_groups` consecutive groups. Values rows are points and columns are series. Points are
 laid out such that the points in each group are in consecutive rows. A per-point `is_active` mask filters which points
-contribute - inactive points are excluded from every sum and from the effective `n` used in the correlation. The per-
-group active counts are tracked so that mask changes during `replace_group!` cheaply update both the fixed-side totals
-(via a transition delta) and the effective `n`.
+contribute - inactive points are excluded from every sum and from the effective `n` used in the correlation. The sums
+are kept per group, and the per-series totals add the groups in order, so they don't depend on the order in which groups
+were replaced.
 """
 struct GroupedSeriesCorrelations{F <: AbstractFloat}
     n_points::Int
@@ -43,9 +45,12 @@ struct GroupedSeriesCorrelations{F <: AbstractFloat}
     sum_variable_per_series::Vector{Float64}
     sum_squared_variable_per_series::Vector{Float64}
     sum_product_per_series::Vector{Float64}
+    sum_fixed_per_series_per_group::Matrix{Float64}
+    sum_squared_fixed_per_series_per_group::Matrix{Float64}
     sum_variable_per_series_per_group::Matrix{Float64}
     sum_squared_variable_per_series_per_group::Matrix{Float64}
     sum_product_per_series_per_group::Matrix{Float64}
+    are_totals_stale::Atomic{Bool}
 end
 
 """
@@ -100,40 +105,9 @@ function GroupedSeriesCorrelations(
             n_active_per_group[group_index] = count_active_in_group(is_active, first_point_index, n_group_points)
         end
 
-        # Per-series totals in full Float64 over active points, fused so no Float64 copies of the inputs are needed.
-        sum_fixed_per_series = Vector{Float64}(undef, n_series)
-        sum_squared_fixed_per_series = Vector{Float64}(undef, n_series)
-        sum_variable_per_series = Vector{Float64}(undef, n_series)
-        sum_squared_variable_per_series = Vector{Float64}(undef, n_series)
-        sum_product_per_series = Vector{Float64}(undef, n_series)
-        for series_index in 1:n_series
-            @views fixed_per_point = fixed_per_point_per_series[:, series_index]
-            @views variable_per_point = variable_per_point_per_series[:, series_index]
-            sum_x = 0.0
-            sum_xx = 0.0
-            sum_y = 0.0
-            sum_yy = 0.0
-            sum_xy = 0.0
-            @check_turbo_vector(fixed_per_point)
-            @check_turbo_vector(variable_per_point)
-            @turbo for point_index in 1:n_points
-                contribution = Float64(is_active[point_index])
-                fixed_value = Float64(fixed_per_point[point_index])
-                variable_value = Float64(variable_per_point[point_index])
-                sum_x += contribution * fixed_value
-                sum_xx += contribution * fixed_value * fixed_value
-                sum_y += contribution * variable_value
-                sum_yy += contribution * variable_value * variable_value
-                sum_xy += contribution * fixed_value * variable_value
-            end
-            sum_fixed_per_series[series_index] = sum_x
-            sum_squared_fixed_per_series[series_index] = sum_xx
-            sum_variable_per_series[series_index] = sum_y
-            sum_squared_variable_per_series[series_index] = sum_yy
-            sum_product_per_series[series_index] = sum_xy
-        end
-
-        # Per-group sums, computed by the same `masked_group_sums` as `replace_group!` uses.
+        # Per-group sums. The variable sums use the same `masked_group_sums` as `replace_group!`.
+        sum_fixed_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
+        sum_squared_fixed_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
         sum_variable_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
         sum_squared_variable_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
         sum_product_per_series_per_group = Matrix{Float64}(undef, n_series, n_groups)
@@ -141,6 +115,15 @@ function GroupedSeriesCorrelations(
             first_point_index = first_point_index_per_group[group_index]
             n_group_points = first_point_index_per_group[group_index + 1] - first_point_index
             for series_index in 1:n_series
+                (group_sum_x, group_sum_xx) = masked_group_fixed_sums(
+                    fixed_per_point_per_series,
+                    is_active,
+                    first_point_index,
+                    n_group_points,
+                    series_index,
+                )
+                sum_fixed_per_series_per_group[series_index, group_index] = group_sum_x
+                sum_squared_fixed_per_series_per_group[series_index, group_index] = group_sum_xx
                 (group_sum_y, group_sum_yy, group_sum_xy) = masked_group_sums(
                     fixed_per_point_per_series,
                     first_point_index,
@@ -157,7 +140,7 @@ function GroupedSeriesCorrelations(
             end
         end
 
-        return GroupedSeriesCorrelations{F}(
+        grouped = GroupedSeriesCorrelations{F}(
             n_points,
             n_series,
             n_groups,
@@ -165,26 +148,86 @@ function GroupedSeriesCorrelations(
             convert(Matrix{F}, fixed_per_point_per_series),
             is_active,
             n_active_per_group,
-            sum_fixed_per_series,
-            sum_squared_fixed_per_series,
-            sum_variable_per_series,
-            sum_squared_variable_per_series,
-            sum_product_per_series,
+            Vector{Float64}(undef, n_series),
+            Vector{Float64}(undef, n_series),
+            Vector{Float64}(undef, n_series),
+            Vector{Float64}(undef, n_series),
+            Vector{Float64}(undef, n_series),
+            sum_fixed_per_series_per_group,
+            sum_squared_fixed_per_series_per_group,
             sum_variable_per_series_per_group,
             sum_squared_variable_per_series_per_group,
             sum_product_per_series_per_group,
+            Atomic{Bool}(true),
         )
+        update_totals!(grouped)
+        return grouped
     end
 end
 
-# How much of `n` times the sum of the squares a variance `n Σx² - (Σx)²` must exceed to count as nonzero. A constant
-# series leaves only the rounding residue of the subtraction, which this rejects.
+"""
+    update_totals!(grouped::GroupedSeriesCorrelations)::Nothing
+
+Compute the per-series totals from the sums of the groups, adding the groups in order. This is required after
+[`replace_group!`](@ref) calls, before querying the correlations. The totals don't depend on the order of the
+replacements.
+"""
+function update_totals!(grouped::GroupedSeriesCorrelations)::Nothing
+    sum_fixed_per_series = grouped.sum_fixed_per_series
+    sum_squared_fixed_per_series = grouped.sum_squared_fixed_per_series
+    sum_variable_per_series = grouped.sum_variable_per_series
+    sum_squared_variable_per_series = grouped.sum_squared_variable_per_series
+    sum_product_per_series = grouped.sum_product_per_series
+    sum_fixed_per_series_per_group = grouped.sum_fixed_per_series_per_group
+    sum_squared_fixed_per_series_per_group = grouped.sum_squared_fixed_per_series_per_group
+    sum_variable_per_series_per_group = grouped.sum_variable_per_series_per_group
+    sum_squared_variable_per_series_per_group = grouped.sum_squared_variable_per_series_per_group
+    sum_product_per_series_per_group = grouped.sum_product_per_series_per_group
+    fill!(sum_fixed_per_series, 0.0)
+    fill!(sum_squared_fixed_per_series, 0.0)
+    fill!(sum_variable_per_series, 0.0)
+    fill!(sum_squared_variable_per_series, 0.0)
+    fill!(sum_product_per_series, 0.0)
+    @check_turbo_vector(sum_fixed_per_series)
+    @check_turbo_vector(sum_squared_fixed_per_series)
+    @check_turbo_vector(sum_variable_per_series)
+    @check_turbo_vector(sum_squared_variable_per_series)
+    @check_turbo_vector(sum_product_per_series)
+    @check_turbo_matrix(sum_fixed_per_series_per_group)
+    @check_turbo_matrix(sum_squared_fixed_per_series_per_group)
+    @check_turbo_matrix(sum_variable_per_series_per_group)
+    @check_turbo_matrix(sum_squared_variable_per_series_per_group)
+    @check_turbo_matrix(sum_product_per_series_per_group)
+    # Each series adds its groups in order; vectorizing across the series doesn't change that order.
+    for group_index in 1:grouped.n_groups
+        @turbo for series_index in 1:grouped.n_series
+            sum_fixed_per_series[series_index] += sum_fixed_per_series_per_group[series_index, group_index]
+            sum_squared_fixed_per_series[series_index] +=
+                sum_squared_fixed_per_series_per_group[series_index, group_index]
+            sum_variable_per_series[series_index] += sum_variable_per_series_per_group[series_index, group_index]
+            sum_squared_variable_per_series[series_index] +=
+                sum_squared_variable_per_series_per_group[series_index, group_index]
+            sum_product_per_series[series_index] += sum_product_per_series_per_group[series_index, group_index]
+        end
+    end
+    grouped.are_totals_stale[] = false
+    return nothing
+end
+
+# Assert the totals were computed after the last `replace_group!`.
+@inline function assert_totals_are_current(grouped::GroupedSeriesCorrelations)::Nothing
+    @assert !grouped.are_totals_stale[] "the totals are stale: call update_totals! after replace_group!"
+    return nothing
+end
+
+# How much of `n` times the sum of the squares a variance `n sum(x^2) - sum(x)^2` must exceed to count as nonzero. A
+# constant series leaves only the rounding residue of the subtraction, which this rejects.
 const CORRELATION_VARIANCE_RELATIVE_GUARD = 1e-9
 
 # Pearson correlation reconstructed from the sums and the effective active-point count. Returns 0 for an undefined case
 # (fewer than 2 active points, or a variance within the `CORRELATION_VARIANCE_RELATIVE_GUARD`), as
 # `zero_cor_between_vectors` returns 0 for a constant series. The raw sums aren't centered, so rounding may take the
-# ratio slightly past ±1, and it is clamped.
+# ratio slightly past +/-1, and it is clamped.
 function correlation_from_sums(
     sum_fixed::Float64,
     sum_squared_fixed::Float64,
@@ -208,8 +251,8 @@ function correlation_from_sums(
     return correlation
 end
 
-# Sums (Σy, Σy², Σx·y) over a group's points for one series, with each point's contribution multiplied by the mask
-# (inactive points contribute 0). Accumulated in Float64, no allocation.
+# Sums (of y, of y^2, and of x*y) over a group's points for one series, with each point's contribution multiplied by the
+# mask (inactive points contribute 0). Accumulated in Float64, no allocation.
 @inline function masked_group_sums(
     fixed_per_point_per_series::AbstractMatrix{<:Real},
     fixed_first_point::Integer,
@@ -237,10 +280,33 @@ end
     return (sum_variable, sum_squared_variable, sum_product)
 end
 
-# Five sums for replacing a group's variable values AND its mask in one shot: the fixed-side delta `(Δsum_x, Δsum_xx)`
-# coming from points whose activity flipped, plus the new variable-side sums `(sum_y, sum_yy, sum_xy)` over the points
-# that are active under the new mask. Mask transitions are encoded branchlessly as `transition = new - old`: positive
-# for inactive→active, negative for active→inactive, zero where the mask didn't move.
+# Sums (of x and of x^2) of the fixed values over a group's active points for one series. Accumulated in Float64, no
+# allocation.
+@inline function masked_group_fixed_sums(
+    fixed_per_point_per_series::AbstractMatrix{<:Real},
+    is_active_per_point::AbstractVector{Bool},
+    first_point::Integer,
+    n_group_points::Integer,
+    series_index::Integer,
+)::NTuple{2, Float64}
+    sum_fixed = 0.0
+    sum_squared_fixed = 0.0
+    @check_turbo_matrix(fixed_per_point_per_series)
+    @check_turbo_vector(is_active_per_point)
+    @turbo for point_offset in 0:(n_group_points - 1)
+        contribution = Float64(is_active_per_point[first_point + point_offset])
+        fixed_value = Float64(fixed_per_point_per_series[first_point + point_offset, series_index])
+        sum_fixed += contribution * fixed_value
+        sum_squared_fixed += contribution * fixed_value * fixed_value
+    end
+    return (sum_fixed, sum_squared_fixed)
+end
+
+# Five sums for replacing a group's variable values AND its mask in one shot: the fixed-side deltas
+# `(delta_sum_x, delta_sum_xx)` coming from points whose activity flipped, plus the new variable-side sums
+# `(sum_y, sum_yy, sum_xy)` over the points that are active under the new mask. Mask transitions are encoded
+# branchlessly as `transition = new - old`: positive for inactive to active, negative for active to inactive, zero where
+# the mask didn't move.
 @inline function masked_replace_sums(
     fixed_per_point_per_series::AbstractMatrix{<:Real},
     fixed_first_point::Integer,
@@ -280,8 +346,8 @@ end
 # `masked_replace_sums` variant for callers that already have the new variable values + activity stored in a SHARED
 # upstream matrix / vector indexed by some `source_index` axis (e.g. cell-position within a block), and a per-group
 # point ordering `source_index_per_point` mapping the group's canonical layout to that shared axis. Lets the caller
-# skip materializing a per-group `(n_group_points × n_series)` scratch matrix - the gather happens inline inside the
-# @turbo loop via `source_index_per_point[…]`.
+# skip materializing a per-group `(n_group_points x n_series)` scratch matrix - the gather happens inline inside the
+# @turbo loop via `source_index_per_point[...]`.
 @inline function masked_replace_sums_indirect(
     fixed_per_point_per_series::AbstractMatrix{<:Real},
     fixed_first_point::Integer,
@@ -357,6 +423,7 @@ function correlation_per_series!(
     correlation_per_series::AbstractVector{<:AbstractFloat},
 )::AbstractVector{<:AbstractFloat}
     @assert_vector(correlation_per_series, grouped.n_series)
+    assert_totals_are_current(grouped)
     n_active = total_active_points(grouped)
     @inbounds for series_index in 1:grouped.n_series
         correlation_per_series[series_index] = correlation_from_sums(
@@ -383,6 +450,7 @@ The mean over all series of the current per-series correlation (undefined cases 
 series). Allocation-free.
 """
 function mean_correlation(grouped::GroupedSeriesCorrelations)::Float64
+    assert_totals_are_current(grouped)
     n_active = total_active_points(grouped)
     total_correlation = 0.0
     @inbounds for series_index in 1:grouped.n_series
@@ -407,7 +475,7 @@ end
     )::Float64
 
 The mean per-series correlation that would result if group `group_index`'s variable values were replaced by
-`variable_per_point_per_series` (a `group_size × n_series` matrix in the group's point order), without committing the
+`variable_per_point_per_series` (a `group_size x n_series` matrix in the group's point order), without committing the
 change. The values matrix is indexed by all `group_size` points (entries for inactive points are still passed - they
 are multiplied out by the mask). If `is_active_per_group_point` is supplied (a `group_size`-vector of `Bool`), the
 group's mask is also tentatively replaced and the fixed-side totals adjusted for the activity transitions; otherwise
@@ -422,6 +490,7 @@ function mean_correlation_if_group_replaced(
     group_size = grouped.first_point_index_per_group[group_index + 1] - grouped.first_point_index_per_group[group_index]
     @assert_matrix(variable_per_point_per_series, group_size, grouped.n_series)
     @check_turbo_matrix(variable_per_point_per_series)
+    assert_totals_are_current(grouped)
     first_point_index = grouped.first_point_index_per_group[group_index]
     n_active = total_active_points(grouped)
     total_correlation = 0.0
@@ -468,6 +537,7 @@ function mean_correlation_if_group_replaced(
     @assert_vector(is_active_per_group_point, group_size)
     @check_turbo_matrix(variable_per_point_per_series)
     @check_turbo_vector(is_active_per_group_point)
+    assert_totals_are_current(grouped)
     first_point_index = grouped.first_point_index_per_group[group_index]
     new_n_active_in_group = count_active_in_group(is_active_per_group_point, 1, group_size)
     candidate_n_active = total_active_points(grouped) - grouped.n_active_per_group[group_index] + new_n_active_in_group
@@ -523,7 +593,7 @@ and activity flags live in `variable_per_source_per_series_position` and `is_act
 "source" axis (e.g. cell-position in a calling block) rather than in a freshly materialized per-group layout.
 `source_index_per_point[p]` gives the source index for point `p` in the group's canonical layout;
 `series_position_per_series[s]` gives the column position in `variable_per_source_per_series_position` for the group's
-series `s`. Lets the caller skip materializing a `(group_size × n_series)` scratch matrix - the gather happens inside
+series `s`. Lets the caller skip materializing a `(group_size x n_series)` scratch matrix - the gather happens inside
 `@turbo` via the indirection vectors, so `is_active_per_source` can't be stored in bits (e.g. a `BitVector`).
 Allocation-free. Like the direct variant, does not mutate `grouped`.
 """
@@ -542,6 +612,7 @@ function mean_correlation_if_group_replaced(
     @check_turbo_vector(is_active_per_source)
     @check_turbo_vector(source_index_per_point)
     @assert !is_stored_in_bits(is_active_per_source) "the gathered is_active_per_source can't be stored in bits"
+    assert_totals_are_current(grouped)
     first_point_index = grouped.first_point_index_per_group[group_index]
     new_n_active_in_group = 0
     @inbounds for point_offset in 0:(group_size - 1)
@@ -598,12 +669,12 @@ end
         [is_active_per_group_point::AbstractVector{Bool}],
     )::Nothing
 
-Commit new variable values for group `group_index` (a `group_size × n_series` matrix in the group's point order),
-updating the kept sums in place. If `is_active_per_group_point` is supplied (a `group_size`-vector of `Bool`), the
-group's mask is also updated and the fixed-side totals are adjusted for the activity transitions; otherwise the current
-mask is kept. Does not compute correlations - call [`mean_correlation`](@ref) or [`correlation_per_series!`](@ref) once
-after committing all the changed groups. Allocation-free; not safe to call concurrently with itself or with queries on
-the same `grouped`.
+Commit new variable values for group `group_index` (a `group_size x n_series` matrix in the group's point order),
+updating the group's sums in place. If `is_active_per_group_point` is supplied (a `group_size`-vector of `Bool`), the
+group's mask is also updated, and its fixed-side sums are adjusted for the activity transitions; otherwise the current
+mask is kept. This doesn't update the totals: call [`update_totals!`](@ref) once after committing all the changed
+groups, before querying the correlations. Allocation-free. Calls for different groups of the same `grouped` may run
+concurrently, but not with queries of it.
 """
 function replace_group!(
     grouped::GroupedSeriesCorrelations,
@@ -625,16 +696,11 @@ function replace_group!(
             group_size,
             series_index,
         )
-        grouped.sum_variable_per_series[series_index] +=
-            group_sum_y - grouped.sum_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_squared_variable_per_series[series_index] +=
-            group_sum_yy - grouped.sum_squared_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_product_per_series[series_index] +=
-            group_sum_xy - grouped.sum_product_per_series_per_group[series_index, group_index]
         grouped.sum_variable_per_series_per_group[series_index, group_index] = group_sum_y
         grouped.sum_squared_variable_per_series_per_group[series_index, group_index] = group_sum_yy
         grouped.sum_product_per_series_per_group[series_index, group_index] = group_sum_xy
     end
+    grouped.are_totals_stale[] = true
     return nothing
 end
 
@@ -664,14 +730,8 @@ function replace_group!(
             group_size,
             series_index,
         )
-        grouped.sum_fixed_per_series[series_index] += delta_sum_fixed
-        grouped.sum_squared_fixed_per_series[series_index] += delta_sum_squared_fixed
-        grouped.sum_variable_per_series[series_index] +=
-            group_sum_y - grouped.sum_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_squared_variable_per_series[series_index] +=
-            group_sum_yy - grouped.sum_squared_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_product_per_series[series_index] +=
-            group_sum_xy - grouped.sum_product_per_series_per_group[series_index, group_index]
+        grouped.sum_fixed_per_series_per_group[series_index, group_index] += delta_sum_fixed
+        grouped.sum_squared_fixed_per_series_per_group[series_index, group_index] += delta_sum_squared_fixed
         grouped.sum_variable_per_series_per_group[series_index, group_index] = group_sum_y
         grouped.sum_squared_variable_per_series_per_group[series_index, group_index] = group_sum_yy
         grouped.sum_product_per_series_per_group[series_index, group_index] = group_sum_xy
@@ -681,6 +741,7 @@ function replace_group!(
         grouped.is_active_per_point[first_point_index + point_offset] = is_active_per_group_point[point_offset + 1]
     end
     grouped.n_active_per_group[group_index] = new_n_active_in_group
+    grouped.are_totals_stale[] = true
     return nothing
 end
 
@@ -699,7 +760,7 @@ Indirect-gather variant of the 5-arg `replace_group!` with a mask: the new varia
 position in a calling block) rather than in a freshly materialized per-group layout. `source_index_per_point[p]` gives
 the source index for point `p` in the group's canonical layout; `series_position_per_series[s]` gives the column
 position in `variable_per_source_per_series_position` for the group's series `s`. Lets the caller skip materializing a
-`(group_size × n_series)` scratch matrix - the gather happens inside `@turbo` via the indirection vectors, so
+`(group_size x n_series)` scratch matrix - the gather happens inside `@turbo` via the indirection vectors, so
 `is_active_per_source` can't be stored in bits (e.g. a `BitVector`). Same mutation contract as the direct variant.
 """
 function replace_group!(
@@ -740,14 +801,8 @@ function replace_group!(
                 group_size,
                 series_index,
             )
-        grouped.sum_fixed_per_series[series_index] += delta_sum_fixed
-        grouped.sum_squared_fixed_per_series[series_index] += delta_sum_squared_fixed
-        grouped.sum_variable_per_series[series_index] +=
-            group_sum_y - grouped.sum_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_squared_variable_per_series[series_index] +=
-            group_sum_yy - grouped.sum_squared_variable_per_series_per_group[series_index, group_index]
-        grouped.sum_product_per_series[series_index] +=
-            group_sum_xy - grouped.sum_product_per_series_per_group[series_index, group_index]
+        grouped.sum_fixed_per_series_per_group[series_index, group_index] += delta_sum_fixed
+        grouped.sum_squared_fixed_per_series_per_group[series_index, group_index] += delta_sum_squared_fixed
         grouped.sum_variable_per_series_per_group[series_index, group_index] = group_sum_y
         grouped.sum_squared_variable_per_series_per_group[series_index, group_index] = group_sum_yy
         grouped.sum_product_per_series_per_group[series_index, group_index] = group_sum_xy
@@ -758,6 +813,7 @@ function replace_group!(
             is_active_per_source[source_index_per_point[1 + point_offset]]
     end
     grouped.n_active_per_group[group_index] = new_n_active_in_group
+    grouped.are_totals_stale[] = true
     return nothing
 end
 
