@@ -64,6 +64,12 @@ include("cross_validations.jl")
 include("global_weak_cache.jl")
 @reexport using .GlobalWeakCache
 
+include("mostly_read_write_locks.jl")
+@reexport using .MostlyReadWriteLocks
+
+include("handoff_rings.jl")
+@reexport using .HandoffRings
+
 include("parallel_loops.jl")
 @reexport using .ParallelLoops
 
@@ -78,9 +84,6 @@ include("permute.jl")
 
 include("parallel_distances.jl")
 @reexport using .ParallelDistances
-
-include("mostly_read_write_locks.jl")
-@reexport using .MostlyReadWriteLocks
 
 include("cached_ispath.jl")
 @reexport using .CachedIsPath

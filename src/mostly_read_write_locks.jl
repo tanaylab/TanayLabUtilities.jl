@@ -33,9 +33,28 @@ end
 const MAX_SPINS = 100
 const PAUSE_CYCLES = 10
 
-@inline function cpu_pause()::Nothing  # UNTESTED
+@inline function cpu_pause()::Nothing
     # x86 PAUSE instruction equivalent
     ccall(:jl_cpu_pause, Cvoid, ())
+    return nothing
+end
+
+# Wait until `is_done()` returns `true`. This spins for a while first, which suits a short wait, then yields to other
+# tasks between rounds of spinning.
+function wait_until(is_done::Function)::Nothing
+    spins = 0
+    while !is_done()
+        if spins < MAX_SPINS
+            spins += 1
+            for _ in 1:PAUSE_CYCLES
+                cpu_pause()
+            end
+            GC.safepoint()
+        else
+            yield()
+            spins = 0
+        end
+    end
     return nothing
 end
 
@@ -49,19 +68,8 @@ function Base.lock(lock::MostlyReadWriteLock)::Nothing
     atomic_sub!(lock.writers_waiting, 1)
     lock.writer_active[] = true
 
-    spins = 0
-
-    while lock.readers[] > 0
-        if spins < MAX_SPINS  # UNTESTED
-            spins += 1  # UNTESTED
-            for _ in 1:PAUSE_CYCLES  # UNTESTED
-                cpu_pause()  # UNTESTED
-            end
-            GC.safepoint()  # UNTESTED
-        else
-            yield()  # UNTESTED
-            spins = 0  # UNTESTED
-        end
+    wait_until() do
+        return lock.readers[] == 0
     end
 
     return nothing

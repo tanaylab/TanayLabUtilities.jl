@@ -12,6 +12,7 @@ pages = [
     "parallel_storage.md",
     "mostly_read_write_locks.md",
     "extended_read_write_locks.md",
+    "handoff_rings.md",
     "unique_names.md",
     "duplicates.md",
     "documentation.md",
