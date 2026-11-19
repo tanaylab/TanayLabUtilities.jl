@@ -87,6 +87,27 @@ function TanayLabUtilities.MatrixLayouts.plain_array(
     return matrix.values
 end
 
+# A vector that counts how many of its elements were read, like a lazy vector. Its plain storage is the wrapped vector.
+struct CountingVector <: AbstractVector{Float64}
+    values::AbstractVector{Float64}
+    n_reads::Base.RefValue{Int}
+end
+
+Base.size(vector::CountingVector) = size(vector.values)
+
+function Base.getindex(vector::CountingVector, index::Int)::Float64
+    vector.n_reads[] += 1
+    return vector.values[index]
+end
+
+function TanayLabUtilities.MatrixLayouts.plain_array(
+    vector::CountingVector;
+    flip_as::Maybe{Type} = nothing,  # NOLINT
+    contiguous::Bool = false,  # NOLINT
+)::AbstractVector{Float64}
+    return vector.values
+end
+
 # A matrix whose plain storage is row-major. Its plain storage is the flip of the wrapped matrix.
 struct RowMajorMatrix <: AbstractMatrix{Float64}
     flipped_values::Matrix{Float64}

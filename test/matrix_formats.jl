@@ -133,15 +133,20 @@ nested_test("matrix_formats") do
         @test elapsed < 0.1
     end
 
-    nested_test("sparse_vector of a wrapped sparse vector doesn't read it element by element") do
-        large = sparsevec(Int32[1, 100_000_000], [1.0, 2.0], 100_000_000)
-        wrapped = NamedArray(read_only_array(large))
-        sparse_vector(wrapped)
-        elapsed = @elapsed copied = sparse_vector(wrapped)
-        @test copied == large
-        @test copied !== large
+    nested_test("sparse_vector of a wrapped sparse vector keeps its index type") do
+        sparse = sparsevec(Int32[1, 10], [1.0, 2.0], 10)
+        copied = sparse_vector(NamedArray(read_only_array(sparse)))
+        @test copied == sparse
+        @test copied !== sparse
         @test SparseArrays.indtype(copied) == Int32
-        @test elapsed < 0.1
+    end
+
+    nested_test("sparse_vector of a wrapped vector doesn't read it element by element") do
+        counting = CountingVector(sparsevec(Int32[1, 10], [1.0, 2.0], 10), Ref(0))
+        @test sparse_vector(NamedArray(read_only_array(counting))) == counting.values
+        @test counting.n_reads[] == 0
+        @test counting[10] == 2.0
+        @test counting.n_reads[] == 1
     end
 
     nested_test("sparse_matrix_csc of a lazy matrix reads its plain storage") do
