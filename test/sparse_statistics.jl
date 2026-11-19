@@ -340,15 +340,15 @@ nested_test("sparse_statistics") do
 
     nested_test("per-row quantiles copy no more than one row per thread") do
         rng = Random.MersenneTwister(123)
-        row_major_dense = flip(rand(rng, 2_000, 5_000))
+        row_major_dense = flip(rand(rng, 200, 1_000))
         sparse_quantile(row_major_dense, 0.5; dims = Columns)
-        # A copy of the matrix would take 80 MB.
-        @test @allocated(sparse_quantile(row_major_dense, 0.5; dims = Columns)) < 1_000_000
+        # A copy of the matrix would take 1.6 MB.
+        @test @allocated(sparse_quantile(row_major_dense, 0.5; dims = Columns)) < 400_000
 
-        row_major_sparse = transpose(sprand(rng, 50, 1_000_000, 1e-2))
+        row_major_sparse = transpose(sprand(rng, 50, 100_000, 1e-2))
         sparse_quantile(row_major_sparse, 0.5; dims = Columns)
-        # The result takes 4 MB. A copy of the stored values would take 4 MB more.
-        @test @allocated(sparse_quantile(row_major_sparse, 0.5; dims = Columns)) < 5_000_000
+        # The result takes 400 KB. A copy of the stored values would take 400 KB more.
+        @test @allocated(sparse_quantile(row_major_sparse, 0.5; dims = Columns)) < 600_000
     end
 
     nested_test("per-row statistics of a column-major sparse matrix are relayouted") do

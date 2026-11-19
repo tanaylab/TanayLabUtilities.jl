@@ -810,8 +810,8 @@ nested_test("parallel_loops") do
         nested_test("the hang watchdog reports a stall once") do
             report = mktemp() do path, io
                 redirect_stderr(io) do
-                    watchdog = start_hang_watchdog(; idle_seconds = 1, check_seconds = 0.1)
-                    sleep(3)
+                    watchdog = start_hang_watchdog(; idle_seconds = 0.5, check_seconds = 0.05)
+                    sleep(1.5)
                     close(watchdog)
                     return nothing
                 end
@@ -826,10 +826,10 @@ nested_test("parallel_loops") do
         nested_test("the hang watchdog reports the open nested loops") do
             report = mktemp() do path, io
                 redirect_stderr(io) do
-                    watchdog = start_hang_watchdog(; idle_seconds = 1, check_seconds = 0.1)
+                    watchdog = start_hang_watchdog(; idle_seconds = 0.5, check_seconds = 0.05)
                     parallel_loop_wo_rng(1:1; nesting = true) do _
                         parallel_loop_wo_rng(1:2; nested = true) do _
-                            sleep(3)
+                            sleep(1.5)
                             return nothing
                         end
                         return nothing

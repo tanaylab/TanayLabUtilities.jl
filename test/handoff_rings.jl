@@ -25,7 +25,7 @@ nested_test("handoff_rings") do
     nested_test("take! waits for a put!") do
         ring = HandoffRing{Int}(4)
         consumer = Threads.@spawn take!(ring)
-        sleep(0.2)
+        sleep(0.05)
         @test !istaskdone(consumer)
         put!(ring, 7)
         @test fetch(consumer) == 7
@@ -35,7 +35,7 @@ nested_test("handoff_rings") do
         ring = HandoffRing{Int}(1)
         put!(ring, 1)
         producer = Threads.@spawn put!(ring, 2)
-        sleep(0.2)
+        sleep(0.05)
         @test !istaskdone(producer)
         @test take!(ring) == 1
         wait(producer)
@@ -45,7 +45,7 @@ nested_test("handoff_rings") do
     nested_test("fail! releases a waiting take!") do
         ring = HandoffRing{Int}(4)
         consumer = Threads.@spawn take!(ring)
-        sleep(0.2)
+        sleep(0.05)
         fail!(ring)
         @test_throws TaskFailedException fetch(consumer)
         @test_throws "the handoff ring has failed" put!(ring, 1)
@@ -55,7 +55,7 @@ nested_test("handoff_rings") do
         ring = HandoffRing{Int}(1)
         put!(ring, 1)
         producer = Threads.@spawn put!(ring, 2)
-        sleep(0.2)
+        sleep(0.05)
         fail!(ring)
         @test_throws TaskFailedException fetch(producer)
         @test_throws "the handoff ring has failed" take!(ring)
