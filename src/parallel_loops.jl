@@ -17,6 +17,7 @@ export filled_vectors_per_worker
 export global_rng_state
 export is_global_rng
 export is_in_parallel_loop
+export max_concurrent_workers
 export max_worker_id
 export new_column_reader_per_worker
 export parallel_foreach_column_with_rng
@@ -147,6 +148,32 @@ The number of per-worker buffers to allocate before a parallel loop of `n_positi
 """
 @inline function max_worker_id(n_positions::Integer)::Int
     return min(n_positions, N_TASK_THREADS)
+end
+
+"""
+    max_concurrent_workers()::Int
+
+The number of positions of a parallel loop that are certain to run at the same time, each in its own task. This is
+`nthreads()` at the top level, including inside a loop that runs serially there. It is 1 inside a parallel loop, where a
+loop runs serially, and inside a threaded loop of the caller (e.g. its own `@threads`), where the positions may run one
+after another.
+
+A loop whose positions wait for each other (e.g. through a
+[`HandoffRing`](@ref TanayLabUtilities.HandoffRings.HandoffRing)) must have no more positions than
+this. Otherwise a position may wait forever for one that hasn't started.
+
+```jldoctest
+@assert max_concurrent_workers() == Threads.nthreads()
+parallel_loop_wo_rng(1:2) do _
+    @assert max_concurrent_workers() == 1
+end
+
+# output
+
+```
+"""
+function max_concurrent_workers()::Int
+    return is_serial_loop(:static) || is_in_threaded_region() ? 1 : nthreads()
 end
 
 """
@@ -287,6 +314,12 @@ Return whether we are inside a [`parallel_loop_wo_rng`](@ref) or [`parallel_loop
 function is_in_parallel_loop()::Bool
     base_private_storage = task_local_storage()
     return haskey(base_private_storage, :is_in_parallel_loop)
+end
+
+# Whether we are inside a threaded loop of the caller (e.g. its own `@threads`), where Julia doesn't allow a `:static`
+# loop.
+function is_in_threaded_region()::Bool
+    return ccall(:jl_in_threaded_region, Cint, ()) != 0
 end
 
 # In-place round-robin distribute `order` for `n_threads` static contiguous chunks: chunk `t` ends up holding every
@@ -781,10 +814,9 @@ function parallel_loop_wo_rng(
     # `:static` (which gives each iteration its own thread directly).
     # Inside a threaded loop of the caller (e.g. its own `@threads`), Julia doesn't allow a `:static` loop, and the
     # sticky policy runs on one.
-    is_in_threaded_region = ccall(:jl_in_threaded_region, Cint, ()) != 0
     loop_policy = if nthreads() == 1 || is_nested_in_parallel_loop || is_run_in_caller
         :serial
-    elseif is_in_threaded_region && policy in (:static, :greedy_sticky)
+    elseif is_in_threaded_region() && policy in (:static, :greedy_sticky)
         :dynamic
     elseif policy == :greedy_sticky && length(indices) <= nthreads()
         :static

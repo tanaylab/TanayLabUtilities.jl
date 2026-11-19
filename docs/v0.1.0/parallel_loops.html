@@ -1669,6 +1669,48 @@ copy_columns!(colptr, rowval, nzval, source)
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.max_concurrent_workers">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.max_concurrent_workers">
+<code>TanayLabUtilities.ParallelLoops.max_concurrent_workers
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">max_concurrent_workers()::Int
+</code>
+</pre>
+<p>The number of positions of a parallel loop that are certain to run at the same time, each in its own task. This is 
+<code>nthreads()
+</code> at the top level, including inside a loop that runs serially there. It is 1 inside a parallel loop, where a loop runs serially, and inside a threaded loop of the caller (e.g. its own 
+<code>@threads
+</code>), where the positions may run one after another.
+</p>
+<p>A loop whose positions wait for each other (e.g. through a 
+<a href="handoff_rings.html#TanayLabUtilities.HandoffRings.HandoffRing">
+<code>HandoffRing
+</code>
+</a>) must have no more positions than this. Otherwise a position may wait forever for one that hasn&#39;t started.
+</p>
+<pre>
+<code class="language-julia hljs">@assert max_concurrent_workers() == Threads.nthreads()
+parallel_loop_wo_rng(1:2) do _
+    @assert max_concurrent_workers() == 1
+end
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
 <code>TanayLabUtilities.ParallelLoops.undef_vectors_per_worker
@@ -1984,6 +2026,12 @@ copy_columns!(colptr, rowval, nzval, source)
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.is_in_parallel_loop">
 <code>TanayLabUtilities.ParallelLoops.is_in_parallel_loop
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_concurrent_workers">
+<code>TanayLabUtilities.ParallelLoops.max_concurrent_workers
 </code>
 </a>
 </li>

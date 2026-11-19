@@ -22,6 +22,7 @@ TanayLabUtilities.ParallelLoops.copy_columns!
 TanayLabUtilities.ParallelLoops.is_in_parallel_loop
 TanayLabUtilities.ParallelLoops.N_TASK_THREADS
 TanayLabUtilities.ParallelLoops.max_worker_id
+TanayLabUtilities.ParallelLoops.max_concurrent_workers
 TanayLabUtilities.ParallelLoops.undef_vectors_per_worker
 TanayLabUtilities.ParallelLoops.filled_vectors_per_worker
 TanayLabUtilities.ParallelLoops.current_worker_id

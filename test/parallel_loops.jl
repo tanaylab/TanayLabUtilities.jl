@@ -51,6 +51,30 @@ nested_test("parallel_loops") do
         @test !is_in_parallel_loop()
     end
 
+    nested_test("max_concurrent_workers is the threads only at the top level") do
+        @test max_concurrent_workers() == Threads.nthreads()
+
+        n_items = 2 * Threads.nthreads()
+        max_concurrent_workers_per_item = zeros(Int, n_items)
+        parallel_loop_wo_rng(1:n_items) do index
+            max_concurrent_workers_per_item[index] = max_concurrent_workers()
+            return nothing
+        end
+        @test all(==(1), max_concurrent_workers_per_item)
+
+        parallel_loop_wo_rng(1:n_items; policy = :serial) do index
+            max_concurrent_workers_per_item[index] = max_concurrent_workers()
+            return nothing
+        end
+        @test all(==(Threads.nthreads()), max_concurrent_workers_per_item)
+
+        max_concurrent_workers_per_thread = zeros(Int, Threads.nthreads())
+        Threads.@threads :static for thread_index in 1:Threads.nthreads()
+            max_concurrent_workers_per_thread[thread_index] = max_concurrent_workers()
+        end
+        @test all(==(1), max_concurrent_workers_per_thread)
+    end
+
     nested_test("worker ids") do
         @test N_TASK_THREADS == Threads.nthreads(:interactive) + Threads.nthreads(:default)
         @test N_TASK_THREADS <= Threads.maxthreadid()
