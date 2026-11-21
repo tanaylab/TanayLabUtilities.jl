@@ -798,7 +798,7 @@ function parallel_loop_wo_rng(
 
     # A loop nested in another parallel loop runs serially, without its own progress. With `nested`, its caller runs it
     # with the help of the idle workers of the top-level loop.
-    is_in_outer_parallel_loop = nthreads() > 1 && haskey(base_private_storage, :is_in_parallel_loop)
+    is_in_outer_parallel_loop = are_loops_threaded() && haskey(base_private_storage, :is_in_parallel_loop)
     is_nested_in_parallel_loop = is_in_outer_parallel_loop && !nested
     is_helped_nested_loop = is_in_outer_parallel_loop && nested
     @assert !is_helped_nested_loop || get(base_private_storage, :is_nesting_loop, false) (
@@ -808,13 +808,13 @@ function parallel_loop_wo_rng(
 
     # A top-level loop of a single position (or none) runs it in the caller's task, unless it keeps workers to help its
     # nested loops. The loops inside it still run as inside a parallel loop.
-    is_run_in_caller = nthreads() > 1 && !is_in_outer_parallel_loop && !nesting && length(indices) <= 1
+    is_run_in_caller = are_loops_threaded() && !is_in_outer_parallel_loop && !nesting && length(indices) <= 1
 
     # When `:greedy_sticky` would have at most one iteration per thread, the atomic counter buys nothing - degrade to
     # `:static` (which gives each iteration its own thread directly).
     # Inside a threaded loop of the caller (e.g. its own `@threads`), Julia doesn't allow a `:static` loop, and the
     # sticky policy runs on one.
-    loop_policy = if nthreads() == 1 || is_nested_in_parallel_loop || is_run_in_caller
+    loop_policy = if !are_loops_threaded() || is_nested_in_parallel_loop || is_run_in_caller
         :serial
     elseif is_in_threaded_region() && policy in (:static, :greedy_sticky)
         :dynamic
@@ -1692,10 +1692,16 @@ function parallel_foreach_column_with_rng(
     return nothing
 end
 
+# Whether parallel loops run on threads: with more than one thread, and while precompiling (which runs with one thread),
+# so the workloads cache the threaded code that sessions run.
+function are_loops_threaded()::Bool
+    return nthreads() > 1 || ccall(:jl_generating_output, Cint, ()) == 1
+end
+
 # Whether a parallel loop with the `policy` runs serially, which is also the case inside another parallel loop, unless
 # it is `nested`.
 function is_serial_loop(policy::Symbol; nested::Bool = false)::Bool
-    return policy == :serial || nthreads() == 1 || (is_in_parallel_loop() && !nested)
+    return policy == :serial || !are_loops_threaded() || (is_in_parallel_loop() && !nested)
 end
 
 # The scratch of each of the `n_workers`, starting with the `first_scratch`, the rest made by `create_scratch`. A serial
