@@ -254,11 +254,13 @@
 <code>is_active
 </code> mask filters which points contribute to the correlations - inactive points are excluded from every sum (both the fixed totals and the variable/product sums) and from the effective 
 <code>n
-</code> used in the correlation. The mask can be supplied at build, and a new mask for a single group can be passed on a 
+</code> used in the correlation. A new mask for a single group is passed on each 
 <code>replace_group!
 </code> / 
 <code>mean_correlation_if_group_replaced
 </code> call.
+</p>
+<p>The values aren&#39;t stored here. Each call reads a group&#39;s fixed and variable values from caller-owned &quot;source&quot; matrices, through a row per point and a column per series. Several groups (of one or more correlations) may share the same source matrices, so each value is stored once.
 </p>
 </div>
 </section>
@@ -278,9 +280,9 @@
 <div>
 <p>Incremental Pearson correlations between a fixed and a variable value per point, for each of several series, where the points are partitioned into 
 <code>n_groups
-</code> consecutive groups. Values rows are points and columns are series. Points are laid out such that the points in each group are in consecutive rows. A per-point 
+</code> consecutive groups. A per-point 
 <code>is_active
-</code> mask filters which points contribute - inactive points are excluded from every sum and from the effective 
+</code> mask filters which points contribute. Inactive points are excluded from every sum and from the effective 
 <code>n
 </code> used in the correlation. The sums are kept per group, and the per-series totals add the groups in order, so they don&#39;t depend on the order in which groups were replaced.
 </p>
@@ -353,37 +355,7 @@
 <code class="language-julia hljs">mean_correlation_if_group_replaced(
     grouped::GroupedSeriesCorrelations,
     group_index::Integer,
-    variable_per_point_per_series::AbstractMatrix{&lt;:Real},
-    [is_active_per_group_point::AbstractVector{Bool}],
-)::Float64
-</code>
-</pre>
-<p>The mean per-series correlation that would result if group 
-<code>group_index
-</code>&#39;s variable values were replaced by 
-<code>variable_per_point_per_series
-</code> (a 
-<code>group_size x n_series
-</code> matrix in the group&#39;s point order), without committing the change. The values matrix is indexed by all 
-<code>group_size
-</code> points (entries for inactive points are still passed - they are multiplied out by the mask). If 
-<code>is_active_per_group_point
-</code> is supplied (a 
-<code>group_size
-</code>-vector of 
-<code>Bool
-</code>), the group&#39;s mask is also tentatively replaced and the fixed-side totals adjusted for the activity transitions; otherwise the current mask is kept. Allocation-free and side-effect-free, so it is safe to call concurrently on a shared 
-<code>grouped
-</code>.
-</p>
-</div>
-</section>
-<section>
-<div>
-<pre>
-<code class="language-julia hljs">mean_correlation_if_group_replaced(
-    grouped::GroupedSeriesCorrelations,
-    group_index::Integer,
+    fixed_per_source_per_series_position::AbstractMatrix{&lt;:Real},
     variable_per_source_per_series_position::AbstractMatrix{&lt;:Real},
     is_active_per_source::AbstractVector{Bool},
     source_index_per_point::AbstractVector{&lt;:Integer},
@@ -391,31 +363,29 @@
 )::Float64
 </code>
 </pre>
-<p>Indirect-gather variant: like the 4-arg 
-<code>mean_correlation_if_group_replaced
-</code> with a mask, but the new variable values and activity flags live in 
+<p>The mean per-series correlation that would result if group 
+<code>group_index
+</code>&#39;s variable values and mask were replaced, without committing the change. The group&#39;s fixed values, its new variable values and its new mask are read from 
+<code>fixed_per_source_per_series_position
+</code>, 
 <code>variable_per_source_per_series_position
 </code> and 
 <code>is_active_per_source
-</code> indexed by an upstream &quot;source&quot; axis (e.g. cell-position in a calling block) rather than in a freshly materialized per-group layout. 
+</code>, which are indexed by a &quot;source&quot; axis (e.g. the cells of a block). 
 <code>source_index_per_point[p]
-</code> gives the source index for point 
+</code> gives the source index of the group&#39;s point 
 <code>p
-</code> in the group&#39;s canonical layout; 
+</code>, and 
 <code>series_position_per_series[s]
-</code> gives the column position in 
-<code>variable_per_source_per_series_position
-</code> for the group&#39;s series 
+</code> gives the source column of series 
 <code>s
-</code>. Lets the caller skip materializing a 
-<code>(group_size x n_series)
-</code> scratch matrix - the gather happens inside 
+</code>. The fixed values must be the ones the group was filled with. The gather happens inside 
 <code>@turbo
-</code> via the indirection vectors, so 
+</code>, so 
 <code>is_active_per_source
 </code> can&#39;t be stored in bits (e.g. a 
 <code>BitVector
-</code>). Allocation-free. Like the direct variant, does not mutate 
+</code>). Allocation-free and side-effect-free, so it is safe to call concurrently on a shared 
 <code>grouped
 </code>.
 </p>
@@ -439,37 +409,7 @@
 <code class="language-julia hljs">replace_group!(
     grouped::GroupedSeriesCorrelations,
     group_index::Integer,
-    variable_per_point_per_series::AbstractMatrix{&lt;:Real},
-    [is_active_per_group_point::AbstractVector{Bool}],
-)::Nothing
-</code>
-</pre>
-<p>Commit new variable values for group 
-<code>group_index
-</code> (a 
-<code>group_size x n_series
-</code> matrix in the group&#39;s point order), updating the group&#39;s sums in place. If 
-<code>is_active_per_group_point
-</code> is supplied (a 
-<code>group_size
-</code>-vector of 
-<code>Bool
-</code>), the group&#39;s mask is also updated, and its fixed-side sums are adjusted for the activity transitions; otherwise the current mask is kept. This doesn&#39;t update the totals: call 
-<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.update_totals!">
-<code>update_totals!
-</code>
-</a> once after committing all the changed groups, before querying the correlations. Allocation-free. Calls for different groups of the same 
-<code>grouped
-</code> may run concurrently, but not with queries of it.
-</p>
-</div>
-</section>
-<section>
-<div>
-<pre>
-<code class="language-julia hljs">replace_group!(
-    grouped::GroupedSeriesCorrelations,
-    group_index::Integer,
+    fixed_per_source_per_series_position::AbstractMatrix{&lt;:Real},
     variable_per_source_per_series_position::AbstractMatrix{&lt;:Real},
     is_active_per_source::AbstractVector{Bool},
     source_index_per_point::AbstractVector{&lt;:Integer},
@@ -477,31 +417,19 @@
 )::Nothing
 </code>
 </pre>
-<p>Indirect-gather variant of the 5-arg 
-<code>replace_group!
-</code> with a mask: the new variable values and activity flags live in 
-<code>variable_per_source_per_series_position
-</code> and 
-<code>is_active_per_source
-</code> indexed by an upstream source axis (e.g. cell- position in a calling block) rather than in a freshly materialized per-group layout. 
-<code>source_index_per_point[p]
-</code> gives the source index for point 
-<code>p
-</code> in the group&#39;s canonical layout; 
-<code>series_position_per_series[s]
-</code> gives the column position in 
-<code>variable_per_source_per_series_position
-</code> for the group&#39;s series 
-<code>s
-</code>. Lets the caller skip materializing a 
-<code>(group_size x n_series)
-</code> scratch matrix - the gather happens inside 
-<code>@turbo
-</code> via the indirection vectors, so 
-<code>is_active_per_source
-</code> can&#39;t be stored in bits (e.g. a 
-<code>BitVector
-</code>). Same mutation contract as the direct variant.
+<p>Commit new variable values and a new mask for group 
+<code>group_index
+</code>, updating the group&#39;s sums in place. The values and the mask are read from the source matrices and vector as in 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.mean_correlation_if_group_replaced">
+<code>mean_correlation_if_group_replaced
+</code>
+</a>. The fixed-side sums are adjusted for the points whose activity flipped, so the first call for a group (whose points are all inactive) fills it. Later calls must pass the same fixed values. This doesn&#39;t update the totals: call 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.update_totals!">
+<code>update_totals!
+</code>
+</a> once after committing all the changed groups, before querying the correlations. Allocation-free. Calls for different groups of the same 
+<code>grouped
+</code> may run concurrently, but not with queries of it.
 </p>
 </div>
 </section>
