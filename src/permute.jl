@@ -207,12 +207,10 @@ function permute_dense_matrix_columns!(;
     @assert length(columns_permutation) == n_columns
     @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_columns!") do destination_column
+    weights = progress === nothing ? nothing : fill(n_rows, n_columns)
+    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_columns!", progress, weights) do destination_column
         source_column = columns_permutation[destination_column]
         @inbounds @views copyto!(destination[:, destination_column], source[:, source_column])
-        if progress !== nothing
-            next!(progress; step = n_rows)  # UNTESTED
-        end
         return nothing
     end
     return nothing
@@ -252,12 +250,10 @@ function permute_dense_matrix_rows!(;
     @assert length(rows_permutation) == n_rows
     @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_rows!") do column_index
+    weights = progress === nothing ? nothing : fill(n_rows, n_columns)
+    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_rows!", progress, weights) do column_index
         @inbounds for destination_row in 1:n_rows
             destination[destination_row, column_index] = source[rows_permutation[destination_row], column_index]
-        end
-        if progress !== nothing
-            next!(progress; step = n_rows)  # UNTESTED
         end
         return nothing
     end
@@ -308,13 +304,11 @@ function permute_dense_matrix_both!(;
     @assert length(columns_permutation) == n_columns
     @assert !is_stored_in_bits(destination) "parallel tasks can't write a destination stored in bits"
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_both!") do destination_column
+    weights = progress === nothing ? nothing : fill(n_rows, n_columns)
+    parallel_loop_wo_rng(1:n_columns; name = "permute_dense_matrix_both!", progress, weights) do destination_column
         source_column = columns_permutation[destination_column]
         @inbounds for destination_row in 1:n_rows
             destination[destination_row, destination_column] = source[rows_permutation[destination_row], source_column]
-        end
-        if progress !== nothing
-            next!(progress; step = n_rows)  # UNTESTED
         end
         return nothing
     end
@@ -419,7 +413,13 @@ function permute_sparse_matrix_columns_buffers!(;
 
     fill_permuted_colptr!(; destination_colptr, source_colptr, columns_permutation)
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_columns_buffers!") do destination_column
+    weights = progress === nothing ? nothing : diff(destination_colptr)
+    parallel_loop_wo_rng(
+        1:n_columns;
+        name = "permute_sparse_matrix_columns_buffers!",
+        progress,
+        weights,
+    ) do destination_column
         source_column = columns_permutation[destination_column]
         source_start = source_colptr[source_column]
         source_stop = source_colptr[source_column + 1] - 1
@@ -432,9 +432,6 @@ function permute_sparse_matrix_columns_buffers!(;
             @inbounds for column_offset in 0:(column_nnz - 1)
                 destination_nzval[destination_start + column_offset] = source_nzval[source_start + column_offset]
             end
-        end
-        if progress !== nothing
-            next!(progress; step = column_nnz)  # UNTESTED
         end
         return nothing
     end
@@ -546,7 +543,8 @@ function permute_sparse_matrix_rows_buffers!(;
         destination_colptr[colptr_index] = source_colptr[colptr_index]
     end
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_rows_buffers!") do column_index
+    weights = progress === nothing ? nothing : diff(source_colptr)
+    parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_rows_buffers!", progress, weights) do column_index
         source_start = source_colptr[column_index]
         column_nnz = source_colptr[column_index + 1] - source_start
         permute_column_rows!(;
@@ -559,9 +557,6 @@ function permute_sparse_matrix_rows_buffers!(;
             column_nnz,
             inverse_rows_permutation,
         )
-        if progress !== nothing
-            next!(progress; step = column_nnz)  # UNTESTED
-        end
         return nothing
     end
     return nothing
@@ -684,7 +679,13 @@ function permute_sparse_matrix_both_buffers!(;
 
     fill_permuted_colptr!(; destination_colptr, source_colptr, columns_permutation)
 
-    parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_both_buffers!") do destination_column
+    weights = progress === nothing ? nothing : diff(destination_colptr)
+    parallel_loop_wo_rng(
+        1:n_columns;
+        name = "permute_sparse_matrix_both_buffers!",
+        progress,
+        weights,
+    ) do destination_column
         source_column = columns_permutation[destination_column]
         source_start = source_colptr[source_column]
         column_nnz = source_colptr[source_column + 1] - source_start
@@ -698,9 +699,6 @@ function permute_sparse_matrix_both_buffers!(;
             column_nnz,
             inverse_rows_permutation,
         )
-        if progress !== nothing
-            next!(progress; step = column_nnz)  # UNTESTED
-        end
         return nothing
     end
     return nothing

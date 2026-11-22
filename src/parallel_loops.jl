@@ -840,28 +840,34 @@ function parallel_loop_wo_rng(
     # iteration body falls back to `+1` per step (or to `progress_chunk` throttling).
     step_per_position = weights === nothing ? nothing : (order === nothing ? weights : weights[order])
 
+    # The closures below see the progress through a `Ref` of a single type. So their types, and the threaded code
+    # compiled for them, are the same with or without a progress.
+    progress_ref = Ref{Maybe{AbstractProgress}}(loop_progress)
+
     # A negative count marks the whole of a parallel loop, top-level or nested, so flame timing scales its iterations.
     flame_timed(loop_name; iterations = loop_policy == :serial ? length(indices) : -length(indices)) do
         try
-            if loop_progress !== nothing
+            started_progress = progress_ref[]
+            if started_progress !== nothing
                 disable_logging(Logging.Debug)
-                if loop_progress.counter == 0
-                    update!(loop_progress, 0; force = true)  # NOJET
+                if started_progress.counter == 0
+                    update!(started_progress, 0; force = true)  # NOJET
                 end
             end
 
-            # Advance `loop_progress` by the visited position's contribution: weighted step if `weights` were given,
+            # Advance the progress by the visited position's contribution: weighted step if `weights` were given,
             # one per item under no chunking, or one per `progress_chunk` items when throttling.
             @inline function advance_progress(position::Integer)::Nothing
-                if loop_progress === nothing
+                advanced_progress = progress_ref[]
+                if advanced_progress === nothing
                     return nothing
                 end
                 if step_per_position !== nothing
-                    next!(loop_progress; step = Int(step_per_position[position]))
+                    next!(advanced_progress; step = Int(step_per_position[position]))
                 elseif progress_chunk === nothing
-                    next!(loop_progress)
+                    next!(advanced_progress)
                 elseif position % progress_chunk == 0
-                    next!(loop_progress; step = progress_chunk)
+                    next!(advanced_progress; step = progress_chunk)
                 end
                 return nothing
             end
@@ -943,7 +949,7 @@ function parallel_loop_wo_rng(
             end
 
         finally
-            if loop_progress !== nothing
+            if progress_ref[] !== nothing
                 disable_logging(Logging.BelowMinLevel)
             end
         end
