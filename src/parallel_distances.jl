@@ -11,7 +11,7 @@ using Base.Threads
 using Distances
 using ProgressMeter
 
-import ProgressMeter.AbstractProgress  # NOLINT
+import ProgressMeter.AbstractProgress
 
 using ..FlameTime
 using ..MatrixLayouts
@@ -287,7 +287,7 @@ function parallel_colwise(
     policy::Symbol = :greedy_sticky,
     progress::Maybe{AbstractProgress} = nothing,
 )::AbstractVector
-    @assert policy in (:serial, :greedy, :dynamic, :static, :greedy_sticky);
+    @assert policy in (:serial, :greedy, :dynamic, :static, :greedy_sticky)
     if policy == :serial
         return flame_timed("colwise." * string(nameof(typeof(distance)))) do
             return colwise(distance, X, Y)
@@ -295,8 +295,8 @@ function parallel_colwise(
     else
         n_X_rows, n_X_columns = size(X)
         n_Y_rows, n_Y_columns = size(Y)
-        @assert n_X_columns == n_Y_columns;
-        @assert n_X_rows == n_Y_rows;
+        @assert n_X_columns == n_Y_columns
+        @assert n_X_rows == n_Y_rows
         result = Vector{result_type(distance, X, Y)}(undef, n_X_columns)
         parallel_loop_wo_rng(
             1:n_X_columns;

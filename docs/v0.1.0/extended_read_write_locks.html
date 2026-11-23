@@ -5,6 +5,7 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<meta name="referrer" content="no-referrer"/>
 <title>Extended Read-Write Locks · TanayLabUtilities.jl v0.1.0
 </title>
 <meta name="title" content="Extended Read-Write Locks · TanayLabUtilities.jl v0.1.0"/>
@@ -300,16 +301,16 @@ read_write_lock = ExtendedReadWriteLock()
 @assert !has_read_lock(read_write_lock);
 
 lock_write(read_write_lock; what = &quot;top_write&quot;) do
-    @assert has_write_lock(read_write_lock);
-    @assert has_read_lock(read_write_lock);
+    @assert has_write_lock(read_write_lock)
+    @assert has_read_lock(read_write_lock)
 
     lock_write(read_write_lock; what = &quot;nested_write&quot;) do
-        @assert has_write_lock(read_write_lock);
+        @assert has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 
     lock_read(read_write_lock; what = &quot;nested_read&quot;) do
-        @assert has_write_lock(read_write_lock);
+        @assert has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 end
@@ -331,11 +332,11 @@ read_write_lock = ExtendedReadWriteLock()
 @assert !has_read_lock(read_write_lock);
 
 lock_read(read_write_lock; what = () -&gt; &quot;top_read&quot;) do
-    @assert !has_write_lock(read_write_lock);
-    @assert has_read_lock(read_write_lock);
+    @assert !has_write_lock(read_write_lock)
+    @assert has_read_lock(read_write_lock)
 
     lock_read(read_write_lock; what = () -&gt; &quot;nested_read&quot;) do
-        @assert !has_write_lock(read_write_lock);
+        @assert !has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 end
@@ -627,7 +628,7 @@ ExtendedReadWriteLock()::ExtendedReadWriteLock{MostlyReadWriteLock}
 <hr/>
 <p>This document was generated with 
 <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl
-</a> version 1.19.0. Using Julia version 1.12.6.
+</a> version 1.20.0. Using Julia version 1.12.6.
 </p>
 </section>
 <footer class="modal-card-foot">

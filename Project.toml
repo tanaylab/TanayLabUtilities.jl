@@ -3,6 +3,17 @@ uuid = "2fad9582-3092-42c8-a7a2-4a8f52ca25c8"
 version = "0.1.0"
 authors = ["Oren Ben-Kiki <oren@ben-kiki.org>"]
 
+[workspace]
+projects = [
+    "test",
+    "deps/aqua_env",
+    "deps/coverage_env",
+    "deps/document_env",
+    "deps/format_env",
+    "deps/jet_env",
+    "deps/lint_env",
+]
+
 [deps]
 Clustering = "aaaa29a8-35af-508c-8bc3-b662a17a0fe5"
 ConcurrentUtils = "3df5f688-6c4c-4767-8685-17f5ad261477"

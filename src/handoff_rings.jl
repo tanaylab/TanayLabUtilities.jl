@@ -12,7 +12,7 @@ import ..MostlyReadWriteLocks.wait_until
 # Only this side writes them. The padding puts each side on its own cache lines, so the two sides don't contend for
 # them.
 mutable struct HandoffSide
-    @atomic n_handed::UInt64  # NOLINT
+    @atomic n_handed::UInt64
     known_n_other_handed::UInt64
     padding::NTuple{6, UInt64}
 end
@@ -41,7 +41,7 @@ mutable struct HandoffRing{T}
     const mask::UInt64
     const producer::HandoffSide
     const consumer::HandoffSide
-    @atomic has_failed::Bool  # NOLINT
+    @atomic has_failed::Bool
 end
 
 function HandoffRing{T}(capacity::Integer) where {T}
@@ -53,33 +53,33 @@ end
 # Hand the `value` to the consumer of the `ring`. Wait while the `ring` is full. Throw if the `ring` has failed.
 function Base.put!(ring::HandoffRing, value)::Nothing
     producer = ring.producer
-    n_put = @atomic :monotonic producer.n_handed  # NOLINT
+    n_put = @atomic :monotonic producer.n_handed
     n_slots = ring.mask + 1
     if n_put - producer.known_n_other_handed == n_slots
         wait_until() do
-            producer.known_n_other_handed = @atomic :acquire ring.consumer.n_handed  # NOLINT
-            return n_put - producer.known_n_other_handed < n_slots || @atomic :acquire ring.has_failed  # NOLINT
+            producer.known_n_other_handed = @atomic :acquire ring.consumer.n_handed
+            return n_put - producer.known_n_other_handed < n_slots || @atomic :acquire ring.has_failed
         end
     end
     check_has_not_failed(ring)
     @inbounds ring.slots[(n_put & ring.mask) + 1] = value
-    @atomic :release producer.n_handed = n_put + 1  # NOLINT
+    @atomic :release producer.n_handed = n_put + 1
     return nothing
 end
 
 # Take the next value the producer of the `ring` handed. Wait while the `ring` is empty. Throw if the `ring` has failed.
 function Base.take!(ring::HandoffRing{T})::T where {T}
     consumer = ring.consumer
-    n_taken = @atomic :monotonic consumer.n_handed  # NOLINT
+    n_taken = @atomic :monotonic consumer.n_handed
     if consumer.known_n_other_handed == n_taken
         wait_until() do
-            consumer.known_n_other_handed = @atomic :acquire ring.producer.n_handed  # NOLINT
-            return consumer.known_n_other_handed != n_taken || @atomic :acquire ring.has_failed  # NOLINT
+            consumer.known_n_other_handed = @atomic :acquire ring.producer.n_handed
+            return consumer.known_n_other_handed != n_taken || @atomic :acquire ring.has_failed
         end
     end
     check_has_not_failed(ring)
     value = @inbounds ring.slots[(n_taken & ring.mask) + 1]
-    @atomic :release consumer.n_handed = n_taken + 1  # NOLINT
+    @atomic :release consumer.n_handed = n_taken + 1
     return value
 end
 
@@ -90,13 +90,13 @@ Mark the `ring` as failed, e.g., when its producer or its consumer throws. Every
 the `ring` then throws, so the other side doesn't wait forever.
 """
 function fail!(ring::HandoffRing)::Nothing
-    @atomic :release ring.has_failed = true  # NOLINT
+    @atomic :release ring.has_failed = true
     return nothing
 end
 
 # Throw if the `ring` has failed.
 function check_has_not_failed(ring::HandoffRing)::Nothing
-    if @atomic :acquire ring.has_failed  # NOLINT
+    if @atomic :acquire ring.has_failed
         error("the handoff ring has failed")
     end
     return nothing

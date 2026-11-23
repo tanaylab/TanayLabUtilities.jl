@@ -8,7 +8,7 @@ export MostlyReadWriteLock
 using Base.Threads
 using ConcurrentUtils
 
-import Base.AbstractLock  # NOLINT
+import Base.AbstractLock
 
 using ..FlameTime
 using ..Types
@@ -157,7 +157,7 @@ function ConcurrentUtils.trylock_read(lock::MostlyReadWriteLock)::Bool
     return true
 end
 
-function ConcurrentUtils.trylock_read(action::Function, lock::MostlyReadWriteLock)::Maybe{Some{Any}}  # NOLINT
+function ConcurrentUtils.trylock_read(action::Function, lock::MostlyReadWriteLock)::Maybe{Some{Any}}
     if trylock_read(lock)
         try
             return Some(action())

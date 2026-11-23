@@ -37,7 +37,7 @@ export sparse_var
 
 using ProgressMeter
 
-import ProgressMeter.AbstractProgress  # NOLINT
+import ProgressMeter.AbstractProgress
 using SparseArrays
 using StatsBase
 

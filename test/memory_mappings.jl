@@ -59,7 +59,7 @@ nested_test("memory_mappings") do
         vector = mmap_with_small_pages(path, Vector{Float64}, 100, 24)
         @test vector == collect(Float64, 4:103)
         @test mapped_path_at(UInt(pointer(vector))) == realpath(path)
-        @test mapped_path_at(0) == ""
+        @test isempty(mapped_path_at(0))
         @test occursin(" nh", vm_flags_at(pointer(vector)))
     end
 

@@ -45,11 +45,11 @@ using SparseArrays
 
 import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
-import ProgressMeter.AbstractProgress  # NOLINT
+import ProgressMeter.AbstractProgress
 using Random
 
 import Random.default_rng
-import SparseArrays.AbstractSparseMatrixCSC  # NOLINT
+import SparseArrays.AbstractSparseMatrixCSC
 
 """
 The number of threads that run tasks: those of the interactive and of the default thread pools, whose ids are
@@ -248,7 +248,7 @@ end
 # The task holding a worker id of a parallel loop (by its address), or zero. The padding puts the worker ids on
 # different cache lines, so the workers don't contend for them.
 mutable struct WorkerIdOwner
-    @atomic task_address::UInt  # NOLINT
+    @atomic task_address::UInt
     padding::NTuple{7, UInt}
 end
 
@@ -1321,7 +1321,7 @@ function read_column(reader::CopiedColumnReader, column_index::Integer)::Abstrac
 end
 
 function read_column(reader::LazyColumnReader, column_index::Integer)::AbstractVector
-    return read_column!(reader.scratch, reader.lazy_matrix, column_index)  # NOLINT # NOJET
+    return read_column!(reader.scratch, reader.lazy_matrix, column_index)  # NOJET
 end
 
 function read_column(reader::ViewColumnReader, column_index::Integer)::AbstractVector
@@ -2137,7 +2137,7 @@ function copy_column!(destination_column::AbstractVector, column::SparseArrays.S
 end
 
 function is_debug_enabled_for_caller(group::Maybe{Symbol} = nothing)
-    if get(ENV, "JULIA_DEBUG", "") == ""
+    if isempty(get(ENV, "JULIA_DEBUG", ""))
         return false
     end
     logger = Logging.current_logger()
@@ -2445,8 +2445,8 @@ function sparse_relayout_bands(
     while first_column <= n_columns
         last_column = first_column
         while last_column < n_columns &&
-                  last_column - first_column + 1 < max_band_columns &&
-                  colptr[last_column + 2] - colptr[first_column] <= max_band_entries
+              last_column - first_column + 1 < max_band_columns &&
+              colptr[last_column + 2] - colptr[first_column] <= max_band_entries
             last_column += 1
         end
         push!(band_first_columns, first_column)

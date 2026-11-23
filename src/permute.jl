@@ -22,7 +22,7 @@ using ..Types
 using ProgressMeter
 
 import ..ParallelLoops.is_stored_in_bits
-import ProgressMeter.AbstractProgress  # NOLINT
+import ProgressMeter.AbstractProgress
 using SparseArrays
 
 """

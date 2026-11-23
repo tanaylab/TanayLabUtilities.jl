@@ -27,16 +27,16 @@ read_write_lock = ExtendedReadWriteLock()
 @assert !has_read_lock(read_write_lock);
 
 lock_write(read_write_lock; what = "top_write") do
-    @assert has_write_lock(read_write_lock);
-    @assert has_read_lock(read_write_lock);
+    @assert has_write_lock(read_write_lock)
+    @assert has_read_lock(read_write_lock)
 
     lock_write(read_write_lock; what = "nested_write") do
-        @assert has_write_lock(read_write_lock);
+        @assert has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 
     lock_read(read_write_lock; what = "nested_read") do
-        @assert has_write_lock(read_write_lock);
+        @assert has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 end
@@ -58,11 +58,11 @@ read_write_lock = ExtendedReadWriteLock()
 @assert !has_read_lock(read_write_lock);
 
 lock_read(read_write_lock; what = () -> "top_read") do
-    @assert !has_write_lock(read_write_lock);
-    @assert has_read_lock(read_write_lock);
+    @assert !has_write_lock(read_write_lock)
+    @assert has_read_lock(read_write_lock)
 
     lock_read(read_write_lock; what = () -> "nested_read") do
-        @assert !has_write_lock(read_write_lock);
+        @assert !has_write_lock(read_write_lock)
         @assert has_read_lock(read_write_lock)
     end
 end
@@ -112,7 +112,7 @@ using ConcurrentUtils
 
 using ..Types
 
-import Base.AbstractLock  # NOLINT
+import Base.AbstractLock
 
 using ..MostlyReadWriteLocks
 
@@ -201,7 +201,7 @@ function has_write_lock(read_write_lock::ExtendedReadWriteLock)::Bool
     return haskey(private_storage, write_key)
 end
 
-function ConcurrentUtils.lock_read(  # NOLINT
+function ConcurrentUtils.lock_read(
     read_write_lock::ExtendedReadWriteLock;
     what::Maybe{Union{Function, AbstractString}} = nothing,
 )::Nothing
@@ -228,7 +228,7 @@ function ConcurrentUtils.lock_read(  # NOLINT
     return nothing
 end
 
-function ConcurrentUtils.unlock_read(  # NOLINT
+function ConcurrentUtils.unlock_read(
     read_write_lock::ExtendedReadWriteLock;
     what::Maybe{Union{AbstractString, Function}} = nothing,
 )::Nothing
@@ -280,7 +280,7 @@ function Base.lock(
     end
 end
 
-function ConcurrentUtils.lock_read(  # NOLINT
+function ConcurrentUtils.lock_read(
     action::Function,
     read_write_lock::ExtendedReadWriteLock;
     what::Maybe{Union{Function, AbstractString}} = nothing,

@@ -616,7 +616,7 @@ nested_test("parallel_loops") do
 
         nested_test("matrices without a layout are copied") do
             values_3d = reshape(collect(1.0:60.0), 3, 4, 5)
-            strided_view = view(values_3d,:,1,:)
+            strided_view = view(values_3d, :, 1, :)
             @test major_axis(strided_view) == Columns
             @test column_sums(strided_view) == vec(sum(Array(strided_view); dims = 1))
 

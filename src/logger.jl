@@ -85,7 +85,7 @@ logger = TestLogger(; min_level = Logging.Debug)
 with_logger(logger) do
     return foo(1; named = 2)
 end
-print(join(["\$(record.level) : \$(record.message)" for record in logger.logs], "\n"))
+print(join(["\$(record.level) : \$(record.message)" for record in logger.logs], "\\n"))
 
 # output
 

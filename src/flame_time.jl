@@ -94,7 +94,7 @@ function __init__()::Nothing
         FLAME_MEASUREMENTS_DICT = nothing
     else
         FLAME_MEASUREMENTS_DICT = Dict{Tuple{AbstractString, Symbol}, Union{SerialMeasurement, ParallelMeasurement}}()
-        FLAME_MEASUREMENTS_FILE = path  # NOLINT
+        FLAME_MEASUREMENTS_FILE = path
         source_path = Base.source_path()
         if source_path === nothing
             FLAME_PREFIX = "Main"  # UNTESTED
@@ -477,8 +477,8 @@ function finalize_flameview(;
     sorted = sort!(collect(raw_measurements_dict); by = pair -> (pair[1][1], order_per_kind[pair[1][2]]))
     for ((stack, kind), measurement) in sorted
         while !isempty(scale_per_loop) &&
-                  stack != scale_per_loop[end][1] &&
-                  !startswith(stack, scale_per_loop[end][1] * ";")
+              stack != scale_per_loop[end][1] &&
+              !startswith(stack, scale_per_loop[end][1] * ";")
             pop!(scale_per_loop)
         end
         enclosing_scale = isempty(scale_per_loop) ? 1.0 : scale_per_loop[end][2]
@@ -621,6 +621,7 @@ function write_flameview(  # UNTESTED
         for (stack, self_measurement) in self_measurements_dict
             folded_measurement = folded_measurements_dict[stack]
             if self_measurement isa SerialMeasurement
+                @assert folded_measurement isa SerialMeasurement
                 text = measurement_text("Calls"; samples = folded_measurement.invocations, units = "executions")
                 if self_measurement.iterations != 0
                     text *=
