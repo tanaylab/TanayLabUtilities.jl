@@ -459,11 +459,19 @@ function copy_array(
     return Vector{eltype}(vector)  # NOJET
 end
 
-function copy_array(array::ReadOnlyArray; eltype::Maybe{Type} = nothing, indtype::Maybe{Type} = nothing)::AbstractArray
+function copy_array(
+    array::ReadOnlyArray{<:Any, N};
+    eltype::Maybe{Type} = nothing,
+    indtype::Maybe{Type} = nothing,
+)::AbstractArray{<:Any, N} where {N}
     return copy_array(parent(array); eltype, indtype)
 end
 
-function copy_array(array::NamedArray; eltype::Maybe{Type} = nothing, indtype::Maybe{Type} = nothing)::NamedArray
+function copy_array(
+    array::NamedArray{<:Any, N};
+    eltype::Maybe{Type} = nothing,
+    indtype::Maybe{Type} = nothing,
+)::NamedArray{<:Any, N} where {N}
     return NamedArray(copy_array(parent(array); eltype, indtype), array.dicts, array.dimnames)
 end
 
