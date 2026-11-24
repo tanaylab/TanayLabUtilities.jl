@@ -402,14 +402,27 @@ base = split("abc", "")
 
 ```
 """
-function copy_array(
-    matrix::AbstractMatrix;
+Base.@constprop :aggressive function copy_array(
+    array::AbstractArray;
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
-)::AbstractMatrix
-    is_sparse, eltype, indtype = parse_sparse_array(matrix; eltype, indtype)
+)::AbstractArray
+    return copied_array(array, something(eltype, copy_eltype(array)), indtype)
+end
 
-    if is_sparse
+# The element type of a copy of the `array`, unless the caller gives one.
+function copy_eltype(array::AbstractArray)::Type
+    return Base.eltype(array)
+end
+
+function copy_eltype(::AbstractVector{<:AbstractString})::Type
+    return AbstractString
+end
+
+# A copy of the `array` with the `eltype` (see `copy_array`). The `eltype` is a type parameter, so the result type is
+# known when the `eltype` is. `copy_array` propagates a constant `eltype` given by its caller, so it is known then too.
+function copied_array(matrix::AbstractMatrix, eltype::Type{E}, indtype::Maybe{Type})::AbstractMatrix{E} where {E}
+    if issparse(matrix)
         @assert major_axis(matrix) == Columns
         return sparse_matrix_csc(matrix; eltype, indtype)
     else
@@ -433,62 +446,40 @@ function dense_copy(matrix::AbstractMatrix, eltype::Type)::AbstractMatrix
     return copied
 end
 
-function copy_array(
-    vector::AbstractVector;
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,
-)::AbstractVector
-    is_sparse, eltype, indtype = parse_sparse_array(vector; eltype, indtype)
-
-    if is_sparse
+function copied_array(vector::AbstractVector, eltype::Type{E}, indtype::Maybe{Type})::AbstractVector{E} where {E}
+    if issparse(vector)
         return sparse_vector(vector; eltype, indtype)
     else
-        return Vector{eltype}(vector)
+        return Vector{E}(vector)
     end
 end
 
-function copy_array(
-    vector::AbstractVector{<:AbstractString};
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,  # NOLINT
-)::Vector{AbstractString}
-    if eltype === nothing
-        eltype = AbstractString
-    end
-
-    return Vector{eltype}(vector)  # NOJET
+function copied_array(
+    array::ReadOnlyArray{<:Any, N},
+    eltype::Type{E},
+    indtype::Maybe{Type},
+)::AbstractArray{E, N} where {E, N}
+    return copied_array(parent(array), eltype, indtype)
 end
 
-function copy_array(
-    array::ReadOnlyArray{<:Any, N};
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,
-)::AbstractArray{<:Any, N} where {N}
-    return copy_array(parent(array); eltype, indtype)
+function copied_array(array::NamedArray{<:Any, N}, eltype::Type{E}, indtype::Maybe{Type})::NamedArray{E, N} where {E, N}
+    return NamedArray(copied_array(parent(array), eltype, indtype), array.dicts, array.dimnames)
 end
 
-function copy_array(
-    array::NamedArray{<:Any, N};
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,
-)::NamedArray{<:Any, N} where {N}
-    return NamedArray(copy_array(parent(array); eltype, indtype), array.dicts, array.dimnames)
+function copied_array(
+    matrix::PermutedDimsArray{<:Any, 2, P},
+    eltype::Type{E},
+    indtype::Maybe{Type},
+)::PermutedDimsArray{E, 2} where {E, P}
+    return PermutedDimsArray(copied_array(parent(matrix), eltype, indtype), P)  # NOJET
 end
 
-function copy_array(
-    matrix::PermutedDimsArray{T, 2, P, IP, A};
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,
-)::PermutedDimsArray where {T, P, IP, A}
-    return PermutedDimsArray(copy_array(parent(matrix); eltype, indtype), P)  # NOJET
+function copied_array(matrix::Transpose, eltype::Type{E}, indtype::Maybe{Type})::Transpose{E} where {E}
+    return transpose(copied_array(parent(matrix), eltype, indtype))
 end
 
-function copy_array(matrix::Transpose; eltype::Maybe{Type} = nothing, indtype::Maybe{Type} = nothing)::Transpose
-    return transpose(copy_array(parent(matrix); eltype, indtype))
-end
-
-function copy_array(matrix::Adjoint; eltype::Maybe{Type} = nothing, indtype::Maybe{Type} = nothing)::Adjoint
-    return adjoint(copy_array(parent(matrix); eltype, indtype))
+function copied_array(matrix::Adjoint, eltype::Type{E}, indtype::Maybe{Type})::Adjoint{E} where {E}
+    return adjoint(copied_array(parent(matrix), eltype, indtype))
 end
 
 """
@@ -781,9 +772,10 @@ function sparsify(
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractMatrix
-    is_sparse, eltype, indtype = parse_sparse_array(matrix; eltype, indtype)
+    eltype = something(eltype, Base.eltype(matrix))
+    indtype = resolved_indtype(matrix, indtype)
 
-    if !is_sparse || copy || eltype != Base.eltype(matrix) || indtype != SparseArrays.indtype(matrix)
+    if !issparse(matrix) || copy || eltype != Base.eltype(matrix) || indtype != SparseArrays.indtype(matrix)
         matrix = sparse_matrix_csc(matrix; eltype, indtype)
     end
 
@@ -796,9 +788,10 @@ function sparsify(
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractVector
-    is_sparse, eltype, indtype = parse_sparse_array(vector; eltype, indtype)
+    eltype = something(eltype, Base.eltype(vector))
+    indtype = resolved_indtype(vector, indtype)
 
-    if !is_sparse || copy || eltype != Base.eltype(vector) || indtype != SparseArrays.indtype(vector)
+    if !issparse(vector) || copy || eltype != Base.eltype(vector) || indtype != SparseArrays.indtype(vector)
         vector = sparse_vector(vector; eltype, indtype)
     end
 
@@ -1013,9 +1006,9 @@ dense = rand(4)
 ```
 """
 function densify(matrix::AbstractMatrix; copy::Bool = false, eltype::Maybe{Type} = nothing)::AbstractMatrix
-    is_sparse, eltype = parse_dense_array(matrix; eltype)
+    eltype = something(eltype, Base.eltype(matrix))
 
-    if is_sparse || copy || major_axis(matrix) === nothing || eltype != Base.eltype(matrix)
+    if issparse(matrix) || copy || major_axis(matrix) === nothing || eltype != Base.eltype(matrix)
         matrix = dense_copy(matrix, eltype)
     end
 
@@ -1023,9 +1016,9 @@ function densify(matrix::AbstractMatrix; copy::Bool = false, eltype::Maybe{Type}
 end
 
 function densify(vector::AbstractVector; copy::Bool = false, eltype::Maybe{Type} = nothing)::AbstractVector
-    is_sparse, eltype = parse_dense_array(vector; eltype)
+    eltype = something(eltype, Base.eltype(vector))
 
-    if is_sparse || copy || eltype != Base.eltype(vector)
+    if issparse(vector) || copy || eltype != Base.eltype(vector)
         vector = Vector{eltype}(vector)
     end
 
@@ -1083,32 +1076,16 @@ function densify(array::NamedArray; copy::Bool = false, eltype::Maybe{Type} = no
     end
 end
 
-function parse_sparse_array(
-    array::AbstractArray;
-    eltype::Maybe{Type} = nothing,
-    indtype::Maybe{Type} = nothing,
-)::Tuple{Bool, Type, Type}
-    is_sparse, eltype = parse_dense_array(array; eltype)
-
-    if indtype === nothing
-        if is_sparse
-            indtype = SparseArrays.indtype(array)
-        else
-            indtype = indtype_for_size(length(array))
-        end
+# The index type of a sparse copy of the `array`: the given `indtype`, or the index type of a sparse `array`, or the
+# smallest one that fits the length of a dense `array`.
+function resolved_indtype(array::AbstractArray, indtype::Maybe{Type})::Type
+    if indtype !== nothing
+        return indtype
+    elseif issparse(array)
+        return SparseArrays.indtype(array)
+    else
+        return indtype_for_size(length(array))
     end
-
-    return (is_sparse, eltype, indtype)
-end
-
-function parse_dense_array(array::AbstractArray; eltype::Maybe{Type} = nothing)::Tuple{Bool, Type}
-    if eltype === nothing
-        eltype = Base.eltype(array)
-    end
-
-    is_sparse = issparse(array)
-
-    return (is_sparse, eltype)
 end
 
 """
@@ -1167,9 +1144,10 @@ function sparse_matrix_csc(
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::SparseMatrixCSC
-    is_sparse, eltype, indtype = parse_sparse_array(matrix; eltype, indtype)
+    eltype = something(eltype, Base.eltype(matrix))
+    indtype = resolved_indtype(matrix, indtype)
 
-    if is_sparse
+    if issparse(matrix)
         if major_axis(matrix) == Rows
             matrix = relayout(matrix)
         end
@@ -1303,7 +1281,8 @@ function sparse_vector(
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::SparseVector
-    _, eltype, indtype = parse_sparse_array(vector; eltype, indtype)
+    eltype = something(eltype, Base.eltype(vector))
+    indtype = resolved_indtype(vector, indtype)
 
     # The constructor reads a wrapped or lazy vector element by element, so it gets plain storage.
     vector = plain_array(vector)
@@ -1546,7 +1525,8 @@ sparse = sparse_vector(dense)
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
-    is_sparse, eltype, indtype = parse_sparse_array(array; eltype, indtype)
+    eltype = something(eltype, Base.eltype(array))
+    indtype = resolved_indtype(array, indtype)
     n_nonzeros_per_column = dense_n_nonzeros_per_column(array)
 
     dense_storage = dense_array_storage(array; eltype)
@@ -1556,7 +1536,7 @@ sparse = sparse_vector(dense)
         return densify(array; eltype, copy)
     end
 
-    if !copy && is_sparse
+    if !copy && issparse(array)
         current_storage = sparse_array_storage(array; eltype, indtype = SparseArrays.indtype(array))
         copy = sparse_storage <= current_storage * (1.0 - min_sparse_saving_fraction)
     end
