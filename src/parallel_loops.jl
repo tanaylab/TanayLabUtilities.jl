@@ -210,7 +210,7 @@ vectors = filled_vectors_per_worker(UInt32(0), 3, 2)
 ```
 """
 function filled_vectors_per_worker(value::T, n_elements::Integer, n_workers::Integer)::Vector{Vector{T}} where {T}
-    return Vector{T}[fill(value, n_elements) for _ in 1:n_workers]
+    return Vector{T}[fill!(Vector{T}(undef, n_elements), value) for _ in 1:n_workers]
 end
 
 """
