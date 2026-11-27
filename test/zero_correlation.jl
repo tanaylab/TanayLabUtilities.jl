@@ -35,6 +35,15 @@ nested_test("zero_correlation") do
         @test zero_cor_between_vector_and_matrix_columns(zeros(Float32, 0), zeros(Float32, 0, 3)) == zeros(Float32, 3)
     end
 
+    nested_test("sparse inputs give the dense results") do
+        matrix = Float64[0 1 0; 0.5 0 3; 0 3 0; -0.5 0 4; 0 4 0]
+        sparse_matrix = sparse(matrix)
+        @test zero_cor_between_vectors(sparse_matrix[:, 1], sparse_matrix[:, 2]) ≈
+              zero_cor_between_vectors(matrix[:, 1], matrix[:, 2])
+        @test zero_cor_between_vector_and_matrix_columns(sparse_matrix[:, 2], sparse_matrix) ≈
+              zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix)
+    end
+
     nested_test("vectors give their float type") do
         @test zero_cor_between_vectors(Float32[1, 2, 3], Float32[1, 3, 2]) isa Float32
         @test zero_cor_between_vectors(Float32[1, 1, 1], Float32[1, 3, 2]) isa Float32

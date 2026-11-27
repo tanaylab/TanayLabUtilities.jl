@@ -161,7 +161,7 @@ nested_test("sparse_statistics") do
         end
     end
 
-    nested_test("sparse_var/sparse_std match Statistics") do
+    nested_test("sparse_var and sparse_std match Statistics") do
         for vector in (Float64[1, 2, 3, 4, 5], Float64[-3, -1, 0, 0, 2, 4], Float64[5, 5, 5, 5])
             @test sparse_var(vector) ≈ var(vector)
             @test sparse_var(vector; corrected = false) ≈ var(vector; corrected = false)
@@ -170,10 +170,11 @@ nested_test("sparse_statistics") do
         end
 
         for dense_vector in ([0, 0, 1, 2, 3, 0, 0], [-3, 0, -1, 0, 0, 2, 4, 0], [0, 0, 0, 0, 0], [-1, 0, 1])
-            sparse_vec = sparse(dense_vector)
-            @test sparse_var(sparse_vec) ≈ var(dense_vector)
-            @test sparse_var(sparse_vec; corrected = false) ≈ var(dense_vector; corrected = false)
-            @test sparse_std(sparse_vec) ≈ std(dense_vector)
+            for sparse_vec in (sparse(dense_vector), SparseVector{Int, UInt64}(sparse(dense_vector)))
+                @test sparse_var(sparse_vec) ≈ var(dense_vector)
+                @test sparse_var(sparse_vec; corrected = false) ≈ var(dense_vector; corrected = false)
+                @test sparse_std(sparse_vec) ≈ std(dense_vector)
+            end
         end
 
         # Single-element edge cases

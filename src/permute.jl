@@ -424,7 +424,7 @@ function permute_sparse_matrix_columns_buffers!(;
         source_start = source_colptr[source_column]
         source_stop = source_colptr[source_column + 1] - 1
         destination_start = destination_colptr[destination_column]
-        column_nnz = source_stop - source_start + 1
+        column_nnz = Int(source_stop - source_start + 1)
         @inbounds for column_offset in 0:(column_nnz - 1)
             destination_rowval[destination_start + column_offset] = source_rowval[source_start + column_offset]
         end
@@ -546,7 +546,7 @@ function permute_sparse_matrix_rows_buffers!(;
     weights = progress === nothing ? nothing : diff(source_colptr)
     parallel_loop_wo_rng(1:n_columns; name = "permute_sparse_matrix_rows_buffers!", progress, weights) do column_index
         source_start = source_colptr[column_index]
-        column_nnz = source_colptr[column_index + 1] - source_start
+        column_nnz = Int(source_colptr[column_index + 1] - source_start)
         permute_column_rows!(;
             destination_rowval,
             destination_nzval,
@@ -688,7 +688,7 @@ function permute_sparse_matrix_both_buffers!(;
     ) do destination_column
         source_column = columns_permutation[destination_column]
         source_start = source_colptr[source_column]
-        column_nnz = source_colptr[source_column + 1] - source_start
+        column_nnz = Int(source_colptr[source_column + 1] - source_start)
         permute_column_rows!(;
             destination_rowval,
             destination_nzval,

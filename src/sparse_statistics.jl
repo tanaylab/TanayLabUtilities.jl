@@ -699,7 +699,7 @@ end
 
 # The variance of a `stream` of stored values together with the implicit zeros, up to `n_total` values.
 function variance_with_zeros(stream::Tuple{Int, Float64, Float64}, n_total::Integer; corrected::Bool)::Float64
-    n_zero = n_total - stream[1]
+    n_zero = Int(n_total) - stream[1]
     @assert n_zero >= 0
     _, _, m2 = merged_streams(stream, (n_zero, 0.0, 0.0))
     if corrected

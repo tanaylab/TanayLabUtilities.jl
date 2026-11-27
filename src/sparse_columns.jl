@@ -82,14 +82,19 @@ function stored_values_at_sorted_rows(
     column_index::Integer,
     row_indices::AbstractVector{<:Integer},
 )::StoredValuesAtRows
-    return StoredValuesAtRows(rowvals(matrix), nonzeros(matrix), nzrange(matrix, column_index), row_indices)
+    return StoredValuesAtRows(
+        rowvals(matrix),
+        nonzeros(matrix),
+        UnitRange{Int}(nzrange(matrix, column_index)),
+        row_indices,
+    )
 end
 
 function stored_values_at_sorted_rows(
     column::SparseVectorUnion,
     row_indices::AbstractVector{<:Integer},
 )::StoredValuesAtRows
-    return StoredValuesAtRows(SparseArrays.nonzeroinds(column), nonzeros(column), 1:nnz(column), row_indices)
+    return StoredValuesAtRows(SparseArrays.nonzeroinds(column), nonzeros(column), 1:Int(nnz(column)), row_indices)
 end
 
 struct StoredValuesAtRows{T, I <: AbstractVector{<:Integer}, V <: AbstractVector{T}, R <: AbstractVector{<:Integer}}

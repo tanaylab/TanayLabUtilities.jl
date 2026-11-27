@@ -457,7 +457,7 @@ zero_cor_between_matrices_columns(m, n)
 <code>cor
 </code>, except that undefined cases return 0.0 instead of NaN, and returns a vector. This does zero allocations if the 
 <code>result
-</code> is provided. The sums are in 
+</code> is provided and the inputs are dense. A sparse vector, or a sparse column, is copied to a dense vector first. The sums are in 
 <code>Float64
 </code>, in an order that doesn&#39;t depend on any number of threads.
 </p>

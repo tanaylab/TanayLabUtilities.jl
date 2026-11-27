@@ -87,6 +87,54 @@ nested_test("permute") do
         ) == (sparse_source .!= 0)[sparse_rows_permutation, :]
     end
 
+    nested_test("sparse permutes of each index type") do
+        rng = Random.Xoshiro(2)
+        int_source = sprand(rng, 100, 30, 0.2)
+        int_source[:, 7] .= 0
+        dropzeros!(int_source)
+        n_rows, n_columns = size(int_source)
+        sparse_rows_permutation = Random.randperm(rng, n_rows)
+        inverse_rows_permutation = invperm(sparse_rows_permutation)
+        sparse_columns_permutation = Random.randperm(rng, n_columns)
+        for index_type in (Int32, UInt32, UInt64, UInt16)
+            sparse_source = SparseMatrixCSC{Float64, index_type}(int_source)
+            destination_colptr = Vector{index_type}(undef, n_columns + 1)
+            destination_rowval = Vector{index_type}(undef, nnz(sparse_source))
+            destination_nzval = Vector{Float64}(undef, nnz(sparse_source))
+            function destination()
+                return SparseMatrixCSC(n_rows, n_columns, destination_colptr, destination_rowval, destination_nzval)
+            end
+
+            permute_sparse_matrix_rows!(;
+                destination_colptr,
+                destination_rowval,
+                destination_nzval,
+                source = sparse_source,
+                inverse_rows_permutation,
+            )
+            @test destination() == int_source[sparse_rows_permutation, :]
+
+            permute_sparse_matrix_both!(;
+                destination_colptr,
+                destination_rowval,
+                destination_nzval,
+                source = sparse_source,
+                inverse_rows_permutation,
+                columns_permutation = sparse_columns_permutation,
+            )
+            @test destination() == int_source[sparse_rows_permutation, sparse_columns_permutation]
+
+            permute_sparse_matrix_columns!(;
+                destination_colptr,
+                destination_rowval,
+                destination_nzval,
+                source = sparse_source,
+                columns_permutation = sparse_columns_permutation,
+            )
+            @test destination() == int_source[:, sparse_columns_permutation]
+        end
+    end
+
     nested_test("Bool destinations") do
         destination = zeros(Bool, 3, 8)
         permute_dense_matrix_both!(; destination, source, rows_permutation, columns_permutation)

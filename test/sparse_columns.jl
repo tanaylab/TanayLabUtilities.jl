@@ -5,14 +5,16 @@ nested_test("sparse_columns") do
     row_indices_per_case = (Int[], [17], [3, 8, 12, 17, 150], collect(1:2:200), collect(1:200))
 
     nested_test("stored_values_at_rows") do
-        for row_indices in row_indices_per_case, column_index in 1:7
-            expected = [
-                (position, matrix[row_index, column_index]) for
-                (position, row_index) in enumerate(row_indices) if matrix[row_index, column_index] != 0
-            ]
-            @test collect(stored_values_at_rows(matrix, column_index, row_indices)) == expected
-            @test collect(stored_values_at_rows(view(matrix, :, column_index), row_indices)) == expected
-            @test collect(stored_values_at_rows(matrix[:, column_index], row_indices)) == expected
+        for indexed_matrix in (matrix, SparseMatrixCSC{Float64, UInt64}(matrix))
+            for row_indices in row_indices_per_case, column_index in 1:7
+                expected = [
+                    (position, matrix[row_index, column_index]) for
+                    (position, row_index) in enumerate(row_indices) if matrix[row_index, column_index] != 0
+                ]
+                @test collect(stored_values_at_rows(indexed_matrix, column_index, row_indices)) == expected
+                @test collect(stored_values_at_rows(view(indexed_matrix, :, column_index), row_indices)) == expected
+                @test collect(stored_values_at_rows(indexed_matrix[:, column_index], row_indices)) == expected
+            end
         end
         @test_throws "row indices are not strictly increasing" stored_values_at_rows(matrix, 1, [3, 2])
         @test_throws "row indices are not strictly increasing" stored_values_at_rows(matrix, 1, [3, 3])

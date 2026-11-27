@@ -25,6 +25,11 @@ function correlation_eltype(::Type{T})::Type{<:AbstractFloat} where {T <: Real}
     return T <: AbstractFloat ? T : Float32
 end
 
+# The `values`, copied to a `Vector` if a `@turbo` loop can't read them as they are (e.g. a sparse vector).
+function turbo_compatible_values(values::AbstractVector{<:Real})::AbstractVector{<:Real}
+    return LoopVectorization.check_args(values) ? values : Vector(values)
+end
+
 # The mean of the `values` in `Float64`, and whether they are all the same (as are no values).
 function mean_and_is_constant(values::AbstractVector{<:Real})::Tuple{Float64, Bool}
     if isempty(values)
@@ -765,15 +770,17 @@ function zero_cor_between_vectors(
         @assert length(right_vector) == n_values
         T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_vector)))
 
-        left_mean, is_left_constant = mean_and_is_constant(left_vector)
-        right_mean, is_right_constant = mean_and_is_constant(right_vector)
+        left_values = turbo_compatible_values(left_vector)
+        right_values = turbo_compatible_values(right_vector)
+        left_mean, is_left_constant = mean_and_is_constant(left_values)
+        right_mean, is_right_constant = mean_and_is_constant(right_values)
         if is_left_constant || is_right_constant
             return T(0)
         end
 
-        left_squared_norm, _ = centered_product_and_squared_norm(left_vector, left_mean, left_vector, left_mean)
+        left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
         product, right_squared_norm =
-            centered_product_and_squared_norm(left_vector, left_mean, right_vector, right_mean)
+            centered_product_and_squared_norm(left_values, left_mean, right_values, right_mean)
         return T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
     end
 end
@@ -786,8 +793,8 @@ end
     )::AbstractVector{<:AbstractFloat}
 
 Similar to `cor`, except that undefined cases return 0.0 instead of NaN, and returns a vector. This does zero
-allocations if the `result` is provided. The sums are in `Float64`, in an order that doesn't depend on any number of
-threads.
+allocations if the `result` is provided and the inputs are dense. A sparse vector, or a sparse column, is copied to a
+dense vector first. The sums are in `Float64`, in an order that doesn't depend on any number of threads.
 
 ```jldoctest
 using StatsBase
@@ -824,22 +831,23 @@ function zero_cor_between_vector_and_matrix_columns(
         @assert result === nothing || length(result) == n_columns
         output = result === nothing ? Vector{T}(undef, n_columns) : result
 
-        left_mean, is_left_constant = mean_and_is_constant(left_vector)
+        left_values = turbo_compatible_values(left_vector)
+        left_mean, is_left_constant = mean_and_is_constant(left_values)
         if is_left_constant
             output .= 0
             return output
         end
-        left_squared_norm, _ = centered_product_and_squared_norm(left_vector, left_mean, left_vector, left_mean)
+        left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
 
         # Each column is read twice: once for its mean, then for its centered product with the vector and its norm.
         for column_index in 1:n_columns
-            @views right_column = right_matrix[:, column_index]
+            @views right_column = turbo_compatible_values(right_matrix[:, column_index])
             right_mean, is_right_constant = mean_and_is_constant(right_column)
             if is_right_constant
                 output[column_index] = 0
             else
                 product, right_squared_norm =
-                    centered_product_and_squared_norm(left_vector, left_mean, right_column, right_mean)
+                    centered_product_and_squared_norm(left_values, left_mean, right_column, right_mean)
                 output[column_index] = T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
             end
         end
