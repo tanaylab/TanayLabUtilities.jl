@@ -29,8 +29,8 @@ nested_test("parallel_loops") do
     end
 
     nested_test(":greedy_sticky degrades to :static when work fits in one chunk") do
-        # Smaller than `nthreads()` items: the `:greedy_sticky → :static` path takes over.
-        n_items = max(1, Threads.nthreads() ÷ 2)
+        # With fewer items than `nthreads()`, `:greedy_sticky` runs as `:static`.
+        n_items = max(1, div(Threads.nthreads(), 2))
         results = zeros(Int, n_items)
         parallel_loop_wo_rng(1:n_items; policy = :greedy_sticky) do index
             results[index] = index
@@ -344,6 +344,21 @@ nested_test("parallel_loops") do
             end
             @test allunique(draws_per_policy[:serial])
             @test all(draws == draws_per_policy[:serial] for draws in values(draws_per_policy))
+        end
+
+        nested_test("the draws don't depend on the index type") do
+            for rng in (nothing, Random.Xoshiro(1))
+                draws_per_index_type = Dict{Type, Vector{Float64}}()
+                for index_type in (Int, Int32, UInt32, UInt64)
+                    draws = zeros(Float64, 8)
+                    parallel_loop_with_rng(index_type(1):index_type(8); seed = -123, rng) do index, iteration_rng
+                        draws[index] = rand(iteration_rng)
+                        return nothing
+                    end
+                    draws_per_index_type[index_type] = draws
+                end
+                @test all(draws == draws_per_index_type[Int] for draws in values(draws_per_index_type))
+            end
         end
 
         nested_test("the caller's generator is left as it was") do
@@ -707,10 +722,10 @@ nested_test("parallel_loops") do
                 expected_view_sums = vec(sum(values[rows, columns]; dims = 1))
                 expected_sparse_view_sums = vec(sum(sparse_values[rows, columns]; dims = 1))
                 for matrix in (values, lazy_values)
-                    @test column_sums(view(matrix, rows, columns)) ≈ expected_view_sums
-                    @test column_sums(view(matrix, rows, columns); contiguous = true) ≈ expected_view_sums
+                    @test isapprox(column_sums(view(matrix, rows, columns)), expected_view_sums)
+                    @test isapprox(column_sums(view(matrix, rows, columns); contiguous = true), expected_view_sums)
                 end
-                @test column_sums(view(sparse_values, rows, columns)) ≈ expected_sparse_view_sums
+                @test isapprox(column_sums(view(sparse_values, rows, columns)), expected_sparse_view_sums)
             end
 
             is_view_per_column = fill(false, 3)
@@ -737,7 +752,7 @@ nested_test("parallel_loops") do
             end
             @test gathered_columns == [sparse_values[[2, 5, 7], 5], sparse_values[[2, 5, 7], 2]]
 
-            @test column_sums(view(sparse_values, [7, 2], :)) ≈ vec(sum(sparse_values[[7, 2], :]; dims = 1))
+            @test isapprox(column_sums(view(sparse_values, [7, 2], :)), vec(sum(sparse_values[[7, 2], :]; dims = 1)))
         end
 
         nested_test("sparse views of unsorted rows are read through the columns of their parent") do
@@ -750,7 +765,7 @@ nested_test("parallel_loops") do
             end
             @test all(gathered_columns[position] == large[unsorted_rows, position] for position in 1:500)
             @test all(issorted(SparseArrays.nonzeroinds(column)) for column in gathered_columns)
-            @test column_sums(view(large, [9, 1, 9], [3, 2])) ≈ vec(sum(large[[9, 1, 9], [3, 2]]; dims = 1))
+            @test isapprox(column_sums(view(large, [9, 1, 9], [3, 2])), vec(sum(large[[9, 1, 9], [3, 2]]; dims = 1)))
 
             # A copy of the view would take about 870 KB.
             sums = zeros(500)
@@ -767,10 +782,14 @@ nested_test("parallel_loops") do
                 @test_throws "inefficient major axis: Rows" column_sums(view(transposed_sparse_values, rows, columns))
                 TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
                 try
-                    @test column_sums(view(transposed_values, rows, columns)) ≈
-                          vec(sum(values[rows, columns]; dims = 1))
-                    @test column_sums(view(transposed_sparse_values, rows, columns)) ≈
-                          vec(sum(sparse_values[rows, columns]; dims = 1))
+                    @test isapprox(
+                        column_sums(view(transposed_values, rows, columns)),
+                        vec(sum(values[rows, columns]; dims = 1)),
+                    )
+                    @test isapprox(
+                        column_sums(view(transposed_sparse_values, rows, columns)),
+                        vec(sum(sparse_values[rows, columns]; dims = 1)),
+                    )
                 finally
                     TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
                 end
@@ -894,6 +913,94 @@ nested_test("parallel_loops") do
         end
     end
 
+    nested_test("parallel_reduce_columns") do
+        rng = Random.Xoshiro(1)
+        dense_values = rand(rng, Float32, 1_000, 2_000)
+        sparse_values = sprand(rng, Float32, 1_000, 20_000, 0.05)
+
+        function row_sums(matrix::AbstractMatrix)::Vector{Float32}
+            return parallel_reduce_columns(
+                (sums, _, column) -> (sums .+= column),
+                (sums, other_sums, positions) -> (view(sums, positions) .+= view(other_sums, positions); sums),
+                matrix;
+                new_state = () -> zeros(Float32, size(matrix, 1)),
+                reset_state = sums -> fill!(sums, 0),
+                state_length = size(matrix, 1),
+            )
+        end
+
+        function total_sum(matrix::AbstractMatrix)::Float32
+            return parallel_reduce_columns(
+                (total, _, column) -> total + sum(column),
+                (total, other_total, _) -> total + other_total,
+                matrix;
+                new_state = () -> Float32(0),
+                reset_state = _ -> Float32(0),  # UNTESTED
+            )
+        end
+
+        nested_test("the bits don't depend on the threads") do
+            for (matrix, reduce, expected_result) in (
+                (dense_values, row_sums, vec(sum(Float64.(dense_values); dims = 2))),
+                (sparse_values, row_sums, vec(sum(Float64.(sparse_values); dims = 2))),
+                (sparse_values, total_sum, sum(Float64.(sparse_values))),
+            )
+                parallel_result = reduce(matrix)
+                @test isapprox(parallel_result, expected_result; rtol = 1e-4)
+                @test all(reduce(matrix) == parallel_result for _ in 1:20)
+                serial_results = Vector{typeof(parallel_result)}(undef, 2)
+                parallel_loop_wo_rng(1:2) do index
+                    serial_results[index] = reduce(matrix)
+                    return nothing
+                end
+                @test all(serial_result == parallel_result for serial_result in serial_results)
+            end
+        end
+
+        nested_test("the leaves are merged in order") do
+            function visited_columns(state_length::Integer)::Vector{Int}
+                return parallel_reduce_columns(
+                    (column_indices, column_index, _) -> push!(column_indices, column_index),
+                    (column_indices, other_column_indices, _) -> append!(column_indices, other_column_indices),
+                    dense_values;
+                    new_state = () -> sizehint!(Int[], size(dense_values, 2)),
+                    reset_state = empty!,
+                    state_length,
+                    columns = 2:2:size(dense_values, 2),
+                )
+            end
+
+            expected_columns = collect(2:2:size(dense_values, 2))
+            @test visited_columns(1) == expected_columns
+
+            # Serially, a state as long as a column makes batches of a single leaf.
+            serial_visited_columns = [Int[], Int[]]
+            parallel_loop_wo_rng(1:2) do index
+                serial_visited_columns[index] = visited_columns(size(dense_values, 1))
+                return nothing
+            end
+            @test all(serial_columns == expected_columns for serial_columns in serial_visited_columns)
+        end
+
+        nested_test("no columns") do
+            @test total_sum(zeros(Float32, 3, 0)) == 0
+        end
+
+        nested_test("progress advances by the columns") do
+            n_columns = size(dense_values, 2)
+            progress = Progress(n_columns)
+            parallel_reduce_columns(
+                (total, _, column) -> total + sum(column),
+                (total, other_total, _) -> total + other_total,
+                dense_values;
+                new_state = () -> Float32(0),
+                reset_state = _ -> Float32(0),  # UNTESTED
+                progress,
+            )
+            @test progress.counter == n_columns
+        end
+    end
+
     nested_test("new_column_reader_per_worker") do
         values = Float64[row + column / 10 for row in 1:7, column in 1:5]
         sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
@@ -917,8 +1024,8 @@ nested_test("parallel_loops") do
         nested_test("groups of columns") do
             for matrix in (values, sparse_values, view(values, 1:2:7, :))
                 expected_sums = [sum(matrix[:, columns]) for columns in columns_per_group]
-                @test group_sums(matrix) ≈ expected_sums
-                @test group_sums(matrix; contiguous = true) ≈ expected_sums
+                @test isapprox(group_sums(matrix), expected_sums)
+                @test isapprox(group_sums(matrix; contiguous = true), expected_sums)
             end
         end
 
@@ -938,7 +1045,7 @@ nested_test("parallel_loops") do
         nested_test("lazy matrices get one scratch per worker") do
             lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
             n_groups = length(columns_per_group)
-            @test group_sums(lazy_values) ≈ [sum(values[:, columns]) for columns in columns_per_group]
+            @test isapprox(group_sums(lazy_values), [sum(values[:, columns]) for columns in columns_per_group])
             @test lazy_values.n_scratches[] == (Threads.nthreads() == 1 ? 1 : max_worker_id(n_groups))
             lazy_values.n_scratches[] = 0
             column_reader_per_worker =

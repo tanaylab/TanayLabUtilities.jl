@@ -48,7 +48,7 @@ using ..MatrixLayouts
 using ..ParallelLoops
 using ..Types
 
-import ..MatrixFormats.n_stored_values
+import ..MatrixLayouts.n_stored_values
 import ..ParallelLoops.is_read_by_parent_columns
 import ..ParallelLoops.is_serial_loop
 import ..ParallelLoops.is_stored_in_bits

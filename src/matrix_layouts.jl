@@ -1261,6 +1261,17 @@ function flipped_array(matrix::AbstractMatrix, flip_as::Maybe{Type})::AbstractMa
     end
 end
 
+# The number of stored values of a sparse `array`, or `nothing` if counting them would scan all of them (e.g., a view of
+# some of the rows of a sparse matrix).
+function n_stored_values(array::AbstractArray)::Maybe{Int}
+    canonical = canonical_array(array)
+    if hasmethod(nnz, Tuple{typeof(canonical)})
+        return nnz(canonical)
+    else
+        return nothing
+    end
+end
+
 # Whether the `array` is a flip of a matrix: a `Transpose`, an `Adjoint`, or a `PermutedDimsArray` (or the
 # `PermutedDiskArray` of DiskArrays) that swaps the dimensions.
 function is_flipped_matrix(::AbstractArray)::Bool

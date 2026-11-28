@@ -63,6 +63,7 @@ using NamedArrays
 using SparseArrays
 
 import ..MatrixLayouts.is_flipped_matrix
+import ..MatrixLayouts.n_stored_values
 import ..ParallelLoops.copy_stored_columns!
 import ..ParallelLoops.stored_colptr
 
@@ -200,17 +201,6 @@ end
 
 function maybe_strides(::BitArray)::Nothing
     return nothing
-end
-
-# The number of stored values of a sparse `array`, or `nothing` if counting them would scan all of them (e.g., a view of
-# some of the rows of a sparse matrix).
-function n_stored_values(array::AbstractArray)::Maybe{Int}
-    canonical = canonical_array(array)
-    if hasmethod(nnz, Tuple{typeof(canonical)})
-        return nnz(canonical)
-    else
-        return nothing
-    end
 end
 
 function mask_suffix(::AbstractArray)::AbstractString

@@ -1040,6 +1040,114 @@ end
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.parallel_reduce_columns">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.parallel_reduce_columns">
+<code>TanayLabUtilities.ParallelLoops.parallel_reduce_columns
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">parallel_reduce_columns(
+    update_state::Function,
+    merge_states::Function,
+    matrix::AbstractMatrix;
+    new_state::Function,
+    reset_state::Function,
+    state_length::Integer = 1,
+    columns::AbstractVector{&lt;:Integer} = 1:size(matrix, 2),
+    name::AbstractString = &quot;.reduce_columns&quot;,
+    progress::Maybe{AbstractProgress} = nothing,
+)::Any
+</code>
+</pre>
+<p>Reduce the 
+<code>columns
+</code> of the 
+<code>matrix
+</code> into a single state, in parallel, and return it. The result doesn&#39;t depend on the number of threads, so a floating point reduction gives the same bits on any machine.
+</p>
+<p>The 
+<code>columns
+</code> are split into leaves of consecutive columns. The number of leaves depends only on the 
+<code>matrix
+</code>, the number of 
+<code>columns
+</code>, and the 
+<code>state_length
+</code>, which is the number of values in a state (e.g., the number of rows, for a state per row). It is about the square root of the entries of the 
+<code>columns
+</code> (stored values of a sparse matrix, or values of a dense one) divided by the 
+<code>state_length
+</code>. This balances reading the columns of a leaf against merging the states of all the leaves.
+</p>
+<p>Each leaf starts from an empty state made by 
+<code>new_state()
+</code>. Its columns are added to the state in their order by 
+<code>update_state(state, column_index, column)
+</code>, which returns the updated state. The 
+<code>column
+</code> is read as in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
+</code>
+</a>. The states of the leaves are merged in their order, by 
+<code>merge_states(state, other_state, positions)
+</code>, which merges the 
+<code>positions
+</code> (a range in 
+<code>1:state_length
+</code>) of the 
+<code>other_state
+</code> into the 
+<code>state
+</code>, and returns it. With a 
+<code>state_length
+</code> above one, it updates the 
+<code>state
+</code> in place, and the 
+<code>positions
+</code> of a merge are disjoint parts of the state, which are merged in parallel. A state is reused for another leaf after 
+<code>reset_state(state)
+</code> returns it empty.
+</p>
+<p>The leaves are reduced in batches, a batch at a time. A batch has as many leaves as threads, or all of them if there are fewer. It has more if their states hold no more values than the matrix has columns. All the states of a batch are kept in memory.
+</p>
+<p>The 
+<code>name
+</code> is passed to 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
+<code>parallel_loop_wo_rng
+</code>
+</a>. The 
+<code>progress
+</code> advances by the number of columns of each leaf.
+</p>
+<pre>
+<code class="language-julia hljs">matrix = Float64[1 2 3; 4 5 6]
+sums = parallel_reduce_columns(
+    (sums, _, column) -&gt; (sums .+= column),
+    (sums, other_sums, positions) -&gt; (view(sums, positions) .+= view(other_sums, positions); sums),
+    matrix;
+    new_state = () -&gt; zeros(2),
+    reset_state = sums -&gt; fill!(sums, 0),
+    state_length = 2,
+)
+@assert sums == [6, 15]
+
+# output
+
+</code>
+</pre>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.ColumnReader">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.ColumnReader">
 <code>TanayLabUtilities.ParallelLoops.ColumnReader
@@ -2069,6 +2177,12 @@ end
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
 <code>TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_reduce_columns">
+<code>TanayLabUtilities.ParallelLoops.parallel_reduce_columns
 </code>
 </a>
 </li>

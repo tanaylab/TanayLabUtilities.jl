@@ -24,6 +24,7 @@ export parallel_foreach_column_with_rng
 export parallel_foreach_column_wo_rng
 export parallel_loop_with_rng
 export parallel_loop_wo_rng
+export parallel_reduce_columns
 export read_column
 export read_column!
 export start_hang_watchdog
@@ -45,6 +46,7 @@ using SparseArrays
 
 import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
+import ..MatrixLayouts.n_stored_values
 import ProgressMeter.AbstractProgress
 using Random
 
@@ -1104,13 +1106,14 @@ function new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
 end
 
 # The generator of the iteration of the `index` of a loop: a copy of the `rng` (or a new `Xoshiro`), seeded to
-# `loop_seed + index`.
+# `loop_seed + index`. The `index` is an `Int` in the sum, so any index type draws the same.
 function new_iteration_rng(rng::Maybe{AbstractRNG}, loop_seed::Integer, index::Integer)::AbstractRNG
+    iteration_seed = loop_seed + Int(index)
     if rng === nothing
-        return Xoshiro(loop_seed + index)
+        return Xoshiro(iteration_seed)
     else
         iteration_rng = copy(rng)
-        Random.seed!(iteration_rng, loop_seed + index)
+        Random.seed!(iteration_rng, iteration_seed)
         return iteration_rng
     end
 end
@@ -1696,6 +1699,245 @@ function parallel_foreach_column_with_rng(
     end
 
     return nothing
+end
+
+"""
+    parallel_reduce_columns(
+        update_state::Function,
+        merge_states::Function,
+        matrix::AbstractMatrix;
+        new_state::Function,
+        reset_state::Function,
+        state_length::Integer = 1,
+        columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
+        name::AbstractString = ".reduce_columns",
+        progress::Maybe{AbstractProgress} = nothing,
+    )::Any
+
+Reduce the `columns` of the `matrix` into a single state, in parallel, and return it. The result doesn't depend on the
+number of threads, so a floating point reduction gives the same bits on any machine.
+
+The `columns` are split into leaves of consecutive columns. The number of leaves depends only on the `matrix`, the
+number of `columns`, and the `state_length`, which is the number of values in a state (e.g., the number of rows, for a
+state per row). It is about the square root of the entries of the `columns` (stored values of a sparse matrix, or values
+of a dense one) divided by the `state_length`. This balances reading the columns of a leaf against merging the states of
+all the leaves.
+
+Each leaf starts from an empty state made by `new_state()`. Its columns are added to the state in their order by
+`update_state(state, column_index, column)`, which returns the updated state. The `column` is read as in
+[`parallel_foreach_column_wo_rng`](@ref). The states of the leaves are merged in their order, by
+`merge_states(state, other_state, positions)`, which merges the `positions` (a range in `1:state_length`) of the
+`other_state` into the `state`, and returns it. With a `state_length` above one, it updates the `state` in place, and
+the `positions` of a merge are disjoint parts of the state, which are merged in parallel. A state is reused for another
+leaf after `reset_state(state)` returns it empty.
+
+The leaves are reduced in batches, a batch at a time. A batch has as many leaves as threads, or all of them if there are
+fewer. It has more if their states hold no more values than the matrix has columns. All the states of a batch are kept
+in memory.
+
+The `name` is passed to [`parallel_loop_wo_rng`](@ref). The `progress` advances by the number of columns of each leaf.
+
+```jldoctest
+matrix = Float64[1 2 3; 4 5 6]
+sums = parallel_reduce_columns(
+    (sums, _, column) -> (sums .+= column),
+    (sums, other_sums, positions) -> (view(sums, positions) .+= view(other_sums, positions); sums),
+    matrix;
+    new_state = () -> zeros(2),
+    reset_state = sums -> fill!(sums, 0),
+    state_length = 2,
+)
+@assert sums == [6, 15]
+
+# output
+
+```
+"""
+function parallel_reduce_columns(
+    update_state::Function,
+    merge_states::Function,
+    matrix::AbstractMatrix;
+    new_state::Function,
+    reset_state::Function,
+    state_length::Integer = 1,
+    columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
+    name::AbstractString = ".reduce_columns",
+    progress::Maybe{AbstractProgress} = nothing,
+)::Any
+    @assert state_length >= 1
+    n_columns = length(columns)
+    n_leaf_columns = n_columns_per_leaf(matrix, n_columns, state_length)
+    n_leaves = cld(n_columns, n_leaf_columns)
+    if n_leaves == 0
+        return new_state()
+    end
+
+    n_batch_leaves = min(n_leaves, max(max_concurrent_workers(), fld(n_columns, state_length)))
+    return reduced_batches(
+        update_state,
+        merge_states,
+        new_state,
+        reset_state,
+        new_state(),
+        n_batch_leaves,
+        new_column_reader_per_worker(matrix; n_positions = n_batch_leaves),
+        columns,
+        n_leaf_columns,
+        n_leaves,
+        state_length,
+        name,
+        progress,
+    )
+end
+
+# Reduce the leaves of `parallel_reduce_columns` in batches of `n_batch_leaves`, each into its own state, starting with
+# the `first_leaf_state`. Merge them in their order into the state of the first leaf, and return it.
+function reduced_batches(
+    update_state::Function,
+    merge_states::Function,
+    new_state::Function,
+    reset_state::Function,
+    first_leaf_state::S,
+    n_batch_leaves::Integer,
+    column_reader_per_worker::AbstractVector{<:ColumnReader},
+    columns::AbstractVector{<:Integer},
+    n_leaf_columns::Integer,
+    n_leaves::Integer,
+    state_length::Integer,
+    name::AbstractString,
+    progress::Maybe{AbstractProgress},
+)::S where {S}
+    leaf_states = S[batch_position == 1 ? first_leaf_state : new_state() for batch_position in 1:n_batch_leaves]
+    reduce_leaves!(
+        update_state,
+        reset_state,
+        leaf_states,
+        column_reader_per_worker,
+        columns,
+        n_leaf_columns,
+        1:n_batch_leaves,
+        true,
+        name,
+        progress,
+    )
+    state = merged_states(merge_states, leaf_states[1], view(leaf_states, 2:n_batch_leaves), state_length, name)
+
+    if n_leaves > n_batch_leaves
+        leaf_states[1] = new_state()
+        for first_leaf_index in (n_batch_leaves + 1):n_batch_leaves:n_leaves
+            leaf_indices = first_leaf_index:min(first_leaf_index + n_batch_leaves - 1, n_leaves)
+            reduce_leaves!(
+                update_state,
+                reset_state,
+                leaf_states,
+                column_reader_per_worker,
+                columns,
+                n_leaf_columns,
+                leaf_indices,
+                false,
+                name,
+                progress,
+            )
+            state = merged_states(merge_states, state, view(leaf_states, 1:length(leaf_indices)), state_length, name)
+        end
+    end
+
+    return state
+end
+
+# Reduce the leaves of `parallel_reduce_columns` at the `leaf_indices` in parallel, each into its state in the
+# `leaf_states`, which is reset first unless `are_states_empty`.
+function reduce_leaves!(
+    update_state::Function,
+    reset_state::Function,
+    leaf_states::Vector{S},
+    column_reader_per_worker::AbstractVector{<:ColumnReader},
+    columns::AbstractVector{<:Integer},
+    n_leaf_columns::Integer,
+    leaf_indices::UnitRange{Int},
+    are_states_empty::Bool,
+    name::AbstractString,
+    progress::Maybe{AbstractProgress},
+)::Nothing where {S}
+    n_columns = length(columns)
+    n_batch_leaves = length(leaf_indices)
+    parallel_loop_wo_rng(1:n_batch_leaves; name) do batch_position
+        leaf_index = leaf_indices[batch_position]
+        first_position = (leaf_index - 1) * n_leaf_columns + 1
+        last_position = min(leaf_index * n_leaf_columns, n_columns)
+        state = leaf_states[batch_position]
+        if !are_states_empty
+            state = reset_state(state)
+        end
+        column_reader = column_reader_per_worker[current_worker_id(batch_position, n_batch_leaves)]
+        for position in first_position:last_position
+            column_index = columns[position]
+            state = update_state(state, column_index, read_column(column_reader, column_index))
+        end
+        leaf_states[batch_position] = state
+        if progress !== nothing
+            next!(progress; step = last_position - first_position + 1)
+        end
+        return nothing
+    end
+    return nothing
+end
+
+# Merge the `other_states` of `parallel_reduce_columns` in their order into the `state`, and return it. A state of more
+# than one value is merged in parts, in parallel.
+function merged_states(
+    merge_states::Function,
+    state::S,
+    other_states::AbstractVector{S},
+    state_length::Integer,
+    name::AbstractString,
+)::S where {S}
+    n_parts = min(state_length, max_concurrent_workers())
+    if isempty(other_states)
+        return state
+    elseif n_parts == 1
+        for other_state in other_states
+            state = merge_states(state, other_state, 1:state_length)
+        end
+        return state
+    else
+        merge_states_in_parts!(merge_states, state, other_states, state_length, n_parts, name)
+        return state
+    end
+end
+
+# Merge the `other_states` of `parallel_reduce_columns` in their order into the `state` in place, in `n_parts` disjoint
+# parts of its positions, in parallel.
+function merge_states_in_parts!(
+    merge_states::Function,
+    state::S,
+    other_states::AbstractVector{S},
+    state_length::Integer,
+    n_parts::Integer,
+    name::AbstractString,
+)::Nothing where {S}
+    parallel_loop_wo_rng(1:n_parts; name) do part_index
+        positions = (div((part_index - 1) * state_length, n_parts) + 1):div(part_index * state_length, n_parts)
+        for other_state in other_states
+            merged_state = merge_states(state, other_state, positions)
+            @assert merged_state === state
+        end
+        return nothing
+    end
+    return nothing
+end
+
+# The number of columns in each leaf of `parallel_reduce_columns`, for reducing `n_columns` of the `matrix`. Reading a
+# leaf costs its entries. Merging the states of all the leaves costs their number times the `state_length`. The product
+# of these two costs is fixed, so their sum is smallest when they are equal. That is with the square root of the entries
+# over the `state_length` leaves. This uses the mean entries of a column of the `matrix`: its stored values if it is
+# sparse, its rows otherwise.
+function n_columns_per_leaf(matrix::AbstractMatrix, n_columns::Integer, state_length::Integer)::Int
+    n_matrix_rows, n_matrix_columns = size(matrix)
+    n_matrix_entries = something(n_stored_values(matrix), n_matrix_rows * n_matrix_columns)
+    n_column_entries = n_matrix_entries / max(1, n_matrix_columns)
+    n_leaves = clamp(round(Int, sqrt(n_column_entries * n_columns / state_length)), 1, max(1, n_columns))
+    return max(1, cld(n_columns, n_leaves))
 end
 
 # Whether parallel loops run on threads: with more than one thread, and while precompiling (which runs with one thread),
@@ -2303,7 +2545,7 @@ end
 function relayout_tasks_and_budget(data_bytes::Integer)::Tuple{Int, Int}
     budget_bytes = MatrixLayouts.RELAYOUT_BUDGET_KB * 1024
     task_bytes = ceil(Int, sqrt(2.0 * data_bytes * MatrixLayouts.RELAYOUT_MIN_WRITE_KB * 1024))
-    n_tasks = clamp(budget_bytes ÷ task_bytes, 1, nthreads())
+    n_tasks = clamp(div(budget_bytes, task_bytes), 1, nthreads())
     return (n_tasks, max(budget_bytes, n_tasks * task_bytes))
 end
 
@@ -2358,7 +2600,7 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     n_budget_tasks, budget_bytes = relayout_tasks_and_budget(n_entries * entry_bytes)
     # Each task counts the entries of every destination column, so there are no more tasks than entries per column. A
     # task for each chunk, so there are no more tasks than `source` columns.
-    chunks = relayout_chunks(source_colptr, min(n_budget_tasks, max(1, n_entries ÷ n_destination_columns)))
+    chunks = relayout_chunks(source_colptr, min(n_budget_tasks, max(1, div(n_entries, n_destination_columns))))
     n_tasks = length(chunks)
     column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
 
@@ -2377,7 +2619,7 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     cumsum!(colptr, colptr)
     copyto!(destination.colptr, colptr)
 
-    max_band_entries = max(1, budget_bytes ÷ (2 * n_tasks * entry_bytes))
+    max_band_entries = max(1, div(budget_bytes, 2 * n_tasks * entry_bytes))
     band_first_columns, band_of_column = sparse_relayout_bands(colptr, max_band_entries, 1 << min(band_column_bits, 62))
     n_bands = length(band_first_columns) - 1
 
@@ -2395,7 +2637,7 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     end
 
     # A buffer never holds more than the entries of its chunk in its band, so small data allocates by its size.
-    budget_buffer_entries = max(1, budget_bytes ÷ (n_tasks * n_bands * entry_bytes))
+    budget_buffer_entries = max(1, div(budget_bytes, n_tasks * n_bands * entry_bytes))
     parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
         fill_sparse_relayout_bands!(
             destination,
@@ -2628,9 +2870,9 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
     chunks = relayout_chunks(0:n_destination_rows, n_budget_tasks)
     n_tasks = length(chunks)
     column_bytes = n_destination_rows * element_bytes
-    band_width = max(1, budget_bytes ÷ (2 * n_tasks * column_bytes))
+    band_width = max(1, div(budget_bytes, 2 * n_tasks * column_bytes))
     n_bands = cld(n_destination_columns, band_width)
-    buffer_rows = max(1, budget_bytes ÷ (n_tasks * n_bands * band_width * element_bytes))
+    buffer_rows = max(1, div(budget_bytes, n_tasks * n_bands * band_width * element_bytes))
     destination_values = vec(destination)
 
     column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
@@ -2677,7 +2919,7 @@ function fill_dense_relayout_bands!(
     band_width::Int,
     buffer_rows::Int,
 )::Nothing where {Td}
-    n_destination_rows = length(destination_values) ÷ n_destination_columns
+    n_destination_rows = div(length(destination_values), n_destination_columns)
     n_bands = cld(n_destination_columns, band_width)
     buffers = Vector{Td}[Vector{Td}(undef, band_width * buffer_rows) for _ in 1:n_bands]
     n_buffered_rows = 0
