@@ -1056,8 +1056,8 @@ end
     merge_states::Function,
     matrix::AbstractMatrix;
     new_state::Function,
-    reset_state::Function,
-    state_length::Integer = 1,
+    reset_state::Maybe{Function} = nothing,
+    state_length::Maybe{Integer} = nothing,
     columns::AbstractVector{&lt;:Integer} = 1:size(matrix, 2),
     name::AbstractString = &quot;.reduce_columns&quot;,
     progress::Maybe{AbstractProgress} = nothing,
@@ -1078,7 +1078,9 @@ end
 <code>columns
 </code>, and the 
 <code>state_length
-</code>, which is the number of values in a state (e.g., the number of rows, for a state per row). It is about the square root of the entries of the 
+</code>, which is the number of values in a state (e.g., the number of rows, for a state per row). A scalar state has no 
+<code>state_length
+</code>, and counts as one value. The number of leaves is about the square root of the entries of the 
 <code>columns
 </code> (stored values of a sparse matrix, or values of a dense one) divided by the 
 <code>state_length
@@ -1110,11 +1112,13 @@ end
 <code>state
 </code> in place, and the 
 <code>positions
-</code> of a merge are disjoint parts of the state, which are merged in parallel. A state is reused for another leaf after 
-<code>reset_state(state)
-</code> returns it empty.
+</code> of a merge are disjoint parts of the state, which are merged in parallel.
 </p>
-<p>The leaves are reduced in batches, a batch at a time. A batch has as many leaves as threads, or all of them if there are fewer. It has more if their states hold no more values than the matrix has columns. All the states of a batch are kept in memory.
+<p>The leaves are reduced in batches, a batch at a time. A batch has as many leaves as threads, or all of them if there are fewer. It has more if their states hold no more values than the matrix has columns. All the states of a batch are kept in memory. A state is reused for a leaf of a later batch after 
+<code>reset_state(state)
+</code> returns it empty. This is required with a 
+<code>state_length
+</code>. It is forbidden for a scalar state, since then all the leaves fit in one batch.
 </p>
 <p>The 
 <code>name

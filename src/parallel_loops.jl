@@ -1707,8 +1707,8 @@ end
         merge_states::Function,
         matrix::AbstractMatrix;
         new_state::Function,
-        reset_state::Function,
-        state_length::Integer = 1,
+        reset_state::Maybe{Function} = nothing,
+        state_length::Maybe{Integer} = nothing,
         columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
         name::AbstractString = ".reduce_columns",
         progress::Maybe{AbstractProgress} = nothing,
@@ -1719,21 +1719,21 @@ number of threads, so a floating point reduction gives the same bits on any mach
 
 The `columns` are split into leaves of consecutive columns. The number of leaves depends only on the `matrix`, the
 number of `columns`, and the `state_length`, which is the number of values in a state (e.g., the number of rows, for a
-state per row). It is about the square root of the entries of the `columns` (stored values of a sparse matrix, or values
-of a dense one) divided by the `state_length`. This balances reading the columns of a leaf against merging the states of
-all the leaves.
+state per row). A scalar state has no `state_length`, and counts as one value. The number of leaves is about the square
+root of the entries of the `columns` (stored values of a sparse matrix, or values of a dense one) divided by the
+`state_length`. This balances reading the columns of a leaf against merging the states of all the leaves.
 
 Each leaf starts from an empty state made by `new_state()`. Its columns are added to the state in their order by
 `update_state(state, column_index, column)`, which returns the updated state. The `column` is read as in
 [`parallel_foreach_column_wo_rng`](@ref). The states of the leaves are merged in their order, by
 `merge_states(state, other_state, positions)`, which merges the `positions` (a range in `1:state_length`) of the
 `other_state` into the `state`, and returns it. With a `state_length` above one, it updates the `state` in place, and
-the `positions` of a merge are disjoint parts of the state, which are merged in parallel. A state is reused for another
-leaf after `reset_state(state)` returns it empty.
+the `positions` of a merge are disjoint parts of the state, which are merged in parallel.
 
 The leaves are reduced in batches, a batch at a time. A batch has as many leaves as threads, or all of them if there are
 fewer. It has more if their states hold no more values than the matrix has columns. All the states of a batch are kept
-in memory.
+in memory. A state is reused for a leaf of a later batch after `reset_state(state)` returns it empty. This is required
+with a `state_length`. It is forbidden for a scalar state, since then all the leaves fit in one batch.
 
 The `name` is passed to [`parallel_loop_wo_rng`](@ref). The `progress` advances by the number of columns of each leaf.
 
@@ -1758,21 +1758,23 @@ function parallel_reduce_columns(
     merge_states::Function,
     matrix::AbstractMatrix;
     new_state::Function,
-    reset_state::Function,
-    state_length::Integer = 1,
+    reset_state::Maybe{Function} = nothing,
+    state_length::Maybe{Integer} = nothing,
     columns::AbstractVector{<:Integer} = 1:size(matrix, 2),
     name::AbstractString = ".reduce_columns",
     progress::Maybe{AbstractProgress} = nothing,
 )::Any
-    @assert state_length >= 1
+    @assert (reset_state === nothing) == (state_length === nothing)
+    n_state_values = something(state_length, 1)
+    @assert n_state_values >= 1
     n_columns = length(columns)
-    n_leaf_columns = n_columns_per_leaf(matrix, n_columns, state_length)
+    n_leaf_columns = n_columns_per_leaf(matrix, n_columns, n_state_values)
     n_leaves = cld(n_columns, n_leaf_columns)
     if n_leaves == 0
         return new_state()
     end
 
-    n_batch_leaves = min(n_leaves, max(max_concurrent_workers(), fld(n_columns, state_length)))
+    n_batch_leaves = min(n_leaves, max(max_concurrent_workers(), fld(n_columns, n_state_values)))
     return reduced_batches(
         update_state,
         merge_states,
@@ -1784,7 +1786,7 @@ function parallel_reduce_columns(
         columns,
         n_leaf_columns,
         n_leaves,
-        state_length,
+        n_state_values,
         name,
         progress,
     )
@@ -1796,7 +1798,7 @@ function reduced_batches(
     update_state::Function,
     merge_states::Function,
     new_state::Function,
-    reset_state::Function,
+    reset_state::Maybe{Function},
     first_leaf_state::S,
     n_batch_leaves::Integer,
     column_reader_per_worker::AbstractVector{<:ColumnReader},
@@ -1810,19 +1812,19 @@ function reduced_batches(
     leaf_states = S[batch_position == 1 ? first_leaf_state : new_state() for batch_position in 1:n_batch_leaves]
     reduce_leaves!(
         update_state,
-        reset_state,
+        identity,
         leaf_states,
         column_reader_per_worker,
         columns,
         n_leaf_columns,
         1:n_batch_leaves,
-        true,
         name,
         progress,
     )
     state = merged_states(merge_states, leaf_states[1], view(leaf_states, 2:n_batch_leaves), state_length, name)
 
     if n_leaves > n_batch_leaves
+        @assert reset_state !== nothing
         leaf_states[1] = new_state()
         for first_leaf_index in (n_batch_leaves + 1):n_batch_leaves:n_leaves
             leaf_indices = first_leaf_index:min(first_leaf_index + n_batch_leaves - 1, n_leaves)
@@ -1834,7 +1836,6 @@ function reduced_batches(
                 columns,
                 n_leaf_columns,
                 leaf_indices,
-                false,
                 name,
                 progress,
             )
@@ -1846,7 +1847,7 @@ function reduced_batches(
 end
 
 # Reduce the leaves of `parallel_reduce_columns` at the `leaf_indices` in parallel, each into its state in the
-# `leaf_states`, which is reset first unless `are_states_empty`.
+# `leaf_states`, which `reset_state` returns empty first.
 function reduce_leaves!(
     update_state::Function,
     reset_state::Function,
@@ -1855,7 +1856,6 @@ function reduce_leaves!(
     columns::AbstractVector{<:Integer},
     n_leaf_columns::Integer,
     leaf_indices::UnitRange{Int},
-    are_states_empty::Bool,
     name::AbstractString,
     progress::Maybe{AbstractProgress},
 )::Nothing where {S}
@@ -1865,10 +1865,7 @@ function reduce_leaves!(
         leaf_index = leaf_indices[batch_position]
         first_position = (leaf_index - 1) * n_leaf_columns + 1
         last_position = min(leaf_index * n_leaf_columns, n_columns)
-        state = leaf_states[batch_position]
-        if !are_states_empty
-            state = reset_state(state)
-        end
+        state = reset_state(leaf_states[batch_position])
         column_reader = column_reader_per_worker[current_worker_id(batch_position, n_batch_leaves)]
         for position in first_position:last_position
             column_index = columns[position]

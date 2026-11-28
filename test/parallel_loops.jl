@@ -929,13 +929,13 @@ nested_test("parallel_loops") do
             )
         end
 
-        function total_sum(matrix::AbstractMatrix)::Float32
+        function total_sum(matrix::AbstractMatrix; keywords...)::Float32
             return parallel_reduce_columns(
                 (total, _, column) -> total + sum(column),
                 (total, other_total, _) -> total + other_total,
                 matrix;
                 new_state = () -> Float32(0),
-                reset_state = _ -> Float32(0),  # UNTESTED
+                keywords...,
             )
         end
 
@@ -982,6 +982,16 @@ nested_test("parallel_loops") do
             @test all(serial_columns == expected_columns for serial_columns in serial_visited_columns)
         end
 
+        nested_test("reset_state is given exactly with a state_length") do
+            @test_throws AssertionError total_sum(dense_values; reset_state = identity)
+            @test_throws AssertionError total_sum(dense_values; state_length = 1)
+        end
+
+        nested_test("a state per row of a single row") do
+            one_row_values = dense_values[1:1, :]
+            @test isapprox(row_sums(one_row_values), [sum(Float64.(one_row_values))]; rtol = 1e-4)
+        end
+
         nested_test("no columns") do
             @test total_sum(zeros(Float32, 3, 0)) == 0
         end
@@ -994,7 +1004,6 @@ nested_test("parallel_loops") do
                 (total, other_total, _) -> total + other_total,
                 dense_values;
                 new_state = () -> Float32(0),
-                reset_state = _ -> Float32(0),  # UNTESTED
                 progress,
             )
             @test progress.counter == n_columns
