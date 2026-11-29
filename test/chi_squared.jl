@@ -48,28 +48,28 @@ nested_test("chi_squared") do
         x = [10 20; 30 40; 50 60; 5 15; 25 35]
         result = chi_squared(x; yates = true)
         expected = chi2_expected(x; yates = true)
-        @test result ≈ expected rtol = 1e-6
+        @test isapprox(result, expected; rtol = 1e-6)
     end
 
     nested_test("matches manual reference without Yates") do
         x = [10 20; 30 40; 50 60; 5 15; 25 35]
         result = chi_squared(x; yates = false)
         expected = chi2_expected(x; yates = false)
-        @test result ≈ expected rtol = 1e-6
+        @test isapprox(result, expected; rtol = 1e-6)
     end
 
     nested_test("integer matrix") do
         x = Int[10 20; 30 40; 50 60]
         result = chi_squared(x)
         expected = chi2_expected(x)
-        @test result ≈ expected rtol = 1e-6
+        @test isapprox(result, expected; rtol = 1e-6)
     end
 
     nested_test("float matrix") do
         x = Float64[10 20; 30 40; 50 60]
         result = chi_squared(x)
         expected = chi2_expected(x)
-        @test result ≈ expected rtol = 1e-6
+        @test isapprox(result, expected; rtol = 1e-6)
     end
 
     nested_test("sparse matrix") do
@@ -77,7 +77,7 @@ nested_test("chi_squared") do
         x_sparse = sparse(x_dense)
         result_dense = chi_squared(x_dense)
         result_sparse = chi_squared(x_sparse)
-        @test result_dense ≈ result_sparse rtol = 1e-6
+        @test isapprox(result_dense, result_sparse; rtol = 1e-6)
     end
 
     nested_test("zero row gives chi2=0, pval=1") do
@@ -123,11 +123,23 @@ nested_test("chi_squared") do
         end
     end
 
+    nested_test("counts above 2^31") do
+        for x in (
+            Int32[1_500_000_000 1_000_000_000; 10 20; 20 10],
+            Int64[2^31+1 0; 10 20; 20 10],
+            UInt64[2^32+1 5; 10 20; 20 10],
+        )
+            for yates in (true, false)
+                @test isapprox(chi_squared(x; yates), chi2_expected(x; yates); rtol = 1e-6)
+            end
+        end
+    end
+
     nested_test("large counts numerical stability") do
         x = [1_000_000 1_000_100; 500_000 500_100; 10_000_000 9_999_950]
         result = chi_squared(x; yates = false)
         expected = chi2_expected(x; yates = false)
-        @test result ≈ expected rtol = 1e-3
+        @test isapprox(result, expected; rtol = 1e-6)
     end
 
     nested_test("results are float32") do

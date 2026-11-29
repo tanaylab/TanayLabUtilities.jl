@@ -102,10 +102,10 @@ struct PruningBuffers{T <: AbstractFloat}
     group_per_center::Vector{Int}
     center_per_group_position::Vector{Int}           # the centers, by group
     first_position_per_group::Vector{Int}            # into `center_per_group_position`, and one past the last group
-    group_centers::Matrix{Float64}                   # d × groups: the mean of each group's centers, for grouping them
+    group_centers::Matrix{Float64}                   # d x groups: the mean of each group's centers, for grouping them
     n_centers_per_group::Vector{Int}
-    group_ordered_centers::Matrix{T}                 # k × d: the centers, by group
-    previous_centers::Matrix{T}                      # d × k
+    group_ordered_centers::Matrix{T}                 # k x d: the centers, by group
+    previous_centers::Matrix{T}                      # d x k
     max_movement_per_group::Vector{Float64}
     point_per_slot::Vector{Int}                      # the flipped points' rows, sorted by center at the last re-sort
     home_point_per_slot::Vector{Int}                 # 0 for a point that moved since the last re-sort
@@ -115,28 +115,28 @@ struct PruningBuffers{T <: AbstractFloat}
     own_squared_per_slot::Vector{Float64}
     best_squared_per_slot::Vector{Float64}
     best_center_per_slot::Vector{Int}
-    lower_per_slot_per_group::Matrix{Float64}        # n × groups
-    other_lower_per_slot_per_group::Matrix{Float64}  # n × groups: the destination of a re-sort
+    lower_per_slot_per_group::Matrix{Float64}        # n x groups
+    other_lower_per_slot_per_group::Matrix{Float64}  # n x groups: the destination of a re-sort
     stray_points::Vector{Int}                        # the points that moved since the last re-sort
     best_center_per_stray::Vector{Int}
     best_squared_per_stray::Vector{Float64}
-    stray_tile_points::Matrix{T}                     # tile × d
+    stray_tile_points::Matrix{T}                     # tile x d
     stray_tile_point::Vector{Int}
     stray_tile_assigned::Vector{Int}
     stray_tile_own::Vector{Float64}
     stray_tile_best_squared::Vector{Float64}
     stray_tile_best_center::Vector{Int}
-    stray_tile_lower::Matrix{Float64}                # tile × groups
-    min1_per_row_per_group::Matrix{Float64}          # tile × groups: the smallest distance to the group's centers
-    argmin1_per_row_per_group::Matrix{Int}           # tile × groups
-    min2_per_row_per_group::Matrix{Float64}          # tile × groups: the second smallest distance
+    stray_tile_lower::Matrix{Float64}                # tile x groups
+    min1_per_row_per_group::Matrix{Float64}          # tile x groups: the smallest distance to the group's centers
+    argmin1_per_row_per_group::Matrix{Int}           # tile x groups
+    min2_per_row_per_group::Matrix{Float64}          # tile x groups: the second smallest distance
     mode_per_group::Vector{Int}                      # 0: skipped, 1: dense, 2: gathered
-    needed_rows_per_group::Matrix{Int}               # tile × groups: the tile's rows that need the group, if gathered
+    needed_rows_per_group::Matrix{Int}               # tile x groups: the tile's rows that need the group, if gathered
     n_needed_per_group::Vector{Int}
-    gathered_points::Matrix{T}                       # tile × d
+    gathered_points::Matrix{T}                       # tile x d
     gathered_best_squared::Vector{Float64}
     gathered_best_center::Vector{Int}
-    distance_block::Matrix{Float64}                  # tile × k
+    distance_block::Matrix{Float64}                  # tile x k
 end
 
 function PruningBuffers{T}(; n_dims::Integer, max_k::Integer, n_points::Integer) where {T <: AbstractFloat}
@@ -198,9 +198,9 @@ Pre-allocate buffers for allocation-free K-Means computation. Create a smaller v
 [`kmeans_in_buffers!`](@ref)).
 """
 struct KMeansBuffers{T <: AbstractFloat}
-    centers::AbstractMatrix{T}               # d × k: working copy of centers
-    flipped_points::AbstractMatrix{T}        # n × d: the points, for computing their distances to the centers
-    center_sums::AbstractMatrix{Float64}     # d × k: the sums of the points of each center
+    centers::AbstractMatrix{T}               # d x k: working copy of centers
+    flipped_points::AbstractMatrix{T}        # n x d: the points, for computing their distances to the centers
+    center_sums::AbstractMatrix{Float64}     # d x k: the sums of the points of each center
     assignments::AbstractVector{Int}         # n: point-to-cluster assignments
     previous_assignments::AbstractVector{Int}  # n: point-to-cluster assignments at the last update of the centers
     nearest_centers::AbstractVector{Int}     # n: scratch (the nearest center to each point so far)
@@ -426,7 +426,7 @@ function _sized_buffers(buffers::KMeansBuffers; n_dims::Integer, k::Integer, n_p
     end
 end
 
-# Whether the `centers` are `n_dims` × `k` and the `assignments` are of `n_points`. This is a function barrier for the
+# Whether the `centers` are `n_dims` x `k` and the `assignments` are of `n_points`. This is a function barrier for the
 # abstract field types of `KMeansBuffers`.
 function _are_sized(
     centers::AbstractMatrix,
@@ -843,6 +843,9 @@ function _mean_center!(
     return nothing
 end
 
+# Repick each of the `unused` centers as a point of `X`, drawn with a weight. The weights start as the `costs`. Each
+# repick lowers them to the squared distances from its new center, where these are smaller. The `ds` and
+# `sampling_weights` are scratch.
 function _repick_unused_centers!(
     centers::AbstractMatrix{<:AbstractFloat},
     unused::Vector{Int},
@@ -860,7 +863,7 @@ function _repick_unused_centers!(
     for i in unused
         j = wsample(rng, 1:n, sampling_weights)
         centers[:, i] .= view(X, :, j)
-        _sq_euclidean_colwise!(ds, X, view(X, :, j))
+        _sq_euclidean_colwise!(ds, X, view(centers, :, i))
         ds[j] = 0
         @turbo for l in eachindex(sampling_weights)
             sampling_weights[l] = min(sampling_weights[l], ds[l])

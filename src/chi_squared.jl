@@ -95,14 +95,18 @@ function chi_squared(
         @views result_p_values = result[:, 2]
         @views result_fdr = result[:, 3]
 
+        # The statistics are computed into a `Float64` vector. A `@turbo` loop which stores `Float32` converts 64-bit
+        # integers wrongly from 2^31.
+        statistics = Vector{Float64}(undef, n_rows)
+
         @check_turbo_vector(first_values)
         @check_turbo_vector(second_values)
-        @check_turbo_vector(result_chi_squared)
+        @check_turbo_vector(statistics)
 
         if yates
             @turbo for row_index in 1:n_rows
-                first_count = first_values[row_index]
-                second_count = second_values[row_index]
+                first_count = Float64(first_values[row_index])
+                second_count = Float64(second_values[row_index])
                 first_remainder = first_column_sum - first_count
                 second_remainder = second_column_sum - second_count
                 row_total = first_count + second_count
@@ -110,26 +114,26 @@ function chi_squared(
                 denominator = first_column_sum * second_column_sum * row_total * remainder_total
                 difference = first_count * second_remainder - second_count * first_remainder
                 corrected = max(abs(difference) - half_n_total, 0.0)
-                result_chi_squared[row_index] =
-                    ifelse(denominator == 0.0, 0.0, corrected * corrected * n_total / denominator)
+                statistics[row_index] = ifelse(denominator == 0.0, 0.0, corrected * corrected * n_total / denominator)
             end
         else
             @turbo for row_index in 1:n_rows
-                first_count = first_values[row_index]
-                second_count = second_values[row_index]
+                first_count = Float64(first_values[row_index])
+                second_count = Float64(second_values[row_index])
                 first_remainder = first_column_sum - first_count
                 second_remainder = second_column_sum - second_count
                 row_total = first_count + second_count
                 remainder_total = first_remainder + second_remainder
                 denominator = first_column_sum * second_column_sum * row_total * remainder_total
                 difference = first_count * second_remainder - second_count * first_remainder
-                result_chi_squared[row_index] =
-                    ifelse(denominator == 0.0, 0.0, difference * difference * n_total / denominator)
+                statistics[row_index] = ifelse(denominator == 0.0, 0.0, difference * difference * n_total / denominator)
             end
         end
 
         @inbounds for row_index in 1:n_rows
-            result_p_values[row_index] = erfc(sqrt(result_chi_squared[row_index] / 2.0))
+            statistic = statistics[row_index]
+            result_chi_squared[row_index] = statistic
+            result_p_values[row_index] = erfc(sqrt(statistic / 2.0))
         end
 
         order = sortperm(result_p_values)

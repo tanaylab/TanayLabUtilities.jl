@@ -61,6 +61,27 @@ nested_test("kmeans") do
             @test result.centers[:, 2] == [1.6, 0.0]
         end
 
+        nested_test("repicks from unsigned points without wrapping") do
+            # The costs pick the point at 20. The next draw's weights are then its squared distances from the others.
+            points = UInt32[0 10 20]
+            centers = zeros(1, 2)
+            costs = [1e9, 1e9, 1e18]
+            squared_distances = zeros(3)
+            sampling_weights = zeros(3)
+            rng = Random.Xoshiro(1)
+            TanayLabUtilities.KMeans._repick_unused_centers!(
+                centers,
+                [2],
+                points,
+                costs,
+                squared_distances,
+                sampling_weights,
+                rng,
+            )
+            @test centers[:, 2] == [20.0]
+            @test sampling_weights == [400.0, 100.0, 0.0]
+        end
+
         nested_test("with larger buffers") do
             centers = Float64[0.0 100.0; 0.0 100.0]
             result = kmeans_in_buffers!(values_of_points, centers; buffers = make_buffers(), rng = Random.Xoshiro(1))
@@ -88,7 +109,7 @@ nested_test("kmeans") do
             buffers = KMeansBuffers(make_buffers(); n_dims = 2, k = 1, n_points = 10)
             result = kmeans_in_buffers!(values_of_points, zeros(2, 1); buffers, rng = Random.Xoshiro(1))
             @test all(==(1), result.assignments)
-            @test vec(result.centers) ≈ vec(sum(values_of_points; dims = 2) ./ 10)
+            @test isapprox(vec(result.centers), vec(sum(values_of_points; dims = 2) ./ 10))
         end
     end
 
@@ -105,7 +126,7 @@ nested_test("kmeans") do
             @test result.costs isa AbstractVector{Float32}
             @test all(abs.(result.costs .- Float32.(expected_costs)) .<= eps.(Float32.(expected_costs)))
             @test result.totalcost isa Float64
-            @test result.totalcost ≈ sum(Float64, result.costs) rtol = 1e-12
+            @test isapprox(result.totalcost, sum(Float64, result.costs); rtol = 1e-12)
         end
 
         nested_test("centers are summed in float64") do
@@ -116,7 +137,7 @@ nested_test("kmeans") do
             result = kmeans_in_buffers!(points, Float32[1000.0 2000.0]; buffers, rng = Random.Xoshiro(1))
             expected_centers =
                 [sum(Float64, points[1, 1:n_points]) sum(Float64, points[1, (n_points + 1):end])] ./ n_points
-            @test result.centers ≈ expected_centers rtol = 1e-7
+            @test isapprox(result.centers, expected_centers; rtol = 1e-7)
         end
 
         nested_test("centers are the means of their points") do
@@ -137,7 +158,7 @@ nested_test("kmeans") do
                             if !isempty(member_indices)
                                 expected_center =
                                     vec(sum(Float64, points[:, member_indices]; dims = 2)) ./ length(member_indices)
-                                @test result.centers[:, center_index] ≈ expected_center atol = 1e-6
+                                @test isapprox(result.centers[:, center_index], expected_center; atol = 1e-6)
                             end
                         end
                     end
