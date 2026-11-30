@@ -115,4 +115,6 @@ include("memory_mappings.jl")
 include("bits_loops.jl")
 @reexport using .BitsLoops
 
+include("workloads.jl")
+
 end  # module

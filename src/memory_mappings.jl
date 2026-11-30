@@ -416,11 +416,29 @@ function sync_in_background(path::AbstractString)::Nothing
         io = get(WRITTEN_FD_CACHE, absolute_path, nothing)
         if io !== nothing
             previous_sync = get(PENDING_SYNC_PER_PATH, absolute_path, nothing)
-            PENDING_SYNC_PER_PATH[absolute_path] =
-                Threads.@spawn :interactive sync_file_descriptor(absolute_path, file_descriptor(io), previous_sync)
+            # As `Threads.@spawn :interactive` does, whose internal `_spawn_set_thrpool` this calls, but running a
+            # named `BackgroundSync` rather than a closure.
+            task = Task(BackgroundSync(absolute_path, file_descriptor(io), previous_sync))
+            task.sticky = false
+            Threads._spawn_set_thrpool(task, :interactive)
+            schedule(task)
+            PENDING_SYNC_PER_PATH[absolute_path] = task
         end
         return nothing
     end
+    return nothing
+end
+
+# The body of the task which syncs the `descriptor` of the file at the `path`, after the `previous_sync` of the same
+# file, if any. It is a named type, so the workload can compile it, since precompiling holds no descriptor to sync.
+struct BackgroundSync
+    path::String
+    descriptor::Cint
+    previous_sync::Maybe{Task}
+end
+
+function (background_sync::BackgroundSync)()::Nothing
+    sync_file_descriptor(background_sync.path, background_sync.descriptor, background_sync.previous_sync)
     return nothing
 end
 
