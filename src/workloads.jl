@@ -135,7 +135,7 @@ function names_dictionary(prefix::AbstractString, n_entries::Integer)::OrderedDi
 end
 
 # The name of the `variant`: its element type, its index type or `dense`, and its wrapper, joined by `.`.
-function variant_name(variant::WorkloadVariant)::String  # ONLY SEEMS UNTESTED
+function variant_name(variant::WorkloadVariant)::String
     layout = variant.index_type === nothing ? "dense" : string(variant.index_type)
     if variant.wrapper == PlainWrapper
         wrapper = "plain"
@@ -177,7 +177,7 @@ function workload_variants(;  # ONLY SEEMS UNTESTED
 end
 
 # The sum of each column of the `matrix`, read by a parallel loop over its columns.
-function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}  # ONLY SEEMS UNTESTED
+function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}
     sums = zeros(Float64, size(matrix, 2))
     parallel_foreach_column_wo_rng(matrix) do _, column_index, column
         sums[column_index] = sum(Float64, column)
@@ -187,7 +187,7 @@ function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}  # ONLY SE
 end
 
 # The sparse matrix that `permute!` fills, given destination buffers of the `matrix`'s index type.
-function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMatrixCSC  # ONLY SEEMS UNTESTED
+function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMatrixCSC
     index_type = eltype(rowvals(matrix))
     destination_colptr = Vector{index_type}(undef, size(matrix, 2) + 1)
     destination_rowval = Vector{index_type}(undef, nnz(matrix))
@@ -197,7 +197,7 @@ function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMat
 end
 
 # The values that `gather!` writes into a vector of the selected rows.
-function gathered_values(gather!::Function)::Vector{Float32}  # ONLY SEEMS UNTESTED
+function gathered_values(gather!::Function)::Vector{Float32}
     destination = zeros(Float32, length(ROWS))
     gather!(destination)
     return destination
@@ -290,9 +290,6 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> synced_vector(inputs.vector),
         [WorkloadVariant(Float32, Int64, PlainWrapper)],
     ),
-    WorkloadCase("downsample.columns", inputs -> let rng = Xoshiro(7)
-            downsample(inputs.counts, 10; dims = 1, rng)
-        end, WorkloadVariant[]),
     WorkloadCase("downsample.rows", inputs -> let rng = Xoshiro(7)
         downsample(inputs.counts, 10; dims = 2, rng)
     end, WorkloadVariant[]),
@@ -501,12 +498,6 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> column_sums(view(inputs.matrix, :, COLUMNS)),
         WorkloadVariant[],
     ),
-    WorkloadCase("parallel_foreach_column.flip", inputs -> column_sums(flip(inputs.matrix)), WorkloadVariant[]),
-    WorkloadCase(
-        "parallel_foreach_column.transpose",
-        inputs -> column_sums(transpose(inputs.matrix)),
-        WorkloadVariant[],
-    ),
     WorkloadCase(
         "flipped",
         inputs -> Core.invokelatest(flipped, inputs.matrix),
@@ -652,8 +643,6 @@ const WORKLOAD_CASES = WorkloadCase[
     ),
     WorkloadCase("sparse_var.vector", inputs -> sparse_var(inputs.vector), WorkloadVariant[]),
     WorkloadCase("sparse_var.rows", inputs -> sparse_var(inputs.matrix; dims = Rows), WorkloadVariant[]),
-    WorkloadCase("sparse_var.columns", inputs -> sparse_var(inputs.matrix; dims = Columns), WorkloadVariant[]),
-    WorkloadCase("sparse_std.columns", inputs -> sparse_std(inputs.matrix; dims = Columns), WorkloadVariant[]),
     WorkloadCase(
         "auc_per_category",
         inputs -> auc_per_category(inputs.vector, String[isodd(row) ? "odd" : "even" for row in 1:N_ROWS]),

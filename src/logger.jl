@@ -189,7 +189,7 @@ end
 
 const NEXT_TASK_ID = Atomic{Int}(1)
 
-function metafmt(  # ONLY SEEMS UNTESTED
+function metafmt(
     level::LogLevel,
     _module,
     ::Any,
@@ -207,7 +207,7 @@ function metafmt(  # ONLY SEEMS UNTESTED
         push!(prefix_parts, Dates.format(now(), "yyyy-mm-dd HH:MM:SS.sss"))
     end
     if nprocs() > 1
-        push!(prefix_parts, "P$(myid())")
+        push!(prefix_parts, "P$(myid())")  # UNTESTED
     end
     if nthreads() > 1
         push!(prefix_parts, "T$(threadid())")

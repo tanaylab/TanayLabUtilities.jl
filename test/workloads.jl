@@ -8,6 +8,26 @@ nested_test("workloads") do
         @test TanayLabUtilities.Workloads.run_workload() === nothing
     end
 
+    # Every case runs on each of its workload variants, and a test-only case (with none) on plain sparse `Float32`
+    # inputs.
+    nested_test("cases") do
+        test_only_variant =
+            TanayLabUtilities.Workloads.WorkloadVariant(Float32, Int64, TanayLabUtilities.Workloads.PlainWrapper)
+        for workload_case in TanayLabUtilities.Workloads.WORKLOAD_CASES
+            variants = workload_case.workload_variants
+            if isempty(variants)
+                variants = [test_only_variant]
+            end
+            for variant in variants
+                nested_test("$(workload_case.name).$(TanayLabUtilities.Workloads.variant_name(variant))") do
+                    inputs = TanayLabUtilities.Workloads.workload_inputs(variant)
+                    workload_case.call(inputs)
+                    @test true
+                end
+            end
+        end
+    end
+
     # Only the canary compiles in a fresh process, which loads the package as a user does (and the known gaps, until
     # the workload covers them).
     nested_test("compiles") do
