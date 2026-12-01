@@ -366,12 +366,20 @@ const WORKLOAD_CASES = WorkloadCase[
     WorkloadCase(
         "read_only_array",
         inputs -> Core.invokelatest(read_only_array, inputs.matrix),
-        workload_variants(; wrappers = (PlainWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+        workload_variants(;
+            wrappers = (PlainWrapper, ReadOnlyWrapper, NamedWrapper),
+            is_dense = true,
+            is_sparse = true,
+        ),
     ),
     WorkloadCase(
         "read_only_array.vector",
         inputs -> Core.invokelatest(read_only_array, inputs.vector),
-        workload_variants(; wrappers = (PlainWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+        workload_variants(;
+            wrappers = (PlainWrapper, ReadOnlyWrapper, NamedWrapper),
+            is_dense = true,
+            is_sparse = true,
+        ),
     ),
     WorkloadCase("sparsify", inputs -> sparsify(inputs.matrix), WorkloadVariant[]),
     WorkloadCase(
