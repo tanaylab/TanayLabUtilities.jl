@@ -24,7 +24,7 @@ struct DirectoryFiles
 end
 
 struct DirectoryRedirect
-    real_directory::AbstractString
+    real_directory::String
     fetched_at::DateTime
 end
 
@@ -49,10 +49,10 @@ IS_PATH_CACHE_TIMEOUT::Float64 = -1
 
 const IS_PATH_CACHE_LOCK = MostlyReadWriteLock()
 
-const IS_PATH_CACHE_DICT = SortedDict{AbstractString, Union{DirectoryFiles, DirectoryRedirect}}()
+const IS_PATH_CACHE_DICT = SortedDict{String, Union{DirectoryFiles, DirectoryRedirect}}()
 
 # The real directory of each directory path, once it was resolved, so each path is resolved only once.
-const REAL_DIRECTORY_PER_DIRECTORY = Dict{AbstractString, AbstractString}()
+const REAL_DIRECTORY_PER_DIRECTORY = Dict{String, String}()
 
 # The number of reports so far. A directory listing read while a report happened isn't cached, since it may be stale.
 const REPORTS_COUNT = Threads.Atomic{Int}(0)
@@ -71,15 +71,15 @@ function __init__()::Nothing
     return nothing
 end
 
-function normalize_path(path::AbstractString)::AbstractString
+function normalize_path(path::AbstractString)::String
     if path == "/"
-        return path
+        return String(path)
     else
         return abspath(rstrip(path, '/'))
     end
 end
 
-function resolve_realpath(path::AbstractString)::AbstractString
+function resolve_realpath(path::AbstractString)::String
     current = path
     while true
         try
@@ -94,7 +94,7 @@ function resolve_realpath(path::AbstractString)::AbstractString
     end
 end
 
-function collect_subtree!(to_delete::Vector{AbstractString}, path::AbstractString)::Nothing
+function collect_subtree!(to_delete::Vector{String}, path::AbstractString)::Nothing
     prefix = path * "/"
     token = searchsortedfirst(IS_PATH_CACHE_DICT, prefix)
     while token !== pastendsemitoken(IS_PATH_CACHE_DICT)
@@ -123,7 +123,7 @@ function report_modified!(path::AbstractString)::Nothing
     real_path = path == "/" ? path : joinpath(real_directory_of(dirname(path)), basename(path))
     lock(IS_PATH_CACHE_LOCK) do
         Threads.atomic_add!(REPORTS_COUNT, 1)
-        delete_cached_subtrees!(AbstractString[dirname(path), path, dirname(real_path), real_path])
+        delete_cached_subtrees!(String[dirname(path), path, dirname(real_path), real_path])
         return nothing
     end
     return nothing
@@ -176,14 +176,14 @@ function report_entry_change!(update::Function, path::AbstractString)::Nothing
         if entry isa DirectoryFiles
             IS_PATH_CACHE_DICT[real_directory] = DirectoryFiles(update(entry.file_names, name), entry.fetched_at)
         end
-        delete_cached_subtrees!(AbstractString[path, joinpath(real_directory, name)])
+        delete_cached_subtrees!(String[path, joinpath(real_directory, name)])
         return nothing
     end
     return nothing
 end
 
 # The real directory of the `directory` path. It is resolved only the first time it is needed.
-function real_directory_of(directory::AbstractString)::AbstractString
+function real_directory_of(directory::AbstractString)::String
     known_real_directory = lock_read(IS_PATH_CACHE_LOCK) do
         return get(REAL_DIRECTORY_PER_DIRECTORY, directory, nothing)
     end
@@ -199,7 +199,7 @@ function real_directory_of(directory::AbstractString)::AbstractString
 end
 
 # Delete all the cached data of each of the paths `to_delete` and of everything under it, following directory redirects.
-function delete_cached_subtrees!(to_delete::Vector{AbstractString})::Nothing
+function delete_cached_subtrees!(to_delete::Vector{String})::Nothing
     index = 0
     while index < length(to_delete)
         index += 1
@@ -226,7 +226,7 @@ function delete_cached_subtrees!(to_delete::Vector{AbstractString})::Nothing
     return nothing
 end
 
-function cached_readdir(directory::AbstractString)::Set{<:String}
+function cached_readdir(directory::AbstractString)::Set{String}
     @assert IS_PATH_CACHE_TIMEOUT != 0
 
     return flame_timed("cached_readdir") do

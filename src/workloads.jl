@@ -9,7 +9,10 @@ using PrecompileTools
 using Random
 using SparseArrays
 
+using ..Brief
+using ..CachedIsPath
 using ..Downsample
+using ..ExtendedReadWriteLocks
 using ..MatrixFormats
 using ..MatrixLayouts
 using ..MemoryMappings
@@ -19,6 +22,7 @@ using ..ReadOnlyArrays
 using ..SparseColumns
 using ..SparseStatistics
 using ..Types
+using ..UniqueNames
 using ..ZeroCorrelation
 
 import ..MemoryMappings.BackgroundSync
@@ -233,6 +237,45 @@ function synced_vector(vector::AbstractVector{Float32})::Vector{Float32}
         synced = copy(mapped)
         Core.invokelatest(release_written_files, directory)
         return synced
+    end
+end
+
+# An array of the `ArrayT` and `dims` memory-mapped from a file of zeros by its path, as a format maps a stored
+# property. If `dims` is `nothing`, the array is the whole file, of `N_ROWS` elements.
+function mapped_file_array(
+    ::Type{ArrayT},
+    dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}},
+)::ArrayT where {T, ArrayT <: Array{T}}
+    return mktempdir() do directory
+        path = joinpath(directory, "array")
+        write(path, zeros(UInt8, (dims === nothing ? N_ROWS : prod(dims)) * sizeof(T)))
+        if dims === nothing
+            mapped = Core.invokelatest(mmap_with_small_pages, path, ArrayT; mode = "r")::ArrayT
+        else
+            mapped = Core.invokelatest(mmap_with_small_pages, path, ArrayT, dims; mode = "r")::ArrayT
+        end
+        return copy(mapped)
+    end
+end
+
+# An array of the `ArrayT` and `dims` memory-mapped from an open stream of a file of zeros, starting `offset` bytes into
+# it (if not `nothing`), as a format maps part of an open file.
+function mapped_stream_array(
+    ::Type{ArrayT},
+    dims::Union{Integer, Tuple{Vararg{Integer}}},
+    offset::Maybe{Integer},
+)::ArrayT where {T, ArrayT <: Array{T}}
+    return mktempdir() do directory
+        path = joinpath(directory, "array")
+        write(path, zeros(UInt8, something(offset, 0) + prod(dims) * sizeof(T)))
+        return open(path, "r") do io
+            if offset === nothing
+                mapped = Core.invokelatest(mmap_with_small_pages, io, ArrayT, dims)::ArrayT
+            else
+                mapped = Core.invokelatest(mmap_with_small_pages, io, ArrayT, dims, offset)::ArrayT
+            end
+            return copy(mapped)
+        end
     end
 end
 
@@ -638,6 +681,239 @@ const WORKLOAD_CASES = WorkloadCase[
         "zero_cor_between_vectors",
         inputs -> zero_cor_between_vectors(inputs.vector, inputs.matrix[:, 4]),
         WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "cached_ispath",
+        _ -> Core.invokelatest(cached_ispath, tempdir()),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages",
+        inputs -> mapped_file_array(Vector{eltype(inputs.vector)}, N_ROWS),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.matrix",
+        inputs -> mapped_file_array(Matrix{eltype(inputs.matrix)}, (N_ROWS, N_COLUMNS)),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.bytes",
+        _ -> mapped_file_array(Vector{UInt8}, N_ROWS),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.whole",
+        _ -> mapped_file_array(Vector{UInt8}, nothing),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.stream",
+        _ -> mapped_stream_array(Vector{UInt8}, N_ROWS, nothing),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.stream_offset",
+        inputs -> mapped_stream_array(Vector{eltype(inputs.vector)}, (N_ROWS,), UInt64(8)),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "mmap_with_small_pages.stream_offset.matrix",
+        inputs -> mapped_stream_array(Matrix{eltype(inputs.matrix)}, (N_ROWS, N_COLUMNS), UInt64(8)),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "reinterpreted_array",
+        inputs -> Core.invokelatest(
+            reinterpreted_array,
+            eltype(inputs.vector),
+            Vector{UInt8}(undef, 8 * N_ROWS * N_COLUMNS),
+            N_ROWS,
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "reinterpreted_array.matrix",
+        inputs -> Core.invokelatest(
+            reinterpreted_array,
+            eltype(inputs.matrix),
+            Vector{UInt8}(undef, 8 * N_ROWS * N_COLUMNS),
+            (N_ROWS, N_COLUMNS),
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "reinterpreted_array.indices",
+        inputs -> Core.invokelatest(
+            reinterpreted_array,
+            SparseArrays.indtype(inputs.matrix),
+            Vector{UInt8}(undef, 8 * N_ROWS * N_COLUMNS),
+            N_ROWS,
+        ),
+        workload_variants(; element_types = (Float32,), wrappers = (PlainWrapper,), is_dense = false, is_sparse = true),
+    ),
+    WorkloadCase(
+        "reinterpreted_array.offset",
+        inputs -> Core.invokelatest(
+            reinterpreted_array,
+            eltype(inputs.vector),
+            Vector{UInt8}(undef, 8 * (N_ROWS + 1) * N_COLUMNS),
+            N_ROWS;
+            offset = UInt64(8),
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "reinterpreted_array.offset.matrix",
+        inputs -> Core.invokelatest(
+            reinterpreted_array,
+            eltype(inputs.matrix),
+            Vector{UInt8}(undef, 8 * (N_ROWS + 1) * N_COLUMNS),
+            (N_ROWS, N_COLUMNS);
+            offset = UInt64(8),
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "reinterpreted_array.bytes",
+        _ -> Core.invokelatest(reinterpreted_array, UInt8, Vector{UInt8}(undef, 2 * N_ROWS), N_ROWS; offset = 1),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "reinterpreted_array.view",
+        _ ->
+            Core.invokelatest(reinterpreted_array, UInt8, view(Vector{UInt8}(undef, 2 * N_ROWS), 1:N_ROWS), N_ROWS),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "unique_name",
+        _ -> Core.invokelatest(unique_name, "workload"),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "unique_name.separator",
+        _ -> Core.invokelatest(unique_name, "workload", ";#"),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "ExtendedReadWriteLock",
+        _ -> let
+            read_write_lock = Core.invokelatest(ExtendedReadWriteLock)
+            (
+                Core.invokelatest(has_read_lock, read_write_lock; read_only = true),
+                Core.invokelatest(has_write_lock, read_write_lock),
+            )
+        end,
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "canonical_array",
+        inputs -> Core.invokelatest(canonical_array, inputs.matrix),
+        workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "canonical_array.vector",
+        inputs -> Core.invokelatest(canonical_array, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "major_axis",
+        inputs -> Core.invokelatest(major_axis, inputs.matrix),
+        workload_variants(; wrappers = (NamedWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "require_major_axis",
+        inputs -> Core.invokelatest(require_major_axis, inputs.matrix),
+        workload_variants(; wrappers = (NamedWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "column_scratch",
+        inputs -> Core.invokelatest(column_scratch, inputs.matrix),
+        workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "read_column",
+        inputs -> let
+            reader_per_worker = Core.invokelatest(new_column_reader_per_worker, inputs.matrix; n_positions = N_COLUMNS)
+            Core.invokelatest(read_column, first(reader_per_worker), 1)
+        end,
+        workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "undef_vectors_per_worker",
+        inputs -> Core.invokelatest(undef_vectors_per_worker, eltype(inputs.vector), N_ROWS, 2),
+        workload_variants(;
+            element_types = (Float32, Float64),
+            wrappers = (PlainWrapper,),
+            is_dense = true,
+            is_sparse = false,
+        ),
+    ),
+    WorkloadCase(
+        "undef_vectors_per_worker.int",
+        _ -> Core.invokelatest(undef_vectors_per_worker, Int, N_ROWS, 2),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "filled_vectors_per_worker",
+        _ -> Core.invokelatest(filled_vectors_per_worker, 0, N_ROWS, 2),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "DebugProgress",
+        _ -> Core.invokelatest(DebugProgress, N_ROWS; group = :daf_loops, desc = "workload"),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "is_read_only_array",
+        inputs -> Core.invokelatest(is_read_only_array, inputs.matrix),
+        workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "is_read_only_array.vector",
+        inputs -> Core.invokelatest(is_read_only_array, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "is_contiguous_array",
+        inputs -> Core.invokelatest(
+            matrix -> Core.invokelatest(is_contiguous_array, view(matrix, 1:2, 1:3)),
+            inputs.matrix,
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "is_contiguous_array.one_to",
+        inputs -> Core.invokelatest(
+            matrix -> Core.invokelatest(is_contiguous_array, view(matrix, Base.OneTo(2), Base.OneTo(3))),
+            inputs.matrix,
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "nzval",
+        inputs -> Core.invokelatest(nzval, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = false, is_sparse = true),
+    ),
+    WorkloadCase(
+        "delimited_number",
+        _ -> Core.invokelatest(delimited_number, N_ROWS),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "percent",
+        _ -> Core.invokelatest(percent, N_ROWS, N_ROWS * N_COLUMNS),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "brief",
+        inputs -> Core.invokelatest(vector -> Core.invokelatest(brief, first(vector)), inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "brief.string",
+        _ -> Core.invokelatest(brief, "workload"),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
     ),
 ]
 
