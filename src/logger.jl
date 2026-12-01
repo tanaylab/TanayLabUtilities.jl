@@ -189,7 +189,7 @@ end
 
 const NEXT_TASK_ID = Atomic{Int}(1)
 
-function metafmt(
+function metafmt(  # ONLY SEEMS UNTESTED
     level::LogLevel,
     _module,
     ::Any,
@@ -207,7 +207,7 @@ function metafmt(
         push!(prefix_parts, Dates.format(now(), "yyyy-mm-dd HH:MM:SS.sss"))
     end
     if nprocs() > 1
-        push!(prefix_parts, "P$(myid())")  # UNTESTED
+        push!(prefix_parts, "P$(myid())")
     end
     if nthreads() > 1
         push!(prefix_parts, "T$(threadid())")
@@ -221,10 +221,10 @@ function metafmt(
         push!(prefix_parts, string(_module))
     end
     if show_location
-        if line === nothing  # UNTESTED
-            push!(prefix_parts, "$(file)")  # UNTESTED
+        if line === nothing
+            push!(prefix_parts, "$(file)")
         else
-            push!(prefix_parts, "$(file):$(line)")  # UNTESTED
+            push!(prefix_parts, "$(file):$(line)")
         end
     end
     prefix = join(prefix_parts, ": ") * ":"

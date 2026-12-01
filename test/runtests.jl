@@ -390,3 +390,5 @@ include("grouped_correlations.jl")
 include("chi_squared.jl")
 include("zero_correlation.jl")
 include("memory_mappings.jl")
+
+run_nested_tests()
