@@ -72,7 +72,8 @@ const COLUMNS_PERMUTATION = shuffle(MersenneTwister(4), 1:N_COLUMNS)
 
 # The inputs of the `variant`. Every variant of an element type holds the same values.
 function workload_inputs(variant::WorkloadVariant)::WorkloadInputs
-    fractions = sprand(MersenneTwister(1), Float32, N_ROWS, N_COLUMNS, 0.15)
+    rng = MersenneTwister(1)
+    fractions = sprand(rng, Float32, N_ROWS, N_COLUMNS, 0.15)
     fractions[:, EMPTY_COLUMN] .= 0
     dropzeros!(fractions)
     counts = dropzeros!(round.(UInt32, fractions .* 20))
@@ -134,7 +135,7 @@ function names_dictionary(prefix::AbstractString, n_entries::Integer)::OrderedDi
 end
 
 # The name of the `variant`: its element type, its index type or `dense`, and its wrapper, joined by `.`.
-function variant_name(variant::WorkloadVariant)::String
+function variant_name(variant::WorkloadVariant)::String  # ONLY SEEMS UNTESTED
     layout = variant.index_type === nothing ? "dense" : string(variant.index_type)
     if variant.wrapper == PlainWrapper
         wrapper = "plain"
@@ -156,7 +157,7 @@ const WORKLOAD_INDEX_TYPES = (Int64, Int32, UInt16, UInt32, UInt64)
 
 # The variants of each of the `element_types` with each of the `wrappers`: dense if `is_dense`, and sparse with each of
 # the workload's index types if `is_sparse`.
-function workload_variants(;
+function workload_variants(;  # ONLY SEEMS UNTESTED
     element_types::Tuple = WORKLOAD_ELEMENT_TYPES,
     wrappers::Tuple,
     is_dense::Bool,
@@ -176,7 +177,7 @@ function workload_variants(;
 end
 
 # The sum of each column of the `matrix`, read by a parallel loop over its columns.
-function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}
+function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}  # ONLY SEEMS UNTESTED
     sums = zeros(Float64, size(matrix, 2))
     parallel_foreach_column_wo_rng(matrix) do _, column_index, column
         sums[column_index] = sum(Float64, column)
@@ -186,7 +187,7 @@ function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}
 end
 
 # The sparse matrix that `permute!` fills, given destination buffers of the `matrix`'s index type.
-function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMatrixCSC
+function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMatrixCSC  # ONLY SEEMS UNTESTED
     index_type = eltype(rowvals(matrix))
     destination_colptr = Vector{index_type}(undef, size(matrix, 2) + 1)
     destination_rowval = Vector{index_type}(undef, nnz(matrix))
@@ -196,7 +197,7 @@ function permuted_matrix(permute!::Function, matrix::SparseMatrixCSC)::SparseMat
 end
 
 # The values that `gather!` writes into a vector of the selected rows.
-function gathered_values(gather!::Function)::Vector{Float32}
+function gathered_values(gather!::Function)::Vector{Float32}  # ONLY SEEMS UNTESTED
     destination = zeros(Float32, length(ROWS))
     gather!(destination)
     return destination
@@ -289,22 +290,18 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> synced_vector(inputs.vector),
         [WorkloadVariant(Float32, Int64, PlainWrapper)],
     ),
-    WorkloadCase(
-        "downsample.columns",
-        inputs -> downsample(inputs.counts, 10; dims = 1, rng = Xoshiro(7)),
-        WorkloadVariant[],
-    ),
-    WorkloadCase(
-        "downsample.rows",
-        inputs -> downsample(inputs.counts, 10; dims = 2, rng = Xoshiro(7)),
-        WorkloadVariant[],
-    ),
-    WorkloadCase(
-        "downsample.vector",
-        inputs -> downsample(inputs.counts[:, 3], 10; rng = Xoshiro(7)),
-        WorkloadVariant[],
-    ),
-    WorkloadCase("round_counts", inputs -> round_counts(inputs.vector .* 3.3f0; rng = Xoshiro(7)), WorkloadVariant[]),
+    WorkloadCase("downsample.columns", inputs -> let rng = Xoshiro(7)
+            downsample(inputs.counts, 10; dims = 1, rng)
+        end, WorkloadVariant[]),
+    WorkloadCase("downsample.rows", inputs -> let rng = Xoshiro(7)
+        downsample(inputs.counts, 10; dims = 2, rng)
+    end, WorkloadVariant[]),
+    WorkloadCase("downsample.vector", inputs -> let rng = Xoshiro(7)
+        downsample(inputs.counts[:, 3], 10; rng)
+    end, WorkloadVariant[]),
+    WorkloadCase("round_counts", inputs -> let rng = Xoshiro(7)
+        round_counts(inputs.vector .* 3.3f0; rng)
+    end, WorkloadVariant[]),
     WorkloadCase(
         "bestify",
         inputs -> Core.invokelatest(bestify, inputs.matrix),
@@ -659,7 +656,7 @@ const WORKLOAD_CASES = WorkloadCase[
     WorkloadCase("sparse_std.columns", inputs -> sparse_std(inputs.matrix; dims = Columns), WorkloadVariant[]),
     WorkloadCase(
         "auc_per_category",
-        inputs -> auc_per_category(inputs.vector, [isodd(row) ? "odd" : "even" for row in 1:N_ROWS]),
+        inputs -> auc_per_category(inputs.vector, String[isodd(row) ? "odd" : "even" for row in 1:N_ROWS]),
         WorkloadVariant[],
     ),
     WorkloadCase(

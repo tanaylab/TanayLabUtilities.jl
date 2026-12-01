@@ -1730,7 +1730,7 @@ copy_columns!(colptr, rowval, nzval, source)
 <code>threadid()
 </code>, has this length. Julia also has threads that never run tasks (those of the garbage collector), so 
 <code>maxthreadid()
-</code> is about twice as large. This is set when the package is loaded.
+</code> is about twice as large. This is set when the package is loaded. While precompiling it is at least 2, so the workloads run the code that merges the workers&#39; results.
 </p>
 </div>
 </section>
