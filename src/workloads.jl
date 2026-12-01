@@ -205,6 +205,16 @@ function copied_columns(matrix::AbstractMatrix{T})::Matrix{T} where {T}
     return destination
 end
 
+# The median of a copy of the `vector` by `sparse_quantile!`, with some implicit zeros, as a `Median` reduction asks.
+function copied_quantile(vector::AbstractVector{<:Real})::Float64
+    return Core.invokelatest(sparse_quantile!, copy(vector), 0.5; n_implicit_zero = 3)
+end
+
+# The median of a view of a copy of the `vector` by `sparse_quantile!`, as a reduction inside a parallel loop asks.
+function copied_view_quantile(vector::AbstractVector{<:Real})::Float64
+    return Core.invokelatest(sparse_quantile!, view(copy(vector), 2:N_ROWS), 0.5; n_implicit_zero = 3)
+end
+
 # The `matrix` relaid out by `relayout!` into a plain matrix of its flipped layout, as a format writes a relayout.
 function relaid_out(matrix::AbstractMatrix)::AbstractMatrix
     destination = flipped(plain_array(matrix))
@@ -568,7 +578,16 @@ const WORKLOAD_CASES = WorkloadCase[
         ),
         WorkloadVariant[],
     ),
-    WorkloadCase("gathered_rows", inputs -> gathered_rows(inputs.matrix, ROWS), WorkloadVariant[]),
+    WorkloadCase(
+        "gathered_rows",
+        inputs -> Core.invokelatest(gathered_rows, inputs.matrix, UInt32.(ROWS)),
+        workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "gathered_rows.int64_rows",
+        inputs -> Core.invokelatest(gathered_rows, inputs.matrix, ROWS),
+        workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = true, is_sparse = true),
+    ),
     WorkloadCase("gathered_rows.unsorted", inputs -> gathered_rows(inputs.matrix, UNSORTED_ROWS), WorkloadVariant[]),
     WorkloadCase(
         "sum_sparse_columns_per_group!",
@@ -581,6 +600,16 @@ const WORKLOAD_CASES = WorkloadCase[
     ),
     WorkloadCase("sparse_median", inputs -> sparse_median(inputs.vector), WorkloadVariant[]),
     WorkloadCase("sparse_quantile", inputs -> sparse_quantile(inputs.vector, 0.3), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_quantile!",
+        inputs -> copied_quantile(inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "sparse_quantile!.view",
+        inputs -> copied_view_quantile(inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
     WorkloadCase("sparse_var.vector", inputs -> sparse_var(inputs.vector), WorkloadVariant[]),
     WorkloadCase("sparse_var.rows", inputs -> sparse_var(inputs.matrix; dims = Rows), WorkloadVariant[]),
     WorkloadCase("sparse_var.columns", inputs -> sparse_var(inputs.matrix; dims = Columns), WorkloadVariant[]),
