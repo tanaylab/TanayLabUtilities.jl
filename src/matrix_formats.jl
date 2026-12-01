@@ -1195,10 +1195,10 @@ end
 # by columns, and is then relayouted.
 function dense_sparse_matrix_csc(
     matrix::AbstractMatrix,
-    eltype::Type,
-    indtype::Type,
+    eltype::Type{E},
+    indtype::Type{I},
     n_nonzeros_per_column::AbstractVector{<:Integer},
-)::SparseMatrixCSC
+)::SparseMatrixCSC{E, I} where {E, I}
     if major_axis(matrix) == Rows
         return flipped(dense_sparse_matrix_csc(flip(matrix), eltype, indtype, n_nonzeros_per_column))
     end

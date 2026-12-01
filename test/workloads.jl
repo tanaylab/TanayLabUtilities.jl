@@ -20,12 +20,12 @@ nested_test("workloads") do
             flags = `--project=$(package) --startup-file=no --threads=4 --trace-compile=$(trace)`
             output = read(addenv(`$(julia) $(flags) $(executor) $(trace)`, "JULIA_DEBUG" => ""), String)
             raised = Set{String}(split(line)[2] for line in split(output, "\n") if startswith(line, "RAISED "))
-            new_gaps = sort!(collect(setdiff(raised, KNOWN_COMPILE_GAPS, ["canary.Int64"])))
+            new_gaps = sort!(collect(setdiff(raised, KNOWN_COMPILE_GAPS, ["canary.Float32.Int64.plain"])))
             covered_gaps = sort!(collect(setdiff(KNOWN_COMPILE_GAPS, raised)))
-            if !("canary.Int64" in raised) || !isempty(new_gaps)
+            if !("canary.Float32.Int64.plain" in raised) || !isempty(new_gaps)
                 print(output)
             end
-            @test "canary.Int64" in raised
+            @test "canary.Float32.Int64.plain" in raised
             @test new_gaps == String[]
             @test covered_gaps == String[]
             return nothing

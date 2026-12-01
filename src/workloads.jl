@@ -3,6 +3,8 @@
 # compile test runs the same, to check that a session compiles none of them.
 module Workloads
 
+using DataStructures
+using NamedArrays
 using PrecompileTools
 using Random
 using SparseArrays
@@ -13,26 +15,39 @@ using ..MatrixLayouts
 using ..MemoryMappings
 using ..ParallelLoops
 using ..Permute
+using ..ReadOnlyArrays
 using ..SparseColumns
 using ..SparseStatistics
+using ..Types
 using ..ZeroCorrelation
 
 import ..MemoryMappings.BackgroundSync
 
+# How a variant wraps its arrays: as they are, read-only, or named over read-only (as `DataAxesFormats` returns them).
+@enum WorkloadWrapper PlainWrapper ReadOnlyWrapper NamedWrapper
+
+# A variant of the inputs: their `element_type`, their sparse `index_type` (or `nothing` if they are dense), and their
+# `wrapper`.
+struct WorkloadVariant
+    element_type::Type
+    index_type::Maybe{Type}
+    wrapper::WorkloadWrapper
+end
+
 # A case: its `name`, the `call` to make on the inputs of a variant, which returns what it computed, and the
-# `workload_index_types` of the variants which real data reaches, which the workload runs. A case with none is only run
-# by the tests.
+# `workload_variants` which real data reaches, which the workload runs. A case with none is only run by the tests.
 struct WorkloadCase
     name::String
     call::Function
-    workload_index_types::Vector{DataType}
+    workload_variants::Vector{WorkloadVariant}
 end
 
-# The inputs of the calls in one variant: a sparse matrix (with an empty column), sparse counts, and a sparse vector.
+# The inputs of the calls in one variant, each in the variant's layout and wrapper: a matrix (with an empty column) and
+# a vector of the variant's element type, and counts.
 struct WorkloadInputs
-    matrix::SparseMatrixCSC{Float32}
-    counts::SparseMatrixCSC{UInt32}
-    vector::SparseVector{Float32}
+    matrix::AbstractMatrix
+    counts::AbstractMatrix{UInt32}
+    vector::AbstractVector
 end
 
 # The sizes of the inputs. They are small enough for every index type to hold them.
@@ -51,18 +66,109 @@ const GROUPS = [[1, 4], [2], [3, 5, 6, EMPTY_COLUMN], Int[]]
 const ROWS_PERMUTATION = shuffle(MersenneTwister(3), 1:N_ROWS)
 const COLUMNS_PERMUTATION = shuffle(MersenneTwister(4), 1:N_COLUMNS)
 
-# The inputs of the variant whose sparse indices are of the `index_type`. Every variant holds the same values.
-function workload_inputs(index_type::Type{<:Integer})::WorkloadInputs
-    matrix = sprand(MersenneTwister(1), Float32, N_ROWS, N_COLUMNS, 0.15)
-    matrix[:, EMPTY_COLUMN] .= 0
-    dropzeros!(matrix)
-    counts = SparseMatrixCSC{UInt32, Int64}(round.(matrix .* 20))
-    dropzeros!(counts)
+# The inputs of the `variant`. Every variant of an element type holds the same values.
+function workload_inputs(variant::WorkloadVariant)::WorkloadInputs
+    fractions = sprand(MersenneTwister(1), Float32, N_ROWS, N_COLUMNS, 0.15)
+    fractions[:, EMPTY_COLUMN] .= 0
+    dropzeros!(fractions)
+    counts = dropzeros!(round.(UInt32, fractions .* 20))
+    matrix = variant_values(variant.element_type, fractions, counts)
     return WorkloadInputs(
-        SparseMatrixCSC{Float32, index_type}(matrix),
-        SparseMatrixCSC{UInt32, index_type}(counts),
-        SparseVector{Float32, index_type}(matrix[:, 3]),
+        variant_array(variant, matrix),
+        variant_array(variant, counts),
+        variant_array(variant, matrix[:, 3]),
     )
+end
+
+# The values of the `element_type`: the `fractions` for a float, the `counts` above 10 for `Bool`, and otherwise the
+# `counts`.
+function variant_values(
+    element_type::Type,
+    fractions::SparseMatrixCSC{Float32},
+    counts::SparseMatrixCSC{UInt32},
+)::SparseMatrixCSC
+    if element_type <: AbstractFloat
+        return element_type.(fractions)
+    elseif element_type === Bool
+        return dropzeros!(counts .> 10)
+    else
+        return element_type.(counts)
+    end
+end
+
+# The `array` in the layout and the wrapper of the `variant`.
+function variant_array(variant::WorkloadVariant, array::AbstractArray)::AbstractArray
+    if variant.index_type === nothing
+        laid_out = Array(array)
+    elseif array isa AbstractMatrix
+        laid_out = SparseMatrixCSC{eltype(array), variant.index_type}(array)
+    else
+        laid_out = SparseVector{eltype(array), variant.index_type}(array)
+    end
+    if variant.wrapper == PlainWrapper
+        return laid_out
+    elseif variant.wrapper == ReadOnlyWrapper
+        return read_only_array(laid_out)
+    else
+        @assert variant.wrapper == NamedWrapper
+        if laid_out isa AbstractMatrix
+            return NamedArray(
+                read_only_array(laid_out),
+                (names_dictionary("R", size(laid_out, 1)), names_dictionary("C", size(laid_out, 2))),
+                ("rows", "columns"),
+            )
+        else
+            return NamedArray(read_only_array(laid_out), (names_dictionary("R", length(laid_out)),), ("rows",))
+        end
+    end
+end
+
+# The names of the `n_entries` of an axis, each the `prefix` and its index, by their indices, as `DataAxesFormats`
+# builds them.
+function names_dictionary(prefix::AbstractString, n_entries::Integer)::OrderedDict{AbstractString, UInt32}
+    return OrderedDict{AbstractString, UInt32}("$(prefix)$(index)" => index for index in 1:n_entries)
+end
+
+# The name of the `variant`: its element type, its index type or `dense`, and its wrapper, joined by `.`.
+function variant_name(variant::WorkloadVariant)::String
+    layout = variant.index_type === nothing ? "dense" : string(variant.index_type)
+    if variant.wrapper == PlainWrapper
+        wrapper = "plain"
+    elseif variant.wrapper == ReadOnlyWrapper
+        wrapper = "read_only"
+    else
+        @assert variant.wrapper == NamedWrapper
+        wrapper = "named"
+    end
+    return "$(variant.element_type).$(layout).$(wrapper)"
+end
+
+# The workload's element types, those that real data has.
+const WORKLOAD_ELEMENT_TYPES = (Bool, UInt32, UInt64, Float32, Float64)
+
+# The workload's sparse index types: `Int64` from SparseArrays, `Int32` from AnnData, and those `indtype_for_size`
+# picks.
+const WORKLOAD_INDEX_TYPES = (Int64, Int32, UInt16, UInt32, UInt64)
+
+# The variants of each of the `element_types` with each of the `wrappers`: dense if `is_dense`, and sparse with each of
+# the workload's index types if `is_sparse`.
+function workload_variants(;
+    element_types::Tuple = WORKLOAD_ELEMENT_TYPES,
+    wrappers::Tuple,
+    is_dense::Bool,
+    is_sparse::Bool,
+)::Vector{WorkloadVariant}
+    index_types = Any[]
+    if is_dense
+        push!(index_types, nothing)
+    end
+    if is_sparse
+        append!(index_types, WORKLOAD_INDEX_TYPES)
+    end
+    return WorkloadVariant[
+        WorkloadVariant(element_type, index_type, wrapper) for element_type in element_types for
+        index_type in index_types for wrapper in wrappers
+    ]
 end
 
 # The sum of each column of the `matrix`, read by a parallel loop over its columns.
@@ -92,6 +198,20 @@ function gathered_values(gather!::Function)::Vector{Float32}
     return destination
 end
 
+# The columns of the `matrix` copied by `copy_columns!` into a new dense matrix.
+function copied_columns(matrix::AbstractMatrix{T})::Matrix{T} where {T}
+    destination = zeros(T, size(matrix))
+    Core.invokelatest(copy_columns!, destination, matrix)
+    return destination
+end
+
+# The `matrix` relaid out by `relayout!` into a plain matrix of its flipped layout, as a format writes a relayout.
+function relaid_out(matrix::AbstractMatrix)::AbstractMatrix
+    destination = flipped(plain_array(matrix))
+    Core.invokelatest(relayout!, flip(destination), matrix)
+    return destination
+end
+
 # The `vector` written to a new memory-mapped file, synced in the background, read back after the sync.
 function synced_vector(vector::AbstractVector{Float32})::Vector{Float32}
     return mktempdir() do directory
@@ -110,58 +230,254 @@ end
 const WORKLOAD_CASES = WorkloadCase[
     # Distributed's `__init__` starts a background task, whose closure compiles when the task first runs. Sleeping lets
     # it run while the package is precompiled, so its compiled code is in this package's cache.
-    WorkloadCase("distributed_gc_task", _ -> sleep(0.1), DataType[Int64]),
-    WorkloadCase("sync_in_background", inputs -> synced_vector(inputs.vector), DataType[Int64]),
-    WorkloadCase("downsample.columns", inputs -> downsample(inputs.counts, 10; dims = 1, rng = Xoshiro(7)), DataType[]),
-    WorkloadCase("downsample.rows", inputs -> downsample(inputs.counts, 10; dims = 2, rng = Xoshiro(7)), DataType[]),
-    WorkloadCase("downsample.vector", inputs -> downsample(inputs.counts[:, 3], 10; rng = Xoshiro(7)), DataType[]),
-    WorkloadCase("round_counts", inputs -> round_counts(inputs.vector .* 3.3f0; rng = Xoshiro(7)), DataType[]),
-    WorkloadCase("bestify", inputs -> bestify(inputs.matrix), DataType[]),
-    WorkloadCase("copy_array", inputs -> copy_array(inputs.matrix), DataType[]),
-    WorkloadCase("copy_array.eltype", inputs -> copy_array(inputs.matrix; eltype = Float64), DataType[]),
-    WorkloadCase("copy_array.vector", inputs -> copy_array(inputs.vector), DataType[]),
-    WorkloadCase("densify", inputs -> densify(inputs.matrix), DataType[]),
-    WorkloadCase("densify.vector", inputs -> densify(inputs.vector), DataType[]),
-    WorkloadCase("sparsify", inputs -> sparsify(inputs.matrix), DataType[]),
-    WorkloadCase("sparse_matrix_csc", inputs -> sparse_matrix_csc(inputs.matrix), DataType[]),
-    WorkloadCase("sparse_matrix_csc.flip", inputs -> sparse_matrix_csc(flip(inputs.matrix)), DataType[]),
-    WorkloadCase("sparse_vector", inputs -> sparse_vector(inputs.vector), DataType[]),
+    WorkloadCase("distributed_gc_task", _ -> sleep(0.1), [WorkloadVariant(Float32, Int64, PlainWrapper)]),
+    WorkloadCase(
+        "sync_in_background",
+        inputs -> synced_vector(inputs.vector),
+        [WorkloadVariant(Float32, Int64, PlainWrapper)],
+    ),
+    WorkloadCase(
+        "downsample.columns",
+        inputs -> downsample(inputs.counts, 10; dims = 1, rng = Xoshiro(7)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "downsample.rows",
+        inputs -> downsample(inputs.counts, 10; dims = 2, rng = Xoshiro(7)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "downsample.vector",
+        inputs -> downsample(inputs.counts[:, 3], 10; rng = Xoshiro(7)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase("round_counts", inputs -> round_counts(inputs.vector .* 3.3f0; rng = Xoshiro(7)), WorkloadVariant[]),
+    WorkloadCase(
+        "bestify",
+        inputs -> Core.invokelatest(bestify, inputs.matrix),
+        vcat(
+            workload_variants(;
+                element_types = (Float32, UInt32, Bool),
+                wrappers = (PlainWrapper,),
+                is_dense = true,
+                is_sparse = false,
+            ),
+            workload_variants(;
+                element_types = (UInt32, UInt64),
+                wrappers = (ReadOnlyWrapper,),
+                is_dense = true,
+                is_sparse = false,
+            ),
+        ),
+    ),
+    WorkloadCase(
+        "bestify.keywords",
+        inputs -> Core.invokelatest(
+            bestify,
+            inputs.matrix;
+            min_sparse_saving_fraction = 0.25,
+            eltype = eltype(inputs.matrix),
+        ),
+        workload_variants(; wrappers = (NamedWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "bestify.vector",
+        inputs -> Core.invokelatest(bestify, inputs.vector),
+        workload_variants(;
+            element_types = (Float32, Bool),
+            wrappers = (PlainWrapper,),
+            is_dense = true,
+            is_sparse = false,
+        ),
+    ),
+    WorkloadCase(
+        "bestify.vector.keywords",
+        inputs -> Core.invokelatest(
+            bestify,
+            inputs.vector;
+            min_sparse_saving_fraction = 0.25,
+            eltype = eltype(inputs.vector),
+        ),
+        workload_variants(; wrappers = (NamedWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase("copy_array", inputs -> copy_array(inputs.matrix), WorkloadVariant[]),
+    WorkloadCase("copy_array.eltype", inputs -> copy_array(inputs.matrix; eltype = Float64), WorkloadVariant[]),
+    WorkloadCase(
+        "copy_array.vector",
+        inputs -> Core.invokelatest(copy_array, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "densify",
+        inputs -> Core.invokelatest(densify, inputs.matrix),
+        workload_variants(;
+            element_types = (Float32, UInt32, Bool),
+            wrappers = (PlainWrapper, ReadOnlyWrapper, NamedWrapper),
+            is_dense = false,
+            is_sparse = true,
+        ),
+    ),
+    WorkloadCase(
+        "densify.vector",
+        inputs -> Core.invokelatest(densify, inputs.vector),
+        workload_variants(;
+            element_types = (Float32, UInt32, Bool),
+            wrappers = (PlainWrapper, ReadOnlyWrapper, NamedWrapper),
+            is_dense = false,
+            is_sparse = true,
+        ),
+    ),
+    WorkloadCase(
+        "densify.eltype",
+        inputs -> Core.invokelatest(densify, inputs.matrix; eltype = eltype(inputs.matrix)),
+        workload_variants(;
+            element_types = (Float32, UInt32),
+            wrappers = (PlainWrapper,),
+            is_dense = false,
+            is_sparse = true,
+        ),
+    ),
+    WorkloadCase(
+        "plain_array",
+        inputs -> Core.invokelatest(plain_array, inputs.matrix),
+        vcat(
+            workload_variants(; wrappers = (ReadOnlyWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+            workload_variants(;
+                element_types = (Float32, UInt32),
+                wrappers = (PlainWrapper,),
+                is_dense = true,
+                is_sparse = false,
+            ),
+        ),
+    ),
+    WorkloadCase(
+        "plain_array.vector",
+        inputs -> Core.invokelatest(plain_array, inputs.vector),
+        vcat(
+            workload_variants(; wrappers = (ReadOnlyWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+            workload_variants(;
+                element_types = (Float32, UInt32),
+                wrappers = (PlainWrapper,),
+                is_dense = true,
+                is_sparse = false,
+            ),
+        ),
+    ),
+    WorkloadCase(
+        "read_only_array",
+        inputs -> Core.invokelatest(read_only_array, inputs.matrix),
+        workload_variants(; wrappers = (PlainWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "read_only_array.vector",
+        inputs -> Core.invokelatest(read_only_array, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase("sparsify", inputs -> sparsify(inputs.matrix), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_matrix_csc",
+        inputs -> Core.invokelatest(sparse_matrix_csc, inputs.matrix),
+        vcat(
+            workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = false, is_sparse = true),
+            workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+        ),
+    ),
+    WorkloadCase("sparse_matrix_csc.flip", inputs -> sparse_matrix_csc(flip(inputs.matrix)), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_vector",
+        inputs -> Core.invokelatest(sparse_vector, inputs.vector),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
     WorkloadCase(
         "sparse_mask_vector",
         inputs -> sparse_mask_vector(N_ROWS, SparseArrays.nonzeroinds(inputs.vector)),
-        DataType[],
+        WorkloadVariant[],
     ),
-    WorkloadCase("similar_array", inputs -> size(similar_array(inputs.matrix)), DataType[]),
+    WorkloadCase("similar_array", inputs -> size(similar_array(inputs.matrix)), WorkloadVariant[]),
     WorkloadCase(
         "embed_sparse_matrix_in_sparse_matrix",
-        inputs -> embed_sparse_matrix_in_sparse_matrix(
+        inputs -> Core.invokelatest(
+            embed_sparse_matrix_in_sparse_matrix,
             inputs.matrix;
             rows_indices = collect(1:2:(2 * N_ROWS)),
             n_rows = 2 * N_ROWS,
             columns_indices = collect(1:N_COLUMNS),
             n_columns = N_COLUMNS + 3,
         ),
-        DataType[],
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = false, is_sparse = true),
     ),
-    WorkloadCase("copy_columns!.dense", inputs -> let
-        destination = zeros(Float32, N_ROWS, N_COLUMNS)
-        copy_columns!(destination, inputs.matrix)
-        destination
-    end, DataType[]),
-    WorkloadCase("parallel_foreach_column", inputs -> column_sums(inputs.matrix), DataType[]),
-    WorkloadCase("parallel_foreach_column.rows", inputs -> column_sums(view(inputs.matrix, ROWS, :)), DataType[]),
+    WorkloadCase(
+        "embed_dense_matrix_in_sparse_matrix",
+        inputs -> Core.invokelatest(
+            embed_dense_matrix_in_sparse_matrix,
+            inputs.matrix;
+            rows_indices = collect(1:2:(2 * N_ROWS)),
+            n_rows = 2 * N_ROWS,
+            columns_indices = collect(1:N_COLUMNS),
+            n_columns = N_COLUMNS + 3,
+        ),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+    ),
+    WorkloadCase(
+        "copy_columns!.dense",
+        inputs -> copied_columns(inputs.matrix),
+        workload_variants(;
+            wrappers = (PlainWrapper, ReadOnlyWrapper, NamedWrapper),
+            is_dense = false,
+            is_sparse = true,
+        ),
+    ),
+    WorkloadCase("parallel_foreach_column", inputs -> column_sums(inputs.matrix), WorkloadVariant[]),
+    WorkloadCase(
+        "parallel_foreach_column.rows",
+        inputs -> column_sums(view(inputs.matrix, ROWS, :)),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "parallel_foreach_column.unsorted_rows",
         inputs -> column_sums(view(inputs.matrix, UNSORTED_ROWS, :)),
-        DataType[],
+        WorkloadVariant[],
     ),
-    WorkloadCase("parallel_foreach_column.columns", inputs -> column_sums(view(inputs.matrix, :, COLUMNS)), DataType[]),
-    WorkloadCase("parallel_foreach_column.flip", inputs -> column_sums(flip(inputs.matrix)), DataType[]),
-    WorkloadCase("parallel_foreach_column.transpose", inputs -> column_sums(transpose(inputs.matrix)), DataType[]),
-    WorkloadCase("flipped", inputs -> flipped(inputs.matrix), DataType[]),
-    WorkloadCase("flipped.view", inputs -> flipped(view(inputs.matrix, ROWS, COLUMNS)), DataType[]),
-    WorkloadCase("relayout", inputs -> relayout(inputs.matrix), DataType[]),
-    WorkloadCase("plain_array.view", inputs -> plain_array(view(inputs.matrix, ROWS, COLUMNS)), DataType[]),
+    WorkloadCase(
+        "parallel_foreach_column.columns",
+        inputs -> column_sums(view(inputs.matrix, :, COLUMNS)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase("parallel_foreach_column.flip", inputs -> column_sums(flip(inputs.matrix)), WorkloadVariant[]),
+    WorkloadCase(
+        "parallel_foreach_column.transpose",
+        inputs -> column_sums(transpose(inputs.matrix)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "flipped",
+        inputs -> Core.invokelatest(flipped, inputs.matrix),
+        vcat(
+            workload_variants(; wrappers = (ReadOnlyWrapper, NamedWrapper), is_dense = true, is_sparse = true),
+            workload_variants(;
+                element_types = (Float32,),
+                wrappers = (PlainWrapper,),
+                is_dense = true,
+                is_sparse = false,
+            ),
+        ),
+    ),
+    WorkloadCase(
+        "flip",
+        inputs -> Core.invokelatest(flip, inputs.matrix),
+        workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = true),
+    ),
+    WorkloadCase(
+        "relayout!",
+        inputs -> relaid_out(inputs.matrix),
+        vcat(
+            workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = false, is_sparse = true),
+            workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
+        ),
+    ),
+    WorkloadCase("flipped.view", inputs -> flipped(view(inputs.matrix, ROWS, COLUMNS)), WorkloadVariant[]),
+    WorkloadCase("relayout", inputs -> relayout(inputs.matrix), WorkloadVariant[]),
+    WorkloadCase("plain_array.view", inputs -> plain_array(view(inputs.matrix, ROWS, COLUMNS)), WorkloadVariant[]),
     WorkloadCase(
         "permute_sparse_matrix_rows!",
         inputs -> permuted_matrix(inputs.matrix) do destination_colptr, destination_rowval, destination_nzval
@@ -173,7 +489,7 @@ const WORKLOAD_CASES = WorkloadCase[
                 inverse_rows_permutation = invperm(ROWS_PERMUTATION),
             )
         end,
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "permute_sparse_matrix_columns!",
@@ -186,7 +502,7 @@ const WORKLOAD_CASES = WorkloadCase[
                 columns_permutation = COLUMNS_PERMUTATION,
             )
         end,
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "permute_sparse_matrix_both!",
@@ -200,7 +516,7 @@ const WORKLOAD_CASES = WorkloadCase[
                 columns_permutation = COLUMNS_PERMUTATION,
             )
         end,
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "permute_sparse_vector!",
@@ -215,33 +531,37 @@ const WORKLOAD_CASES = WorkloadCase[
             )
             (destination_nzind, destination_nzval)
         end,
-        DataType[],
+        WorkloadVariant[],
     ),
-    WorkloadCase("stored_values_at_rows", inputs -> collect(stored_values_at_rows(inputs.matrix, 3, ROWS)), DataType[]),
+    WorkloadCase(
+        "stored_values_at_rows",
+        inputs -> collect(stored_values_at_rows(inputs.matrix, 3, ROWS)),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "stored_values_at_rows.vector",
         inputs -> collect(stored_values_at_rows(inputs.vector, ROWS)),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column!",
         inputs -> gathered_values(destination -> gather_sparse_column!(destination, inputs.matrix, 3, ROWS)),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column!.vector",
         inputs -> gathered_values(destination -> gather_sparse_column!(destination, inputs.vector, ROWS)),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column_at_sorted_rows!",
         inputs -> gathered_values(
             destination -> gather_sparse_column_at_sorted_rows!(destination, inputs.matrix, 3, ROWS),
         ),
-        DataType[],
+        WorkloadVariant[],
     ),
-    WorkloadCase("gathered_rows", inputs -> gathered_rows(inputs.matrix, ROWS), DataType[]),
-    WorkloadCase("gathered_rows.unsorted", inputs -> gathered_rows(inputs.matrix, UNSORTED_ROWS), DataType[]),
+    WorkloadCase("gathered_rows", inputs -> gathered_rows(inputs.matrix, ROWS), WorkloadVariant[]),
+    WorkloadCase("gathered_rows.unsorted", inputs -> gathered_rows(inputs.matrix, UNSORTED_ROWS), WorkloadVariant[]),
     WorkloadCase(
         "sum_sparse_columns_per_group!",
         inputs -> let
@@ -249,47 +569,47 @@ const WORKLOAD_CASES = WorkloadCase[
             sum_sparse_columns_per_group!(destination, inputs.matrix, ROWS, GROUPS)
             destination
         end,
-        DataType[],
+        WorkloadVariant[],
     ),
-    WorkloadCase("sparse_median", inputs -> sparse_median(inputs.vector), DataType[]),
-    WorkloadCase("sparse_quantile", inputs -> sparse_quantile(inputs.vector, 0.3), DataType[]),
-    WorkloadCase("sparse_var.vector", inputs -> sparse_var(inputs.vector), DataType[]),
-    WorkloadCase("sparse_var.rows", inputs -> sparse_var(inputs.matrix; dims = Rows), DataType[]),
-    WorkloadCase("sparse_var.columns", inputs -> sparse_var(inputs.matrix; dims = Columns), DataType[]),
-    WorkloadCase("sparse_std.columns", inputs -> sparse_std(inputs.matrix; dims = Columns), DataType[]),
+    WorkloadCase("sparse_median", inputs -> sparse_median(inputs.vector), WorkloadVariant[]),
+    WorkloadCase("sparse_quantile", inputs -> sparse_quantile(inputs.vector, 0.3), WorkloadVariant[]),
+    WorkloadCase("sparse_var.vector", inputs -> sparse_var(inputs.vector), WorkloadVariant[]),
+    WorkloadCase("sparse_var.rows", inputs -> sparse_var(inputs.matrix; dims = Rows), WorkloadVariant[]),
+    WorkloadCase("sparse_var.columns", inputs -> sparse_var(inputs.matrix; dims = Columns), WorkloadVariant[]),
+    WorkloadCase("sparse_std.columns", inputs -> sparse_std(inputs.matrix; dims = Columns), WorkloadVariant[]),
     WorkloadCase(
         "auc_per_category",
         inputs -> auc_per_category(inputs.vector, [isodd(row) ? "odd" : "even" for row in 1:N_ROWS]),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_matrix_columns",
         inputs -> zero_cor_between_matrix_columns(inputs.matrix),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_matrices_columns",
         inputs -> zero_cor_between_matrices_columns(inputs.matrix, inputs.matrix[:, 1:5]),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_vector_and_matrix_columns",
         inputs -> zero_cor_between_vector_and_matrix_columns(inputs.vector, inputs.matrix),
-        DataType[],
+        WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_vectors",
         inputs -> zero_cor_between_vectors(inputs.vector, inputs.matrix[:, 4]),
-        DataType[],
+        WorkloadVariant[],
     ),
 ]
 
 # Run each case on each of its workload variants. This runs when the package is precompiled.
 function run_workload()::Nothing
-    inputs_per_index_type = Dict{DataType, WorkloadInputs}()
+    inputs_per_variant = Dict{WorkloadVariant, WorkloadInputs}()
     for workload_case in WORKLOAD_CASES
-        for index_type in workload_case.workload_index_types
-            inputs = get!(() -> workload_inputs(index_type), inputs_per_index_type, index_type)
+        for variant in workload_case.workload_variants
+            inputs = get!(() -> workload_inputs(variant), inputs_per_variant, variant)
             workload_case.call(inputs)
         end
     end
