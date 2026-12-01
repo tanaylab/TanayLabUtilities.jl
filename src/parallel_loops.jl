@@ -57,14 +57,15 @@ import SparseArrays.AbstractSparseMatrixCSC
 The number of threads that run tasks: those of the interactive and of the default thread pools, whose ids are
 `1:N_TASK_THREADS`. An array of per-thread data, indexed by `threadid()`, has this length. Julia also has threads that
 never run tasks (those of the garbage collector), so `maxthreadid()` is about twice as large. This is set when the
-package is loaded.
+package is loaded. While precompiling it is at least 2, so the workloads run the code that merges the workers' results.
 """
-N_TASK_THREADS::Int = 1
+N_TASK_THREADS::Int = ccall(:jl_generating_output, Cint, ()) == 1 ? 2 : 1
 
 function __init__()::Nothing
     global N_TASK_THREADS
-    N_TASK_THREADS = nthreads(:interactive) + nthreads(:default)
-    @assert sort!(vcat(Threads.threadpooltids(:interactive), Threads.threadpooltids(:default))) == 1:N_TASK_THREADS
+    n_task_threads = nthreads(:interactive) + nthreads(:default)
+    @assert sort!(vcat(Threads.threadpooltids(:interactive), Threads.threadpooltids(:default))) == 1:n_task_threads
+    N_TASK_THREADS = max(n_task_threads, ccall(:jl_generating_output, Cint, ()) == 1 ? 2 : 1)
     set_blas_threads_from_environment(ENV)
     return nothing
 end
