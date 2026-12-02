@@ -155,6 +155,15 @@ nested_test("memory_mappings") do
             release_written_files(written_path)
             @test held_stream(written_path) === nothing
         end
+
+        # A `BitArray` is written one byte per element, like a `Vector{Bool}`, not as its packed bits.
+        nested_test("bits") do
+            write_file_with_cached_pages(written_path, BitVector([true, false, true, true]))
+            wait_for_background_syncs()
+            @test read(written_path) == UInt8[1, 0, 1, 1]
+            release_written_files(written_path)
+            @test held_stream(written_path) === nothing
+        end
     end
 
     nested_test("released directory") do

@@ -283,7 +283,11 @@ end
 <code>body(index)
 </code> for each. This efficiently skips 64-bit chunks so is reasonably efficient for sparse bit vectors. It also does this with no allocations (unlike using 
 <code>findall
-</code>).
+</code>). A 
+<code>continue
+</code> in the body moves to the next index, and a 
+<code>break
+</code> ends the iteration.
 </p>
 </div>
 </section>

@@ -281,7 +281,8 @@ end
 """
     write_file_with_cached_pages(path::AbstractString, array::AbstractArray)::Nothing
 
-Write the elements of the `array` to a new file at the `path`, replacing any existing one. The written pages stay in
+Write the elements of the `array` to a new file at the `path`, replacing any existing one. A `BitArray` is written one
+byte per element, like a `Vector{Bool}`. The written pages stay in
 the page cache, so mapping the file later in this process doesn't read them back from a network server. For this, the
 file's descriptor is held open until [`release_written_files`](@ref) or the process exits. The data is sent to the
 server in the background, as by [`sync_in_background`](@ref).
@@ -295,8 +296,13 @@ function write_file_with_cached_pages(path::AbstractString, array::AbstractArray
             # Mapping the file after writing it would read it all back from the server.
             base = map_file_with_small_pages(io, n_bytes, 0, mapping_protection(io), nothing)
             try
-                write(io, array)
-                flush(io)
+                if array isa BitArray
+                    # `write` would write the packed bits. The elements are copied one byte each into the mapping.
+                    copyto!(unsafe_wrap(Array, Ptr{Bool}(base), length(array)), array)
+                else
+                    write(io, array)
+                    flush(io)
+                end
             finally
                 ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), base, Csize_t(n_bytes))
             end

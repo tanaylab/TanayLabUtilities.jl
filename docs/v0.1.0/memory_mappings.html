@@ -394,7 +394,11 @@ mmap_with_small_pages(
 <code>array
 </code> to a new file at the 
 <code>path
-</code>, replacing any existing one. The written pages stay in the page cache, so mapping the file later in this process doesn&#39;t read them back from a network server. For this, the file&#39;s descriptor is held open until 
+</code>, replacing any existing one. A 
+<code>BitArray
+</code> is written one byte per element, like a 
+<code>Vector{Bool}
+</code>. The written pages stay in the page cache, so mapping the file later in this process doesn&#39;t read them back from a network server. For this, the file&#39;s descriptor is held open until 
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.release_written_files">
 <code>release_written_files
 </code>
