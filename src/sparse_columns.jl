@@ -43,9 +43,9 @@ import SparseArrays.SparseVectorUnion
     )
 
 Iterate on the stored values of one column of a sparse `matrix`, or of a sparse `column` (a `SparseVector`, or a view
-of a column of a `SparseMatrixCSC`), in some of its rows. The wanted `row_indices` must be sorted in increasing order,
-with no repetitions. This yields `(position, value)` for each wanted row that has a stored value, where `position` is
-the index of the row in `row_indices`. Wanted rows that have no stored value (that is, are zero) are skipped.
+of a column of a `SparseMatrixCSC`), in some of its rows. The wanted `row_indices` must be sorted, and may repeat. This
+yields `(position, value)` for each wanted row that has a stored value, where `position` is the index of the row in
+`row_indices`. Wanted rows that have no stored value (that is, are zero) are skipped.
 
 ```jldoctest
 using SparseArrays
@@ -56,6 +56,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 @assert collect(stored_values_at_rows(matrix, 1, [1, 3, 4])) == [(2, 3)]
 @assert collect(stored_values_at_rows(matrix, 2, [1, 3, 4])) == [(1, 1), (2, 4), (3, 5)]
 @assert collect(stored_values_at_rows(view(matrix, :, 2), [1, 3, 4])) == [(1, 1), (2, 4), (3, 5)]
+@assert collect(stored_values_at_rows(matrix, 2, [1, 1, 4])) == [(1, 1), (2, 1), (3, 5)]
 
 # output
 
@@ -66,17 +67,17 @@ function stored_values_at_rows(
     column_index::Integer,
     row_indices::AbstractVector{<:Integer},
 )::StoredValuesAtRows
-    @assert issorted(row_indices; lt = <=) "row indices are not strictly increasing"
+    @assert issorted(row_indices) "row indices are not sorted"
     return stored_values_at_sorted_rows(matrix, column_index, row_indices)
 end
 
 function stored_values_at_rows(column::SparseVectorUnion, row_indices::AbstractVector{<:Integer})::StoredValuesAtRows
-    @assert issorted(row_indices; lt = <=) "row indices are not strictly increasing"
+    @assert issorted(row_indices) "row indices are not sorted"
     return stored_values_at_sorted_rows(column, row_indices)
 end
 
-# Like `stored_values_at_rows`, for a caller that checked once that the `row_indices` are strictly increasing. Checking
-# them for each column would read all of them for each column.
+# Like `stored_values_at_rows`, for a caller that checked once that the `row_indices` are sorted. Checking them for each
+# column would read all of them for each column.
 function stored_values_at_sorted_rows(
     matrix::SparseMatrixCSC,
     column_index::Integer,
@@ -127,7 +128,8 @@ function Base.iterate(
         end
         stored_row_index = row_index_per_stored[stored_index]
         if stored_row_index == row_index
-            return ((position, iterator.value_per_stored[stored_index]), (position + 1, stored_index + 1))
+            # The stored index stays, so a repeated wanted row matches the same stored value.
+            return ((position, iterator.value_per_stored[stored_index]), (position + 1, stored_index))
         end
         position = first_index_at_or_after(row_indices, position, n_wanted, stored_row_index)
     end
@@ -171,9 +173,8 @@ end
     )::Bool
 
 Gather the values of one column of a sparse `matrix`, or of a sparse `column`, in some of its rows, into a dense
-`destination`. The wanted `row_indices` must be sorted in increasing order, with no repetitions. The value of each
-wanted row is placed in the `destination` at the row's position in `row_indices`. Returns whether any of the gathered
-values is non-zero.
+`destination`. The wanted `row_indices` must be sorted, and may repeat. The value of each wanted row is placed in the
+`destination` at the row's position in `row_indices`. Returns whether any of the gathered values is non-zero.
 
 ```jldoctest
 using SparseArrays
@@ -227,9 +228,8 @@ end
         row_indices::AbstractVector{<:Integer},
     )::Bool
 
-Like [`gather_sparse_column!`](@ref), but doesn't check that the `row_indices` are sorted in increasing order, with no
-repetitions. The check reads all of them. A caller that gathers many columns at the same rows checks them once, and
-then calls this for each column.
+Like [`gather_sparse_column!`](@ref), but doesn't check that the `row_indices` are sorted. The check reads all of them.
+A caller that gathers many columns at the same rows checks them once, and then calls this for each column.
 
 ```jldoctest
 using SparseArrays
@@ -237,7 +237,7 @@ using TanayLabUtilities.SparseColumns
 
 matrix = sparse([0 1; 2 0; 3 4])
 row_indices = [2, 3]
-@assert issorted(row_indices; lt = <=)
+@assert issorted(row_indices)
 destination = Vector{Int}(undef, 2)
 
 @assert gather_sparse_column_at_sorted_rows!(destination, matrix, 1, row_indices)
@@ -286,8 +286,8 @@ The values of a column-major `matrix` in some of its rows, as a new column-major
 is. The result is the same as `matrix[row_indices, :]`. For a sparse `matrix`, that visits every stored value of every
 column, on one thread. Here, the columns are read in parallel, once each, using
 [`parallel_foreach_column_wo_rng`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng). So a lazy
-`matrix` is read one column at a time. The `row_indices` must have no repetitions. If they aren't sorted in increasing
-order, the stored values of each sparse column are reordered as they are gathered.
+`matrix` is read one column at a time. The `row_indices` may repeat. If they aren't sorted, the stored values of each
+sparse column are reordered as they are gathered.
 
 ```jldoctest
 using SparseArrays
@@ -297,6 +297,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 
 @assert gathered_rows(matrix, [1, 3, 4]) == [0 1; 3 4; 0 5]
 @assert gathered_rows(matrix, [4, 2]) == [0 5; 2 0]
+@assert gathered_rows(matrix, [3, 1, 3]) == [3 4; 0 1; 3 4]
 @assert gathered_rows(Matrix(matrix), [4, 2]) == [0 5; 2 0]
 
 # output
@@ -311,7 +312,7 @@ function gathered_rows(matrix::AbstractMatrix, row_indices::AbstractVector{<:Int
             return nothing
         end
         return output
-    elseif issorted(row_indices; lt = <=)
+    elseif issorted(row_indices)
         return gathered_sorted_rows(matrix, row_indices, nothing)
     else
         order = sortperm(row_indices)
@@ -447,8 +448,8 @@ end
     )::Nothing
 
 Add the sums of groups of columns of a sparse `matrix`, in some of its rows, into a dense `destination`. The wanted
-`row_indices` must be sorted in increasing order, with no repetitions. The `destination` has a row per group and a
-column per position in `row_indices`. The value of each wanted row in each group is the sum of the row's values in the
+`row_indices` must be sorted, and may repeat. The `destination` has a row per group and a column per position in
+`row_indices`. The value of each wanted row in each group is the sum of the row's values in the
 group's `column_indices_per_group`. This is added to the `destination`, which isn't cleared first.
 
 ```jldoctest
@@ -472,7 +473,7 @@ function sum_sparse_columns_per_group!(
     column_indices_per_group::AbstractVector{<:AbstractVector{<:Integer}},
 )::Nothing
     @assert size(destination) == (length(column_indices_per_group), length(row_indices))
-    @assert issorted(row_indices; lt = <=) "row indices are not strictly increasing"
+    @assert issorted(row_indices) "row indices are not sorted"
     for (group_index, column_indices) in enumerate(column_indices_per_group)
         for column_index in column_indices
             for (position, value) in stored_values_at_sorted_rows(matrix, column_index, row_indices)

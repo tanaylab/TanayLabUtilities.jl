@@ -2,7 +2,8 @@ nested_test("sparse_columns") do
     matrix = sprand(Random.MersenneTwister(1), 200, 7, 0.3)
     matrix[:, 7] .= 0
     dropzeros!(matrix)
-    row_indices_per_case = (Int[], [17], [3, 8, 12, 17, 150], collect(1:2:200), collect(1:200))
+    row_indices_per_case =
+        (Int[], [17], [3, 8, 12, 17, 150], [3, 3, 8, 17, 17, 17, 150], collect(1:2:200), collect(1:200))
 
     nested_test("stored_values_at_rows") do
         for indexed_matrix in (matrix, SparseMatrixCSC{Float64, UInt64}(matrix))
@@ -16,9 +17,8 @@ nested_test("sparse_columns") do
                 @test collect(stored_values_at_rows(indexed_matrix[:, column_index], row_indices)) == expected
             end
         end
-        @test_throws "row indices are not strictly increasing" stored_values_at_rows(matrix, 1, [3, 2])
-        @test_throws "row indices are not strictly increasing" stored_values_at_rows(matrix, 1, [3, 3])
-        @test_throws "row indices are not strictly increasing" stored_values_at_rows(matrix[:, 1], [3, 2])
+        @test_throws "row indices are not sorted" stored_values_at_rows(matrix, 1, [3, 2])
+        @test_throws "row indices are not sorted" stored_values_at_rows(matrix[:, 1], [3, 2])
         @test eltype(stored_values_at_rows(matrix, 1, [1])) == Tuple{Int, eltype(matrix)}
     end
 
@@ -47,7 +47,7 @@ nested_test("sparse_columns") do
         dense = Matrix(matrix)
         spaced = zeros(400, 7)
         spaced[1:2:400, :] .= dense
-        for row_indices in (row_indices_per_case..., [150, 3, 17, 8])
+        for row_indices in (row_indices_per_case..., [150, 3, 17, 8], [150, 3, 17, 3, 8, 150])
             result = gathered_rows(matrix, row_indices)
             @test result isa SparseMatrixCSC
             @test result == matrix[row_indices, :]
@@ -89,7 +89,7 @@ nested_test("sparse_columns") do
             sum_sparse_columns_per_group!(destination, matrix, row_indices, column_indices_per_group)
             for (group_index, column_indices) in enumerate(column_indices_per_group)
                 for (position, row_index) in enumerate(row_indices)
-                    @test destination[group_index, position] ≈ 1.0 + sum(matrix[row_index, column_indices])
+                    @test isapprox(destination[group_index, position], 1.0 + sum(matrix[row_index, column_indices]))
                 end
             end
         end

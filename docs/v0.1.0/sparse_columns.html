@@ -326,7 +326,7 @@ stored_values_at_rows(
 <code>SparseMatrixCSC
 </code>), in some of its rows. The wanted 
 <code>row_indices
-</code> must be sorted in increasing order, with no repetitions. This yields 
+</code> must be sorted, and may repeat. This yields 
 <code>(position, value)
 </code> for each wanted row that has a stored value, where 
 <code>position
@@ -343,6 +343,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 @assert collect(stored_values_at_rows(matrix, 1, [1, 3, 4])) == [(2, 3)]
 @assert collect(stored_values_at_rows(matrix, 2, [1, 3, 4])) == [(1, 1), (2, 4), (3, 5)]
 @assert collect(stored_values_at_rows(view(matrix, :, 2), [1, 3, 4])) == [(1, 1), (2, 4), (3, 5)]
+@assert collect(stored_values_at_rows(matrix, 2, [1, 1, 4])) == [(1, 1), (2, 1), (3, 5)]
 
 # output
 
@@ -387,7 +388,7 @@ gather_sparse_column!(
 <code>destination
 </code>. The wanted 
 <code>row_indices
-</code> must be sorted in increasing order, with no repetitions. The value of each wanted row is placed in the 
+</code> must be sorted, and may repeat. The value of each wanted row is placed in the 
 <code>destination
 </code> at the row&#39;s position in 
 <code>row_indices
@@ -451,7 +452,7 @@ gather_sparse_column_at_sorted_rows!(
 </code>
 </a>, but doesn&#39;t check that the 
 <code>row_indices
-</code> are sorted in increasing order, with no repetitions. The check reads all of them. A caller that gathers many columns at the same rows checks them once, and then calls this for each column.
+</code> are sorted. The check reads all of them. A caller that gathers many columns at the same rows checks them once, and then calls this for each column.
 </p>
 <pre>
 <code class="language-julia hljs">using SparseArrays
@@ -459,7 +460,7 @@ using TanayLabUtilities.SparseColumns
 
 matrix = sparse([0 1; 2 0; 3 4])
 row_indices = [2, 3]
-@assert issorted(row_indices; lt = &lt;=)
+@assert issorted(row_indices)
 destination = Vector{Int}(undef, 2)
 
 @assert gather_sparse_column_at_sorted_rows!(destination, matrix, 1, row_indices)
@@ -508,7 +509,7 @@ destination = Vector{Int}(undef, 2)
 <code>matrix
 </code> is read one column at a time. The 
 <code>row_indices
-</code> must have no repetitions. If they aren&#39;t sorted in increasing order, the stored values of each sparse column are reordered as they are gathered.
+</code> may repeat. If they aren&#39;t sorted, the stored values of each sparse column are reordered as they are gathered.
 </p>
 <pre>
 <code class="language-julia hljs">using SparseArrays
@@ -518,6 +519,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 
 @assert gathered_rows(matrix, [1, 3, 4]) == [0 1; 3 4; 0 5]
 @assert gathered_rows(matrix, [4, 2]) == [0 5; 2 0]
+@assert gathered_rows(matrix, [3, 1, 3]) == [3 4; 0 1; 3 4]
 @assert gathered_rows(Matrix(matrix), [4, 2]) == [0 5; 2 0]
 
 # output
@@ -555,7 +557,7 @@ matrix = sparse([0 1; 2 0; 3 4; 0 5])
 <code>destination
 </code>. The wanted 
 <code>row_indices
-</code> must be sorted in increasing order, with no repetitions. The 
+</code> must be sorted, and may repeat. The 
 <code>destination
 </code> has a row per group and a column per position in 
 <code>row_indices
