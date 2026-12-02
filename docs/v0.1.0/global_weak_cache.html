@@ -293,7 +293,11 @@
 <code>path
 </code> has been replaced (for example, by 
 <code>rm
-</code> followed by re-creation). The inode is read without syncing with a network file server, so a lookup doesn&#39;t wait for the file&#39;s dirty pages to be written. By default, the 
+</code> followed by re-creation). The inode is recorded after the 
+<code>getter
+</code> runs, so a 
+<code>getter
+</code> which creates the file gets its object reused by the next call. The inode is read without syncing with a network file server, so a lookup doesn&#39;t wait for the file&#39;s dirty pages to be written. By default, the 
 <code>mtime
 </code> of the file is 
 <strong>not

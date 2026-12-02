@@ -20,4 +20,16 @@ nested_test("global_weak_cache") do
             return [2]
         end == [2]
     end
+
+    # A getter which creates the file is reused, though the file did not exist before it ran.
+    nested_test("created file") do
+        created_path = path * ".created"
+        created = get_through_global_weak_cache(created_path, :test) do _
+            write(created_path, "created")
+            return [3]
+        end
+        @test get_through_global_weak_cache(created_path, :test) do _
+            return [4]
+        end === created
+    end
 end

@@ -18,10 +18,11 @@ Get some object associated with a `path` and identified by the `key` from the gl
 the `getter` to obtain it (and cache it for future reference). As a convenience, the `getter` is passed the `path` and
 `key`. If `purge` is set, then any existing value is ignored and is replaced by the result of the `getter`. The file's
 inode is always compared, so a cached entry is invalidated if the file at `path` has been replaced (for example, by `rm`
-followed by re-creation). The inode is read without syncing with a network file server, so a lookup doesn't wait for the
-file's dirty pages to be written. By default, the `mtime` of the file is **not** checked: callers are assumed to be the
-sole writers of the file, and their own writes (which bump the `mtime`) must not throw away a cached object that is
-still in use. If the caller instead wants to treat external `mtime` changes as invalidation (for example, because the
+followed by re-creation). The inode is recorded after the `getter` runs, so a `getter` which creates the file gets its
+object reused by the next call. The inode is read without syncing with a network file server, so a lookup doesn't wait
+for the file's dirty pages to be written. By default, the `mtime` of the file is **not** checked: callers are assumed to
+be the sole writers of the file, and their own writes (which bump the `mtime`) must not throw away a cached object that
+is still in use. If the caller instead wants to treat external `mtime` changes as invalidation (for example, because the
 file may be rewritten by an unrelated process), set `check_mtime = true`.
 
 There's a singleton `GLOBAL_CACHE` and all accesses are protected by a single `GLOBAL_LOCK`, so while this is
@@ -89,6 +90,9 @@ function get_through_global_weak_cache(
         if is_invalid
             @debug "Get $(key) for $(path)"
             value = getter(key)
+            # The getter may have created the file.
+            current_inode = file_inode(path)
+            current_mtime = check_mtime ? stat(path).mtime : 0.0
         else
             @debug "Reuse $(key) for $(path)"
             value = cached_value
