@@ -756,8 +756,9 @@ function compute_sparse_quantile_of_flat_matrix(
     next_position = Threads.Atomic{Int}(1)
     parallel_foreach_column_wo_rng(columns_matrix; name = "sparse_quantile") do _, _, column
         values = stored_column_values(column)
-        first_position = Threads.atomic_add!(next_position, length(values))
-        @views values_buffer[first_position:(first_position + length(values) - 1)] .= values
+        n_values = Int(length(values))
+        first_position = Threads.atomic_add!(next_position, n_values)
+        @views values_buffer[first_position:(first_position + n_values - 1)] .= values
         return nothing
     end
     @assert next_position[] == n_stored + 1

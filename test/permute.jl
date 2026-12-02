@@ -140,4 +140,33 @@ nested_test("permute") do
         permute_dense_matrix_both!(; destination, source, rows_permutation, columns_permutation)
         @test destination == source[rows_permutation, columns_permutation]
     end
+
+    # A sparse vector with `UInt64` indices has a `UInt64` length.
+    nested_test("progress by a UInt64 length") do
+        vector_source = SparseVector{Float64, UInt64}(5, UInt64[1, 3, 5], [10.0, 30.0, 50.0])
+        reversed_permutation = [5, 4, 3, 2, 1]
+
+        nested_test("dense") do
+            destination = zeros(5)
+            progress = Progress(5)
+            permute_vector!(; destination, source = vector_source, permutation = reversed_permutation, progress)
+            @test destination == [50.0, 0.0, 30.0, 0.0, 10.0]
+            @test progress.counter == 5
+        end
+
+        nested_test("sparse") do
+            destination_nzind = Vector{UInt64}(undef, 3)
+            destination_nzval = Vector{Float64}(undef, 3)
+            progress = Progress(5)
+            permute_sparse_vector!(;
+                destination_nzind,
+                destination_nzval,
+                source = vector_source,
+                inverse_permutation = reversed_permutation,
+                progress,
+            )
+            @test SparseVector(5, destination_nzind, destination_nzval) == [50.0, 0.0, 30.0, 0.0, 10.0]
+            @test progress.counter == 5
+        end
+    end
 end

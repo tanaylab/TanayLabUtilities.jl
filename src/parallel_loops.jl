@@ -846,9 +846,10 @@ function parallel_loop_wo_rng(
     # The closures below see the progress through a `Ref` of a single type. So their types, and the threaded code
     # compiled for them, are the same with or without a progress.
     progress_ref = Ref{Maybe{AbstractProgress}}(loop_progress)
+    n_indices = Int(length(indices))
 
     # A negative count marks the whole of a parallel loop, top-level or nested, so flame timing scales its iterations.
-    flame_timed(loop_name; iterations = loop_policy == :serial ? length(indices) : -length(indices)) do
+    flame_timed(loop_name; iterations = loop_policy == :serial ? n_indices : -n_indices) do
         try
             started_progress = progress_ref[]
             if started_progress !== nothing
@@ -870,7 +871,7 @@ function parallel_loop_wo_rng(
                 elseif progress_chunk === nothing
                     next!(advanced_progress)
                 elseif position % progress_chunk == 0
-                    next!(advanced_progress; step = progress_chunk)
+                    next!(advanced_progress; step = Int(progress_chunk))
                 end
                 return nothing
             end
@@ -958,8 +959,8 @@ function parallel_loop_wo_rng(
         end
     end
 
-    if loop_progress !== nothing && progress_chunk !== nothing && length(indices) % progress_chunk > 0
-        next!(loop_progress; step = length(indices) % progress_chunk)
+    if loop_progress !== nothing && progress_chunk !== nothing && n_indices % progress_chunk > 0
+        next!(loop_progress; step = Int(n_indices % progress_chunk))
     end
 
     @assert global_rng_state() == caller_rng_state "the loop: $(loop_name) changed the caller's random generator"
@@ -1768,7 +1769,7 @@ function parallel_reduce_columns(
     @assert (reset_state === nothing) == (state_length === nothing)
     n_state_values = something(state_length, 1)
     @assert n_state_values >= 1
-    n_columns = length(columns)
+    n_columns = Int(length(columns))
     n_leaf_columns = n_columns_per_leaf(matrix, n_columns, n_state_values)
     n_leaves = cld(n_columns, n_leaf_columns)
     if n_leaves == 0
@@ -1860,7 +1861,7 @@ function reduce_leaves!(
     name::AbstractString,
     progress::Maybe{AbstractProgress},
 )::Nothing where {S}
-    n_columns = length(columns)
+    n_columns = Int(length(columns))
     n_batch_leaves = length(leaf_indices)
     parallel_loop_wo_rng(1:n_batch_leaves; name) do batch_position
         leaf_index = leaf_indices[batch_position]
@@ -1995,7 +1996,7 @@ function foreach_column_through_readers(
     progress::Maybe{AbstractProgress},
     progress_chunk::Maybe{Integer},
 )::Nothing
-    n_columns = length(columns)
+    n_columns = Int(length(columns))
     parallel_loop_wo_rng(1:n_columns; name, policy, nesting, nested, progress, progress_chunk) do position
         column_index = columns[position]
         column_reader = column_reader_per_worker[current_worker_id(position, n_columns)]

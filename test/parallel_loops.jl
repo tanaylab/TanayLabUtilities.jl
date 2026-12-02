@@ -301,6 +301,15 @@ nested_test("parallel_loops") do
         @test progress.counter == n_items
     end
 
+    nested_test("progress_chunk of indices with a UInt64 length") do
+        n_items = 25
+        progress = Progress(n_items)
+        parallel_loop_wo_rng(UInt64(1):UInt64(n_items); policy = :serial, progress, progress_chunk = UInt32(10)) do _
+            return nothing
+        end
+        @test progress.counter == n_items
+    end
+
     nested_test("random generators") do
         policies = (:serial, :static, :greedy_sticky, :greedy, :dynamic)
 
@@ -574,6 +583,17 @@ nested_test("parallel_loops") do
                 return nothing
             end
             @test all(is_view_per_column)
+        end
+
+        nested_test("columns with a UInt64 length") do
+            sums = zeros(5)
+            progress = Progress(5)
+            parallel_foreach_column_wo_rng(values; columns = UInt64(1):UInt64(5), progress) do _, column_index, column
+                sums[column_index] = sum(column)
+                return nothing
+            end
+            @test sums == expected_sums
+            @test progress.counter == 5
         end
 
         nested_test("sparse columns are views of the storage") do
@@ -1006,6 +1026,21 @@ nested_test("parallel_loops") do
                 new_state = () -> Float32(0),
                 progress,
             )
+            @test progress.counter == n_columns
+        end
+
+        nested_test("columns with a UInt64 length") do
+            n_columns = size(dense_values, 2)
+            progress = Progress(n_columns)
+            total = parallel_reduce_columns(
+                (total, _, column) -> total + sum(column),
+                (total, other_total, _) -> total + other_total,
+                dense_values;
+                new_state = () -> Float32(0),
+                columns = UInt64(1):UInt64(n_columns),
+                progress,
+            )
+            @test isapprox(total, sum(Float64.(dense_values)); rtol = 1e-4)
             @test progress.counter == n_columns
         end
     end

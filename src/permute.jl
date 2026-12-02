@@ -63,7 +63,7 @@ function permute_vector!(;
         destination[destination_index] = source[permutation[destination_index]]
     end
     if progress !== nothing
-        next!(progress; step = source_length)  # UNTESTED
+        next!(progress; step = Int(source_length))
     end
     return nothing
 end
@@ -168,7 +168,7 @@ function permute_sparse_vector_buffers!(;
     end
 
     if progress !== nothing
-        next!(progress; step = source_length)  # UNTESTED
+        next!(progress; step = Int(source_length))
     end
     return nothing
 end

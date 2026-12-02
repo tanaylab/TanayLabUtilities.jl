@@ -233,6 +233,10 @@ nested_test("sparse_statistics") do
         end
         @test sparse_var(row_major_sparse_matrix) ≈ var(flat_dense)
         @test sparse_std(row_major_sparse_matrix) ≈ std(flat_dense)
+
+        uint64_sparse_matrix = SparseMatrixCSC{Float64, UInt64}(sparse_matrix)
+        @test isapprox(sparse_median(uint64_sparse_matrix), median(flat_dense))
+        @test isapprox(sparse_quantile(uint64_sparse_matrix, 0.75), quantile(flat_dense, 0.75))
     end
 
     nested_test("errors on invalid p and dims") do
