@@ -375,7 +375,11 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>X
 </code> and 
 <code>k
-</code> clusters. Only the part of them that fits these sizes is used.
+</code> clusters. Only the part of them that fits these sizes is used. With 
+<code>buffers
+</code>, 
+<code>X
+</code> must be dense and column-major.
 </p>
 </div>
 </section>
@@ -435,7 +439,11 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>X
 </code> and the clusters of 
 <code>centers
-</code>. Only the part of them that fits these sizes is used.
+</code>. Only the part of them that fits these sizes is used. With 
+<code>buffers
+</code>, 
+<code>X
+</code> must be dense and column-major.
 </p>
 </div>
 </section>
@@ -508,7 +516,13 @@ KMeansBuffers(buffers::KMeansBuffers{T}; n_dims::Integer, k::Integer, n_points::
 <code>Clustering.kmeans
 </code> / 
 <code>Clustering.kmeans!
-</code>, allocating per round.
+</code>, allocating per round. With 
+<code>buffer_pool
+</code> or 
+<code>buffers
+</code>, 
+<code>values_of_points
+</code> must be dense and column-major.
 </p>
 <p>If 
 <code>min_size

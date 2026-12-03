@@ -1818,7 +1818,7 @@ sparse_matrix = SparseMatrixCSC([0 1 2; 3 4 0])
 <code>nzind
 </code> of a 
 <code>sparse
-</code> vector.
+</code> vector. For a view of a column of a sparse matrix, these are the rows of its stored values.
 </p>
 <pre>
 <code class="language-julia hljs">using NamedArrays
@@ -1828,6 +1828,7 @@ sparse_vector = SparseVector([0, 1, 2])
 @assert nzind(sparse_vector) === sparse_vector.nzind;
 @assert nzind(read_only_array(sparse_vector)) === sparse_vector.nzind;
 @assert nzind(NamedArray(sparse_vector)) === sparse_vector.nzind;
+@assert nzind(view(SparseMatrixCSC([0 1; 2 3]), :, 2)) == [1, 2];
 
 # output
 
@@ -1857,7 +1858,7 @@ sparse_vector = SparseVector([0, 1, 2])
 <code>nzval
 </code> of a 
 <code>sparse
-</code> array.
+</code> array. For a view of a column of a sparse matrix, these are its stored values.
 </p>
 <pre>
 <code class="language-julia hljs">using NamedArrays
@@ -1867,6 +1868,7 @@ sparse_matrix = SparseMatrixCSC([0 1 2; 3 4 0])
 @assert nzval(sparse_matrix) === sparse_matrix.nzval;
 @assert nzval(read_only_array(sparse_matrix)) === sparse_matrix.nzval;
 @assert nzval(NamedArray(sparse_matrix)) === sparse_matrix.nzval;
+@assert nzval(view(sparse_matrix, :, 2)) == [1, 4];
 
 sparse_vector = SparseVector([0, 1, 2])
 @assert nzval(sparse_vector) === sparse_vector.nzval;

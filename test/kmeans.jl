@@ -32,6 +32,31 @@ nested_test("kmeans") do
             @test is_split_by_cloud(result.assignments)
             @test sort(collect(result.counts)) == [5, 5]
         end
+
+        nested_test("points of other kinds give the same clusters") do
+            mask_of_points = Bool[0 1 0 1 1 0 1 0 1 1; 1 1 0 0 1 0 0 1 1 0]
+            for (points, plain_points) in (
+                (read_only_array(values_of_points), values_of_points),
+                (view(hcat(values_of_points, values_of_points), :, 1:10), values_of_points),
+                (mask_of_points, Float64.(mask_of_points)),
+            )
+                result = kmeans_in_buffers(points, 2; buffers = make_buffers(), rng = Random.Xoshiro(1))
+                expected = kmeans_in_buffers(plain_points, 2; buffers = make_buffers(), rng = Random.Xoshiro(1))
+                @test result.assignments == expected.assignments
+                @test result.centers == expected.centers
+            end
+        end
+
+        nested_test("points must be dense and column-major") do
+            for points in (sparse(values_of_points), relayout(values_of_points))
+                @test_throws "dense column-major points" kmeans_in_buffers(points, 2; buffers = make_buffers())
+                @test_throws "dense column-major points" kmeans_in_buffers!(
+                    points,
+                    Float64[0.0 10.0; 0.0 10.0];
+                    buffers = make_buffers(),
+                )
+            end
+        end
     end
 
     nested_test("kmeans_in_buffers!") do
@@ -80,6 +105,24 @@ nested_test("kmeans") do
             )
             @test centers[:, 2] == [20.0]
             @test sampling_weights == [400.0, 100.0, 0.0]
+        end
+
+        nested_test("repicks from Bool points") do
+            # The costs pick the last point. The next draw's weights are then its squared distances from the others.
+            points = Bool[0 1 1]
+            centers = zeros(1, 2)
+            sampling_weights = zeros(3)
+            TanayLabUtilities.KMeans._repick_unused_centers!(
+                centers,
+                [2],
+                points,
+                [1e9, 1e9, 1e18],
+                zeros(3),
+                sampling_weights,
+                Random.Xoshiro(1),
+            )
+            @test centers[:, 2] == [1.0]
+            @test sampling_weights == [1.0, 0.0, 0.0]
         end
 
         nested_test("with larger buffers") do

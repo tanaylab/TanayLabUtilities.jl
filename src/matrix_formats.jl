@@ -414,6 +414,11 @@ end
 # known when the `eltype` is. `copy_array` propagates a constant `eltype` given by its caller, so it is known then too.
 function copied_array(matrix::AbstractMatrix, eltype::Type{E}, indtype::Maybe{Type})::AbstractMatrix{E} where {E}
     if issparse(matrix)
+        canonical_matrix = canonical_array(matrix)
+        if major_axis(matrix) == Rows && canonical_matrix !== matrix
+            # A view of a flip is copied as the flip of a copy of a view.
+            return copied_array(canonical_matrix, eltype, indtype)
+        end
         @assert major_axis(matrix) == Columns
         return sparse_matrix_csc(matrix; eltype, indtype)
     else
@@ -1575,6 +1580,13 @@ sparse = sparse_vector(dense)
 )::AbstractArray
     eltype = something(eltype, Base.eltype(array))
     indtype = resolved_indtype(array, indtype)
+
+    if issparse(array) && n_stored_values(array) === nothing
+        # Counting the stored values of a view of some of the rows would scan them, so the view is copied once instead,
+        # and the copy is the one compared.
+        return bestify(sparsify(array; eltype, indtype, copy = true); min_sparse_saving_fraction)
+    end
+
     n_nonzeros_per_column = dense_n_nonzeros_per_column(array)
 
     dense_storage = dense_array_storage(array; eltype)
@@ -1803,7 +1815,8 @@ end
 """
     nzind(sparse::AbstractVector)::AbstractVector{<:Integer}
 
-Return the `nzind` of a `sparse` vector.
+Return the `nzind` of a `sparse` vector. For a view of a column of a sparse matrix, these are the rows of its stored
+values.
 
 ```jldoctest
 using NamedArrays
@@ -1813,6 +1826,7 @@ sparse_vector = SparseVector([0, 1, 2])
 @assert nzind(sparse_vector) === sparse_vector.nzind;
 @assert nzind(read_only_array(sparse_vector)) === sparse_vector.nzind;
 @assert nzind(NamedArray(sparse_vector)) === sparse_vector.nzind;
+@assert nzind(view(SparseMatrixCSC([0 1; 2 3]), :, 2)) == [1, 2];
 
 # output
 
@@ -1826,6 +1840,10 @@ function nzind(vector::SparseVector)::AbstractVector
     return vector.nzind
 end
 
+function nzind(column::SparseArrays.SparseColumnView)::AbstractVector
+    return SparseArrays.nonzeroinds(column)
+end
+
 function nzind(named::NamedArray)::AbstractVector
     @assert issparse(parent(named))
     return nzind(parent(named))
@@ -1834,7 +1852,7 @@ end
 """
     nzval(sparse::AbstractArray)::AbstractVector
 
-Return the `nzval` of a `sparse` array.
+Return the `nzval` of a `sparse` array. For a view of a column of a sparse matrix, these are its stored values.
 
 ```jldoctest
 using NamedArrays
@@ -1844,6 +1862,7 @@ sparse_matrix = SparseMatrixCSC([0 1 2; 3 4 0])
 @assert nzval(sparse_matrix) === sparse_matrix.nzval;
 @assert nzval(read_only_array(sparse_matrix)) === sparse_matrix.nzval;
 @assert nzval(NamedArray(sparse_matrix)) === sparse_matrix.nzval;
+@assert nzval(view(sparse_matrix, :, 2)) == [1, 4];
 
 sparse_vector = SparseVector([0, 1, 2])
 @assert nzval(sparse_vector) === sparse_vector.nzval;
@@ -1856,6 +1875,10 @@ sparse_vector = SparseVector([0, 1, 2])
 """
 function nzval(vector::SparseVector)::AbstractVector
     return vector.nzval
+end
+
+function nzval(column::SparseArrays.SparseColumnView)::AbstractVector
+    return nonzeros(column)
 end
 
 function nzval(matrix::SparseMatrixCSC)::AbstractVector

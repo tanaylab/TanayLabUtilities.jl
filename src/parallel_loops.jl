@@ -1292,9 +1292,9 @@ function new_column_reader_per_worker(
         plain_storage = canonical_matrix
     elseif is_flipped_matrix(canonical_matrix) && !is_plain_array(parent(canonical_matrix))
         # A flip of a lazy matrix (or of a view) is relayouted through its columns. Its `plain_array` would hold all of
-        # it in memory.
+        # it in memory. Its name wrappers are not kept, so its columns are plain.
         @assert_matrix(matrix, Columns)
-        plain_storage = relayout(matrix)
+        plain_storage = relayout(canonical_matrix)
     else
         plain_storage = plain_array(matrix)
     end
@@ -1398,7 +1398,7 @@ function new_lazy_column_reader_per_worker(
 )::Maybe{AbstractVector{<:ColumnReader}}
     report_scratch_in_parallel_loop(matrix)
     first_reader = LazyColumnReader(matrix, canonical_matrix, scratch)
-    if is_serial
+    if is_serial || n_workers == 0
         return fill(first_reader, n_workers)
     end
     reader_per_worker = Vector{typeof(first_reader)}(undef, n_workers)

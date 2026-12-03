@@ -1106,6 +1106,29 @@ nested_test("parallel_loops") do
                 @test read_column(column_reader, 2) == values[:, 2]
             end
         end
+
+        nested_test("a loop of no positions has no readers") do
+            lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
+            for matrix in (values, sparse_values, view(values, 1:2:7, :), lazy_values, view(lazy_values, 1:2:7, :))
+                for policy in (:greedy_sticky, :serial)
+                    @test isempty(new_column_reader_per_worker(matrix; policy, n_positions = 0))
+                    @test isempty(new_column_reader_per_worker(matrix; contiguous = true, policy, n_positions = 0))
+                end
+            end
+        end
+
+        # A sparse column with names can't be read by `gathered_rows`.
+        nested_test("a flip of a named lazy matrix is read without its names") do
+            named_lazy_values = NamedArray(LazyColumnsMatrix(permutedims(values), Threads.Atomic{Int}(0)))
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                column = read_column(only(new_column_reader_per_worker(flip(named_lazy_values); n_positions = 1)), 2)
+                @test !(column isa NamedArray)
+                @test column == values[:, 2]
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+        end
     end
 
     nested_test("copy_columns!") do

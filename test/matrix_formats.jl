@@ -287,6 +287,31 @@ nested_test("matrix_formats") do
         @test bestified == values
     end
 
+    nested_test("bestify of a sparse view of some rows") do
+        sparse_values =
+            sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:70, column in 1:50])
+        for source in (view(sparse_values, 1:2:70, :), view(sparse_values, [12, 3, 9], 2:40))
+            bestified = bestify(source)
+            @test issparse(bestified)
+            @test bestified == source
+        end
+        # Row 7 is all stored, so these rows are denser than sparse storage saves.
+        dense_rows = view(sparse_values, [7, 3, 9], 2:40)
+        bestified = bestify(dense_rows)
+        @test !issparse(bestified)
+        @test bestified == dense_rows
+    end
+
+    nested_test("copy_array of a view of a flipped sparse matrix keeps its layout") do
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        source = view(transpose(sparse_values), :, 2:6)
+        @test major_axis(source) == Rows
+        copied = copy_array(source)
+        @test issparse(copied)
+        @test major_axis(copied) == Rows
+        @test copied == source
+    end
+
     nested_test("canonical_array of a DiskArrays view is its SubArray") do
         DiskArrays = TanayLabUtilities.MatrixLayouts.DiskArrays
         disk_values = DiskArrays.TestTypes.AccessCountDiskArray(rand(3, 4))

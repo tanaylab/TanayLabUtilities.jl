@@ -17,6 +17,7 @@ import Clustering.wcounts
 using Distances
 using LoopVectorization
 using Random
+using SparseArrays
 using StatsBase
 
 using ..Documentation
@@ -310,7 +311,7 @@ point skips the centers that bounds on their distances prove to be farther than 
 results, and is faster for many centers, but it runs serially, so it suits calls inside a parallel loop.
 
 The `buffers` must have room for at least the dimensions and points of `X` and the clusters of `centers`. Only the
-part of them that fits these sizes is used.
+part of them that fits these sizes is used. With `buffers`, `X` must be dense and column-major.
 """
 @documented function kmeans_in_buffers!(
     X::AbstractMatrix{<:Real},
@@ -326,6 +327,7 @@ part of them that fits these sizes is used.
     end
 
     @assert distance isa SqEuclidean "Buffered kmeans only supports SqEuclidean, got: $(typeof(distance))"
+    @assert !issparse(X) && major_axis(X) == Columns "Buffered kmeans only supports dense column-major points"
 
     d, n = size(X)
     dc, k = size(centers)
@@ -389,7 +391,7 @@ Same as `kmeans`, but if `buffers` are specified, run allocation-free code. Seed
 Implementation is otherwise identical to `Clustering.kmeans`.
 
 The `buffers` must have room for at least the dimensions and points of `X` and `k` clusters. Only the part of them
-that fits these sizes is used.
+that fits these sizes is used. With `buffers`, `X` must be dense and column-major.
 """
 @documented function kmeans_in_buffers(
     X::AbstractMatrix{<:Real},
@@ -405,6 +407,7 @@ that fits these sizes is used.
     end
 
     @assert distance isa SqEuclidean "Buffered kmeans only supports SqEuclidean, got: $(typeof(distance))"
+    @assert !issparse(X) && major_axis(X) == Columns "Buffered kmeans only supports dense column-major points"
 
     d, n = size(X)
     (1 <= k <= n) || throw(ArgumentError("k must be from 1:n (n=$n), k=$k given."))
@@ -1671,7 +1674,7 @@ If `buffers` (the legacy swap pair) is specified, runs allocation-free serially:
 `current_buf` and swaps it with `best_buf` when it improves.
 
 If neither is specified (the default), falls back to using `Clustering.kmeans` / `Clustering.kmeans!`, allocating per
-round.
+round. With `buffer_pool` or `buffers`, `values_of_points` must be dense and column-major.
 
 If `min_size` is specified, rounds are ranked first by the number of clusters whose count is below `min_size`
 (smaller is better) and then by the kmeans cost; otherwise rounds are ranked by the cost alone.

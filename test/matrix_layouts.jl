@@ -98,6 +98,17 @@ nested_test("matrix_layouts") do
         end
     end
 
+    nested_test("flipped of a row-major view is row-major") do
+        sparse_values = sparse(Float64[row == column || row == 4 ? row + column / 10 : 0 for row in 1:4, column in 1:5])
+        for values in (sparse_values, Matrix(sparse_values))
+            source = view(transpose(values), :, 2:4)
+            @test major_axis(source) == Rows
+            result = flipped(source)
+            @test major_axis(result) == Rows
+            @test result == permutedims(Matrix(source))
+        end
+    end
+
     nested_test("sparse relayout in bands") do
         rng = Random.Xoshiro(123456)
 

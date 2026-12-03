@@ -99,6 +99,15 @@ nested_test("downsample") do
               downsample(matrix[[1, 2, 4], 2:4], 2; dims = Columns, rng = Random.Xoshiro(7))
     end
 
+    nested_test("sparse column view matches its copy") do
+        matrix = sparse([0 5 0 1; 2 0 3 0; 0 4 0 7; 6 0 9 0])
+        @test downsample(view(matrix, :, 2), 4; rng = Random.Xoshiro(7)) ==
+              downsample(matrix[:, 2], 4; rng = Random.Xoshiro(7))
+        fractions = sparse([0.0 1.5; 0.25 0.0; 0.0 2.75; 0.5 0.0])
+        @test round_counts(view(fractions, :, 1); rng = Random.Xoshiro(7)) ==
+              round_counts(fractions[:, 1]; rng = Random.Xoshiro(7))
+    end
+
     nested_test("round_counts") do
         n_draws = 20_000
 

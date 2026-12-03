@@ -135,6 +135,15 @@ nested_test("chi_squared") do
         end
     end
 
+    nested_test("narrow and Bool counts") do
+        x = [10 20; 30 40; 50 60; 5 15; 25 35]
+        for element_type in (UInt8, Int8, UInt16, Int16)
+            @test chi_squared(element_type.(x)) == chi_squared(x)
+        end
+        mask = Bool[1 0; 0 1; 1 1; 0 0; 1 0]
+        @test chi_squared(mask) == chi_squared(Int.(mask))
+    end
+
     nested_test("large counts numerical stability") do
         x = [1_000_000 1_000_100; 500_000 500_100; 10_000_000 9_999_950]
         result = chi_squared(x; yates = false)
