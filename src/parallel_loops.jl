@@ -2449,42 +2449,6 @@ function MatrixLayouts.unnamed_relayout(destination::SparseMatrixCSC, source::Ab
     return destination
 end
 
-function MatrixLayouts.flipped(matrix::AbstractMatrix)::AbstractMatrix
-    return flame_timed("flipped") do
-        axis = require_major_axis(matrix)
-        if axis == Rows
-            return flip(flipped(flip(matrix)))
-        end
-        @assert axis == Columns
-
-        n_rows, n_columns = size(matrix)
-        if issparse(matrix)
-            n_stored = stored_colptr(matrix)[end] - 1
-            canonical_matrix = canonical_array(matrix)
-            index_type =
-                SparseArrays.indtype(canonical_matrix isa SubArray ? parent(canonical_matrix) : canonical_matrix)
-            colptr = fill(index_type(n_stored + 1), n_rows + 1)
-            colptr[1] = 1
-            result = SparseMatrixCSC(
-                n_columns,
-                n_rows,
-                colptr,
-                Vector{index_type}(undef, n_stored),
-                Vector{eltype(matrix)}(undef, n_stored),
-            )
-        else
-            result = Matrix{eltype(matrix)}(undef, n_columns, n_rows)
-        end
-        relayout!(flip(result), matrix)
-
-        @assert major_axis(result) == Columns
-        @assert size(result, Rows) == size(matrix, Columns)
-        @assert size(result, Columns) == size(matrix, Rows)
-
-        return result
-    end
-end
-
 function MatrixLayouts.unnamed_relayout(destination::DenseMatrix, source::AbstractMatrix)::DenseMatrix
     @assert size(destination) == size(source)
     @assert !issparse(source)

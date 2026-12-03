@@ -80,6 +80,25 @@ nested_test("sparse_columns") do
             # A second copy of the result would double the bytes. They vary by about 10% between runs.
             @test n_unsorted_bytes < 1.5 * n_sorted_bytes
         end
+
+        nested_test("narrow index types are widened when the result needs it") do
+            full = ones(Float32, 4, 300)
+            one_stored = sparse([1], [1], Float32[1], 4, 2)
+            for (index_type, source, row_indices, result_index_type) in (
+                (UInt16, full, [1, 1, 3], UInt16),
+                (Int16, full, [3, 1, 1], Int16),
+                # 400 rows of 300 columns store 120,000 values.
+                (UInt16, full, sort(repeat(1:4, 100)), UInt32),
+                (UInt16, full, repeat(1:4, 100), UInt32),
+                # 40,001 rows are more than `Int16` can count.
+                (Int16, one_stored, vcat([1], fill(2, 40_000)), UInt16),
+                (Int16, one_stored, vcat(fill(2, 40_000), [1]), UInt16),
+            )
+                result = gathered_rows(SparseMatrixCSC{Float32, index_type}(source), row_indices)
+                @test SparseArrays.indtype(result) == result_index_type
+                @test result == source[row_indices, :]
+            end
+        end
     end
 
     nested_test("sum_sparse_columns_per_group!") do

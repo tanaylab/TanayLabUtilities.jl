@@ -81,6 +81,23 @@ nested_test("matrix_layouts") do
         @test major_axis(result) == Columns
     end
 
+    nested_test("flipped widens a narrow index type when the result needs it") do
+        full = ones(Float32, 300, 4)
+        one_stored = sparse([1], [1], Float32[1], 2, 4)
+        for (index_type, source, column_indices, result_index_type) in (
+            (UInt16, full, [1, 1, 3], UInt16),
+            (Int16, full, [3, 1, 1], Int16),
+            # 400 columns of 300 rows store 120,000 values.
+            (UInt16, full, repeat(1:4, 100), UInt32),
+            # 40,001 columns are more rows than `Int16` can count.
+            (Int16, one_stored, vcat(fill(2, 40_000), [1]), UInt16),
+        )
+            result = flipped(view(SparseMatrixCSC{Float32, index_type}(source), :, column_indices))
+            @test SparseArrays.indtype(result) == result_index_type
+            @test result == transpose(source[:, column_indices])
+        end
+    end
+
     nested_test("sparse relayout in bands") do
         rng = Random.Xoshiro(123456)
 

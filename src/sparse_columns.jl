@@ -23,6 +23,7 @@ export gathered_rows
 export stored_values_at_rows
 export sum_sparse_columns_per_group!
 
+using ..MatrixFormats
 using ..ParallelLoops
 using ..Types
 using Base.Threads
@@ -323,13 +324,14 @@ end
 # The rows of a sparse `matrix` at the sorted `row_indices`. Each worker appends the stored values it gathers from its
 # columns to its own buffers, and the buffers are then copied into the result. If the rows were sorted by an `order`,
 # each column's stored values are renumbered by it as they are gathered, so the result has the rows in the original
-# order.
+# order. The result keeps the index type of the `matrix` unless it is too small for it (e.g., when rows repeat).
 function gathered_sorted_rows(
     matrix::AbstractMatrix{T},
     row_indices::AbstractVector{<:Integer},
     order::Maybe{AbstractVector{<:Integer}},
 )::SparseMatrixCSC{T} where {T}
-    return gathered_sorted_rows(matrix, row_indices, order, SparseArrays.indtype(matrix))
+    position_type = indtype_for_size(length(row_indices); preferred_indtype = SparseArrays.indtype(matrix))
+    return gathered_sorted_rows(matrix, row_indices, order, position_type)
 end
 
 function gathered_sorted_rows(
@@ -337,7 +339,7 @@ function gathered_sorted_rows(
     row_indices::AbstractVector{<:Integer},
     order::Maybe{AbstractVector{<:Integer}},
     ::Type{I},
-)::SparseMatrixCSC{T, I} where {T, I <: Integer}
+)::SparseMatrixCSC{T} where {T, I <: Integer}
     n_columns = size(matrix, 2)
     n_workers = max_worker_id(n_columns)
     position_per_stored_per_worker = Vector{I}[I[] for _ in 1:n_workers]
@@ -371,6 +373,30 @@ function gathered_sorted_rows(
         return nothing
     end
 
+    n_rows = length(row_indices)
+    index_type = indtype_for_size(max(n_rows, sum(n_stored_per_column)); preferred_indtype = I)
+    return assembled_gathered_rows(
+        index_type,
+        n_rows,
+        position_per_stored_per_worker,
+        value_per_stored_per_worker,
+        worker_per_column,
+        first_stored_per_column,
+        n_stored_per_column,
+    )
+end
+
+# The result of `gathered_sorted_rows`, with indices of the type `I`, from the stored values each worker gathered.
+function assembled_gathered_rows(
+    ::Type{I},
+    n_rows::Integer,
+    position_per_stored_per_worker::AbstractVector{<:AbstractVector{<:Integer}},
+    value_per_stored_per_worker::AbstractVector{<:AbstractVector{T}},
+    worker_per_column::AbstractVector{<:Integer},
+    first_stored_per_column::AbstractVector{<:Integer},
+    n_stored_per_column::AbstractVector{<:Integer},
+)::SparseMatrixCSC{T, I} where {T, I <: Integer}
+    n_columns = length(n_stored_per_column)
     colptr = Vector{I}(undef, n_columns + 1)
     colptr[1] = 1
     colptr[2:end] .= n_stored_per_column
@@ -385,7 +411,7 @@ function gathered_sorted_rows(
         copyto!(nzval, colptr[column_index], value_per_stored_per_worker[worker_id], first_stored, n_stored)
         return nothing
     end
-    return SparseMatrixCSC(length(row_indices), n_columns, colptr, rowval, nzval)
+    return SparseMatrixCSC(n_rows, n_columns, colptr, rowval, nzval)
 end
 
 # Renumber the `positions` of some stored values in sorted rows to their positions in the original rows, given by the

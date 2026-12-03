@@ -52,6 +52,7 @@ export sparsify
 
 using ..Brief
 using ..Documentation
+using ..FlameTime
 using ..MatrixLayouts
 using ..ParallelLoops
 using ..ReadOnlyArrays
@@ -1340,33 +1341,90 @@ function dense_mask_vector(size::Integer, indptr::AbstractVector)::Vector{Bool}
 end
 
 """
-    indtype_for_size(size::Integer)::Type
+    indtype_for_size(size::Integer; preferred_indtype::Maybe{Type} = nothing)::Type
 
 Return the smallest unsigned integer data type which is large enough to hold indices and offsets for a `SparseMatrixCSC`
 matrix of some `size` (total number of elements). We use `UInt16` for small data, `UInt32` for medium data, and `UInt64`
 only for very large data, because smaller index types drastically reduce the amount of space used.
 
+If a `preferred_indtype` is given, and it is large enough, it is returned instead.
+
 ```jldoctest
 println(1000 => indtype_for_size(1000))
 println(10000000 => indtype_for_size(10000000))
 println(10000000000 => indtype_for_size(10000000000))
+println(1000 => indtype_for_size(1000; preferred_indtype = Int32))
+println(100000 => indtype_for_size(100000; preferred_indtype = Int16))
 
 # output
 
 1000 => UInt16
 10000000 => UInt32
 10000000000 => UInt64
+1000 => Int32
+100000 => UInt32
 ```
 """
-function indtype_for_size(size::Integer)::Type
+function indtype_for_size(size::Integer; preferred_indtype::Maybe{Type} = nothing)::Type
     # A `colptr` holds offsets up to `size + 1`.
-    if size < typemax(UInt16)
+    if preferred_indtype !== nothing && size < typemax(preferred_indtype)
+        return preferred_indtype
+    elseif size < typemax(UInt16)
         return UInt16
     elseif size < typemax(UInt32)
         return UInt32
     else
         return UInt64
     end
+end
+
+# The flip of a matrix. This is a method of the `flipped` of `MatrixLayouts`, which comes before the parallel loops and
+# the index types it uses. A sparse result keeps the index type of the `matrix` unless it is too small for it (e.g., a
+# view that repeats columns).
+function MatrixLayouts.flipped(matrix::AbstractMatrix)::AbstractMatrix
+    return flame_timed("flipped") do
+        axis = require_major_axis(matrix)
+        if axis == Rows
+            return flip(flipped(flip(matrix)))
+        end
+        @assert axis == Columns
+
+        n_rows, n_columns = size(matrix)
+        if issparse(matrix)
+            n_stored = stored_colptr(matrix)[end] - 1
+            canonical_matrix = canonical_array(matrix)
+            index_type = indtype_for_size(
+                max(n_columns, n_stored);
+                preferred_indtype = SparseArrays.indtype(
+                    canonical_matrix isa SubArray ? parent(canonical_matrix) : canonical_matrix,
+                ),
+            )
+            result = flipped_sparse(matrix, n_stored, index_type)
+        else
+            result = Matrix{eltype(matrix)}(undef, n_columns, n_rows)
+            relayout!(flip(result), matrix)
+        end
+
+        @assert major_axis(result) == Columns
+        @assert size(result, Rows) == size(matrix, Columns)
+        @assert size(result, Columns) == size(matrix, Rows)
+
+        return result
+    end
+end
+
+# The flip of a column-major sparse `matrix` with `n_stored` stored values, with indices of the type `I`.
+function flipped_sparse(
+    matrix::AbstractMatrix{T},
+    n_stored::Integer,
+    ::Type{I},
+)::SparseMatrixCSC{T, I} where {T, I <: Integer}
+    n_rows, n_columns = size(matrix)
+    colptr = fill(I(n_stored + 1), n_rows + 1)
+    colptr[1] = 1
+    result = SparseMatrixCSC(n_columns, n_rows, colptr, Vector{I}(undef, n_stored), Vector{T}(undef, n_stored))
+    relayout!(flip(result), matrix)
+    return result
 end
 
 """

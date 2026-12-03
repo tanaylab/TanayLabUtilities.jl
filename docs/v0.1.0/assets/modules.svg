@@ -13,8 +13,8 @@
 <g id="node1" class="node">
 <title>BitsLoops</title>
 <g id="a_node1"><a xlink:href="bits_loops.html" xlink:title="BitsLoops" target="_top">
-<polygon fill="none" stroke="#ffffff" points="266.5,-514 202.5,-514 202.5,-495 266.5,-495 266.5,-514"/>
-<text text-anchor="middle" x="234.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">BitsLoops</text>
+<polygon fill="none" stroke="#ffffff" points="263.5,-514 199.5,-514 199.5,-495 263.5,-495 263.5,-514"/>
+<text text-anchor="middle" x="231.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">BitsLoops</text>
 </a>
 </g>
 </g>
@@ -22,8 +22,8 @@
 <g id="node2" class="node">
 <title>Brief</title>
 <g id="a_node2"><a xlink:href="brief.html" xlink:title="Brief" target="_top">
-<polygon fill="none" stroke="#ffffff" points="316.5,-514 284.5,-514 284.5,-495 316.5,-495 316.5,-514"/>
-<text text-anchor="middle" x="300.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Brief</text>
+<polygon fill="none" stroke="#ffffff" points="313.5,-514 281.5,-514 281.5,-495 313.5,-495 313.5,-514"/>
+<text text-anchor="middle" x="297.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Brief</text>
 </a>
 </g>
 </g>
@@ -31,16 +31,16 @@
 <g id="node14" class="node">
 <title>FlameTime</title>
 <g id="a_node14"><a xlink:href="flame_time.html" xlink:title="FlameTime" target="_top">
-<polygon fill="none" stroke="#ffffff" points="337.5,-459 263.5,-459 263.5,-440 337.5,-440 337.5,-459"/>
-<text text-anchor="middle" x="300.5" y="-445.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">FlameTime</text>
+<polygon fill="none" stroke="#ffffff" points="334.5,-459 260.5,-459 260.5,-440 334.5,-440 334.5,-459"/>
+<text text-anchor="middle" x="297.5" y="-445.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">FlameTime</text>
 </a>
 </g>
 </g>
 <!-- Brief&#45;&gt;FlameTime -->
 <g id="edge6" class="edge">
 <title>Brief&#45;&gt;FlameTime</title>
-<path fill="none" stroke="#000000" d="M300.5,-494.9197C300.5,-487.9083 300.5,-478.1442 300.5,-469.4652"/>
-<polygon fill="#000000" stroke="#000000" points="304.0001,-469.3408 300.5,-459.3408 297.0001,-469.3409 304.0001,-469.3408"/>
+<path fill="none" stroke="#000000" d="M297.5,-494.9197C297.5,-487.9083 297.5,-478.1442 297.5,-469.4652"/>
+<polygon fill="#000000" stroke="#000000" points="301.0001,-469.3408 297.5,-459.3408 294.0001,-469.3409 301.0001,-469.3408"/>
 </g>
 <!-- CachedIsPath -->
 <g id="node3" class="node">
@@ -70,16 +70,16 @@
 <g id="node4" class="node">
 <title>MostlyReadWriteLocks</title>
 <g id="a_node4"><a xlink:href="mostly_read_write_locks.html" xlink:title="MostlyReadWriteLocks" target="_top">
-<polygon fill="none" stroke="#ffffff" points="177,-129 34,-129 34,-110 177,-110 177,-129"/>
-<text text-anchor="middle" x="105.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MostlyReadWriteLocks</text>
+<polygon fill="none" stroke="#ffffff" points="181,-129 38,-129 38,-110 181,-110 181,-129"/>
+<text text-anchor="middle" x="109.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MostlyReadWriteLocks</text>
 </a>
 </g>
 </g>
 <!-- MostlyReadWriteLocks&#45;&gt;CachedIsPath -->
 <g id="edge1" class="edge">
 <title>MostlyReadWriteLocks&#45;&gt;CachedIsPath</title>
-<path fill="none" stroke="#000000" d="M94.8746,-109.9197C86.0615,-101.9735 73.327,-90.4916 62.8671,-81.0605"/>
-<polygon fill="#000000" stroke="#000000" points="65.185,-78.4378 55.4144,-74.3408 60.4975,-83.6367 65.185,-78.4378"/>
+<path fill="none" stroke="#000000" d="M98.1779,-109.9197C88.7868,-101.9735 75.2173,-90.4916 64.0715,-81.0605"/>
+<polygon fill="#000000" stroke="#000000" points="66.0248,-78.1284 56.1301,-74.3408 61.5031,-83.4721 66.0248,-78.1284"/>
 </g>
 <!-- ExtendedReadWriteLocks -->
 <g id="node13" class="node">
@@ -93,8 +93,8 @@
 <!-- MostlyReadWriteLocks&#45;&gt;ExtendedReadWriteLocks -->
 <g id="edge5" class="edge">
 <title>MostlyReadWriteLocks&#45;&gt;ExtendedReadWriteLocks</title>
-<path fill="none" stroke="#000000" d="M119.7833,-109.9197C132.1711,-101.6109 150.3222,-89.4363 164.7147,-79.7828"/>
-<polygon fill="#000000" stroke="#000000" points="166.75,-82.6321 173.1052,-74.155 162.8507,-76.8187 166.75,-82.6321"/>
+<path fill="none" stroke="#000000" d="M123.0866,-109.9197C134.7589,-101.6893 151.8105,-89.6657 165.4378,-80.0567"/>
+<polygon fill="#000000" stroke="#000000" points="167.6518,-82.7782 173.8074,-74.155 163.6179,-77.0574 167.6518,-82.7782"/>
 </g>
 <!-- HandoffRings -->
 <g id="node20" class="node">
@@ -108,15 +108,15 @@
 <!-- MostlyReadWriteLocks&#45;&gt;HandoffRings -->
 <g id="edge9" class="edge">
 <title>MostlyReadWriteLocks&#45;&gt;HandoffRings</title>
-<path fill="none" stroke="#000000" d="M144.2621,-109.9825C182.0895,-100.6945 239.7652,-86.5331 280.6985,-76.4825"/>
-<polygon fill="#000000" stroke="#000000" points="281.5847,-79.8689 290.4617,-74.0853 279.9155,-73.0709 281.5847,-79.8689"/>
+<path fill="none" stroke="#000000" d="M147.8211,-109.9197C184.9325,-100.6419 241.3235,-86.5441 281.4265,-76.5184"/>
+<polygon fill="#000000" stroke="#000000" points="282.3971,-79.8835 291.2496,-74.0626 280.6993,-73.0925 282.3971,-79.8835"/>
 </g>
 <!-- ChiSquared -->
 <g id="node5" class="node">
 <title>ChiSquared</title>
 <g id="a_node5"><a xlink:href="chi_squared.html" xlink:title="ChiSquared" target="_top">
-<polygon fill="none" stroke="#ffffff" points="385.5,-239 309.5,-239 309.5,-220 385.5,-220 385.5,-239"/>
-<text text-anchor="middle" x="347.5" y="-225.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ChiSquared</text>
+<polygon fill="none" stroke="#ffffff" points="382.5,-239 306.5,-239 306.5,-220 382.5,-220 382.5,-239"/>
+<text text-anchor="middle" x="344.5" y="-225.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ChiSquared</text>
 </a>
 </g>
 </g>
@@ -124,38 +124,38 @@
 <g id="node6" class="node">
 <title>MatrixLayouts</title>
 <g id="a_node6"><a xlink:href="matrix_layouts.html" xlink:title="MatrixLayouts" target="_top">
-<polygon fill="none" stroke="#ffffff" points="441,-294 352,-294 352,-275 441,-275 441,-294"/>
-<text text-anchor="middle" x="396.5" y="-280.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MatrixLayouts</text>
+<polygon fill="none" stroke="#ffffff" points="438,-294 349,-294 349,-275 438,-275 438,-294"/>
+<text text-anchor="middle" x="393.5" y="-280.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MatrixLayouts</text>
 </a>
 </g>
 </g>
 <!-- MatrixLayouts&#45;&gt;ChiSquared -->
 <g id="edge2" class="edge">
 <title>MatrixLayouts&#45;&gt;ChiSquared</title>
-<path fill="none" stroke="#000000" d="M387.9649,-274.9197C381.0937,-267.2072 371.2551,-256.1639 362.9999,-246.8978"/>
-<polygon fill="#000000" stroke="#000000" points="365.5327,-244.4792 356.2673,-239.3408 360.3061,-249.1357 365.5327,-244.4792"/>
+<path fill="none" stroke="#000000" d="M384.9649,-274.9197C378.0937,-267.2072 368.2551,-256.1639 359.9999,-246.8978"/>
+<polygon fill="#000000" stroke="#000000" points="362.5327,-244.4792 353.2673,-239.3408 357.3061,-249.1357 362.5327,-244.4792"/>
 </g>
 <!-- ParallelLoops -->
 <g id="node18" class="node">
 <title>ParallelLoops</title>
 <g id="a_node18"><a xlink:href="parallel_loops.html" xlink:title="ParallelLoops" target="_top">
-<polygon fill="none" stroke="#ffffff" points="489.5,-239 403.5,-239 403.5,-220 489.5,-220 489.5,-239"/>
-<text text-anchor="middle" x="446.5" y="-225.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelLoops</text>
+<polygon fill="none" stroke="#ffffff" points="486.5,-239 400.5,-239 400.5,-220 486.5,-220 486.5,-239"/>
+<text text-anchor="middle" x="443.5" y="-225.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelLoops</text>
 </a>
 </g>
 </g>
 <!-- MatrixLayouts&#45;&gt;ParallelLoops -->
 <g id="edge19" class="edge">
 <title>MatrixLayouts&#45;&gt;ParallelLoops</title>
-<path fill="none" stroke="#000000" d="M405.2093,-274.9197C412.2207,-267.2072 422.2601,-256.1639 430.6838,-246.8978"/>
-<polygon fill="#000000" stroke="#000000" points="433.4168,-249.0946 437.5538,-239.3408 428.2372,-244.3859 433.4168,-249.0946"/>
+<path fill="none" stroke="#000000" d="M402.2093,-274.9197C409.2207,-267.2072 419.2601,-256.1639 427.6838,-246.8978"/>
+<polygon fill="#000000" stroke="#000000" points="430.4168,-249.0946 434.5538,-239.3408 425.2372,-244.3859 430.4168,-249.0946"/>
 </g>
 <!-- CrossValidations -->
 <g id="node7" class="node">
 <title>CrossValidations</title>
 <g id="a_node7"><a xlink:href="cross_validations.html" xlink:title="CrossValidations" target="_top">
-<polygon fill="none" stroke="#ffffff" points="526,-514 421,-514 421,-495 526,-495 526,-514"/>
-<text text-anchor="middle" x="473.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">CrossValidations</text>
+<polygon fill="none" stroke="#ffffff" points="523,-514 418,-514 418,-495 523,-495 523,-514"/>
+<text text-anchor="middle" x="470.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">CrossValidations</text>
 </a>
 </g>
 </g>
@@ -163,31 +163,31 @@
 <g id="node8" class="node">
 <title>Documentation</title>
 <g id="a_node8"><a xlink:href="documentation.html" xlink:title="Documentation" target="_top">
-<polygon fill="none" stroke="#ffffff" points="348.5,-349 252.5,-349 252.5,-330 348.5,-330 348.5,-349"/>
-<text text-anchor="middle" x="300.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Documentation</text>
+<polygon fill="none" stroke="#ffffff" points="345.5,-349 249.5,-349 249.5,-330 345.5,-330 345.5,-349"/>
+<text text-anchor="middle" x="297.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Documentation</text>
 </a>
 </g>
 </g>
 <!-- Documentation&#45;&gt;MatrixLayouts -->
 <g id="edge13" class="edge">
 <title>Documentation&#45;&gt;MatrixLayouts</title>
-<path fill="none" stroke="#000000" d="M317.2219,-329.9197C331.9983,-321.4541 353.779,-308.9755 370.7735,-299.2391"/>
-<polygon fill="#000000" stroke="#000000" points="372.7106,-302.1631 379.6476,-294.155 369.2308,-296.0893 372.7106,-302.1631"/>
+<path fill="none" stroke="#000000" d="M314.2219,-329.9197C328.9983,-321.4541 350.779,-308.9755 367.7735,-299.2391"/>
+<polygon fill="#000000" stroke="#000000" points="369.7106,-302.1631 376.6476,-294.155 366.2308,-296.0893 369.7106,-302.1631"/>
 </g>
 <!-- Logger -->
 <g id="node9" class="node">
 <title>Logger</title>
 <g id="a_node9"><a xlink:href="logger.html" xlink:title="Logger" target="_top">
-<polygon fill="none" stroke="#ffffff" points="324,-404 277,-404 277,-385 324,-385 324,-404"/>
-<text text-anchor="middle" x="300.5" y="-390.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Logger</text>
+<polygon fill="none" stroke="#ffffff" points="321,-404 274,-404 274,-385 321,-385 321,-404"/>
+<text text-anchor="middle" x="297.5" y="-390.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Logger</text>
 </a>
 </g>
 </g>
 <!-- Logger&#45;&gt;Documentation -->
 <g id="edge3" class="edge">
 <title>Logger&#45;&gt;Documentation</title>
-<path fill="none" stroke="#000000" d="M300.5,-384.9197C300.5,-377.9083 300.5,-368.1442 300.5,-359.4652"/>
-<polygon fill="#000000" stroke="#000000" points="304.0001,-359.3408 300.5,-349.3408 297.0001,-359.3409 304.0001,-359.3408"/>
+<path fill="none" stroke="#000000" d="M297.5,-384.9197C297.5,-377.9083 297.5,-368.1442 297.5,-359.4652"/>
+<polygon fill="#000000" stroke="#000000" points="301.0001,-359.3408 297.5,-349.3408 294.0001,-359.3409 301.0001,-359.3408"/>
 </g>
 <!-- Downsample -->
 <g id="node10" class="node">
@@ -208,23 +208,23 @@
 <g id="node11" class="node">
 <title>SparseStatistics</title>
 <g id="a_node11"><a xlink:href="sparse_statistics.html" xlink:title="SparseStatistics" target="_top">
-<polygon fill="none" stroke="#ffffff" points="324,-129 223,-129 223,-110 324,-110 324,-129"/>
-<text text-anchor="middle" x="273.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">SparseStatistics</text>
+<polygon fill="none" stroke="#ffffff" points="302,-129 201,-129 201,-110 302,-110 302,-129"/>
+<text text-anchor="middle" x="251.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">SparseStatistics</text>
 </a>
 </g>
 </g>
 <!-- SparseStatistics&#45;&gt;Downsample -->
 <g id="edge4" class="edge">
 <title>SparseStatistics&#45;&gt;Downsample</title>
-<path fill="none" stroke="#000000" d="M301.1957,-109.9197C327.2215,-100.9171 366.367,-87.3762 395.1465,-77.421"/>
-<polygon fill="#000000" stroke="#000000" points="396.549,-80.6394 404.8554,-74.0626 394.2606,-74.024 396.549,-80.6394"/>
+<path fill="none" stroke="#000000" d="M283.0278,-109.9197C313.0428,-100.7991 358.3867,-87.0206 391.2596,-77.0316"/>
+<polygon fill="#000000" stroke="#000000" points="392.48,-80.3189 401.0304,-74.0626 390.4447,-73.6213 392.48,-80.3189"/>
 </g>
 <!-- Duplicates -->
 <g id="node12" class="node">
 <title>Duplicates</title>
 <g id="a_node12"><a xlink:href="duplicates.html" xlink:title="Duplicates" target="_top">
-<polygon fill="none" stroke="#ffffff" points="612.5,-514 544.5,-514 544.5,-495 612.5,-495 612.5,-514"/>
-<text text-anchor="middle" x="578.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Duplicates</text>
+<polygon fill="none" stroke="#ffffff" points="609.5,-514 541.5,-514 541.5,-495 609.5,-495 609.5,-514"/>
+<text text-anchor="middle" x="575.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Duplicates</text>
 </a>
 </g>
 </g>
@@ -237,66 +237,66 @@
 <!-- FlameTime&#45;&gt;MostlyReadWriteLocks -->
 <g id="edge17" class="edge">
 <title>FlameTime&#45;&gt;MostlyReadWriteLocks</title>
-<path fill="none" stroke="#000000" d="M263.4688,-440.4776C196.8125,-423.1486 63.5,-383.0472 63.5,-339.5 63.5,-339.5 63.5,-339.5 63.5,-229.5 63.5,-195.2869 81.4519,-158.7925 93.8826,-137.6233"/>
-<polygon fill="#000000" stroke="#000000" points="96.8998,-139.3979 99.1211,-129.0386 90.9244,-135.7517 96.8998,-139.3979"/>
+<path fill="none" stroke="#000000" d="M260.1726,-445.3987C203.3049,-436.8501 101.5,-411.4927 101.5,-339.5 101.5,-339.5 101.5,-339.5 101.5,-229.5 101.5,-197.8675 104.8316,-161.2526 107.1948,-139.259"/>
+<polygon fill="#000000" stroke="#000000" points="110.6872,-139.5213 108.3196,-129.1944 103.7305,-138.7438 110.6872,-139.5213"/>
 </g>
 <!-- FlameTime&#45;&gt;Logger -->
 <g id="edge11" class="edge">
 <title>FlameTime&#45;&gt;Logger</title>
-<path fill="none" stroke="#000000" d="M300.5,-439.9197C300.5,-432.9083 300.5,-423.1442 300.5,-414.4652"/>
-<polygon fill="#000000" stroke="#000000" points="304.0001,-414.3408 300.5,-404.3408 297.0001,-414.3409 304.0001,-414.3408"/>
+<path fill="none" stroke="#000000" d="M297.5,-439.9197C297.5,-432.9083 297.5,-423.1442 297.5,-414.4652"/>
+<polygon fill="#000000" stroke="#000000" points="301.0001,-414.3408 297.5,-404.3408 294.0001,-414.3409 301.0001,-414.3408"/>
 </g>
 <!-- Types -->
 <g id="node15" class="node">
 <title>Types</title>
 <g id="a_node15"><a xlink:href="types.html" xlink:title="Types" target="_top">
-<polygon fill="none" stroke="#ffffff" points="402.5,-514 362.5,-514 362.5,-495 402.5,-495 402.5,-514"/>
-<text text-anchor="middle" x="382.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Types</text>
+<polygon fill="none" stroke="#ffffff" points="399.5,-514 359.5,-514 359.5,-495 399.5,-495 399.5,-514"/>
+<text text-anchor="middle" x="379.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Types</text>
 </a>
 </g>
 </g>
 <!-- Types&#45;&gt;FlameTime -->
 <g id="edge7" class="edge">
 <title>Types&#45;&gt;FlameTime</title>
-<path fill="none" stroke="#000000" d="M368.2167,-494.9197C355.8289,-486.6109 337.6778,-474.4363 323.2853,-464.7828"/>
-<polygon fill="#000000" stroke="#000000" points="325.1493,-461.8187 314.8948,-459.155 321.25,-467.6321 325.1493,-461.8187"/>
+<path fill="none" stroke="#000000" d="M365.2167,-494.9197C352.8289,-486.6109 334.6778,-474.4363 320.2853,-464.7828"/>
+<polygon fill="#000000" stroke="#000000" points="322.1493,-461.8187 311.8948,-459.155 318.25,-467.6321 322.1493,-461.8187"/>
 </g>
 <!-- MemoryMappings -->
 <g id="node24" class="node">
 <title>MemoryMappings</title>
 <g id="a_node24"><a xlink:href="memory_mappings.html" xlink:title="MemoryMappings" target="_top">
-<polygon fill="none" stroke="#ffffff" points="641.5,-404 527.5,-404 527.5,-385 641.5,-385 641.5,-404"/>
-<text text-anchor="middle" x="584.5" y="-390.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MemoryMappings</text>
+<polygon fill="none" stroke="#ffffff" points="619.5,-404 505.5,-404 505.5,-385 619.5,-385 619.5,-404"/>
+<text text-anchor="middle" x="562.5" y="-390.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MemoryMappings</text>
 </a>
 </g>
 </g>
 <!-- Types&#45;&gt;MemoryMappings -->
 <g id="edge16" class="edge">
 <title>Types&#45;&gt;MemoryMappings</title>
-<path fill="none" stroke="#000000" d="M382.5177,-494.6648C383.098,-480.5191 386.3275,-454.537 401.5,-440 418.2025,-423.9971 472.2266,-411.7973 517.2798,-404.0782"/>
-<polygon fill="#000000" stroke="#000000" points="518.0392,-407.5 527.328,-402.404 516.8887,-400.5952 518.0392,-407.5"/>
+<path fill="none" stroke="#000000" d="M379.5699,-494.7185C380.2151,-480.6397 383.5247,-454.74 398.5,-440 412.72,-426.0034 457.5803,-414.1114 496.7941,-405.9989"/>
+<polygon fill="#000000" stroke="#000000" points="497.5084,-409.4254 506.6199,-404.0189 496.1256,-402.5634 497.5084,-409.4254"/>
 </g>
 <!-- ParallelStorage -->
 <g id="node26" class="node">
 <title>ParallelStorage</title>
 <g id="a_node26"><a xlink:href="parallel_storage.html" xlink:title="ParallelStorage" target="_top">
-<polygon fill="none" stroke="#ffffff" points="506.5,-459 410.5,-459 410.5,-440 506.5,-440 506.5,-459"/>
-<text text-anchor="middle" x="458.5" y="-445.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelStorage</text>
+<polygon fill="none" stroke="#ffffff" points="503.5,-459 407.5,-459 407.5,-440 503.5,-440 503.5,-459"/>
+<text text-anchor="middle" x="455.5" y="-445.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelStorage</text>
 </a>
 </g>
 </g>
 <!-- Types&#45;&gt;ParallelStorage -->
 <g id="edge20" class="edge">
 <title>Types&#45;&gt;ParallelStorage</title>
-<path fill="none" stroke="#000000" d="M395.7382,-494.9197C407.1112,-486.6893 423.7256,-474.6657 437.0035,-465.0567"/>
-<polygon fill="#000000" stroke="#000000" points="439.1093,-467.8532 445.1585,-459.155 435.0054,-462.1823 439.1093,-467.8532"/>
+<path fill="none" stroke="#000000" d="M392.7382,-494.9197C404.1112,-486.6893 420.7256,-474.6657 434.0035,-465.0567"/>
+<polygon fill="#000000" stroke="#000000" points="436.1093,-467.8532 442.1585,-459.155 432.0054,-462.1823 436.1093,-467.8532"/>
 </g>
 <!-- GlobalWeakCache -->
 <g id="node16" class="node">
 <title>GlobalWeakCache</title>
 <g id="a_node16"><a xlink:href="global_weak_cache.html" xlink:title="GlobalWeakCache" target="_top">
-<polygon fill="none" stroke="#ffffff" points="748.5,-514 630.5,-514 630.5,-495 748.5,-495 748.5,-514"/>
-<text text-anchor="middle" x="689.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">GlobalWeakCache</text>
+<polygon fill="none" stroke="#ffffff" points="745.5,-514 627.5,-514 627.5,-495 745.5,-495 745.5,-514"/>
+<text text-anchor="middle" x="686.5" y="-500.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">GlobalWeakCache</text>
 </a>
 </g>
 </g>
@@ -304,76 +304,61 @@
 <g id="node17" class="node">
 <title>GroupedCorrelations</title>
 <g id="a_node17"><a xlink:href="grouped_correlations.html" xlink:title="GroupedCorrelations" target="_top">
-<polygon fill="none" stroke="#ffffff" points="223,-184 92,-184 92,-165 223,-165 223,-184"/>
-<text text-anchor="middle" x="157.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">GroupedCorrelations</text>
+<polygon fill="none" stroke="#ffffff" points="261,-184 130,-184 130,-165 261,-165 261,-184"/>
+<text text-anchor="middle" x="195.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">GroupedCorrelations</text>
 </a>
 </g>
 </g>
 <!-- ParallelLoops&#45;&gt;GroupedCorrelations -->
 <g id="edge8" class="edge">
 <title>ParallelLoops&#45;&gt;GroupedCorrelations</title>
-<path fill="none" stroke="#000000" d="M403.2338,-221.2659C354.0191,-211.8998 273.3195,-196.5418 217.9139,-185.9975"/>
-<polygon fill="#000000" stroke="#000000" points="218.3541,-182.5185 207.8761,-184.0871 217.0454,-189.3951 218.3541,-182.5185"/>
+<path fill="none" stroke="#000000" d="M400.5848,-219.9825C358.4389,-210.6356 294.0384,-196.3533 248.6702,-186.2918"/>
+<polygon fill="#000000" stroke="#000000" points="249.2416,-182.8335 238.721,-184.0853 247.726,-189.6675 249.2416,-182.8335"/>
 </g>
 <!-- MatrixFormats -->
 <g id="node22" class="node">
 <title>MatrixFormats</title>
 <g id="a_node22"><a xlink:href="matrix_formats.html" xlink:title="MatrixFormats" target="_top">
-<polygon fill="none" stroke="#ffffff" points="333.5,-184 241.5,-184 241.5,-165 333.5,-165 333.5,-184"/>
-<text text-anchor="middle" x="287.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MatrixFormats</text>
+<polygon fill="none" stroke="#ffffff" points="371.5,-184 279.5,-184 279.5,-165 371.5,-165 371.5,-184"/>
+<text text-anchor="middle" x="325.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">MatrixFormats</text>
 </a>
 </g>
 </g>
 <!-- ParallelLoops&#45;&gt;MatrixFormats -->
 <g id="edge12" class="edge">
 <title>ParallelLoops&#45;&gt;MatrixFormats</title>
-<path fill="none" stroke="#000000" d="M418.8043,-219.9197C392.7785,-210.9171 353.633,-197.3762 324.8535,-187.421"/>
-<polygon fill="#000000" stroke="#000000" points="325.7394,-184.024 315.1446,-184.0626 323.451,-190.6394 325.7394,-184.024"/>
+<path fill="none" stroke="#000000" d="M422.946,-219.9197C404.2788,-211.219 376.5172,-198.2792 355.3953,-188.4343"/>
+<polygon fill="#000000" stroke="#000000" points="356.7569,-185.2074 346.2144,-184.155 353.7996,-191.5521 356.7569,-185.2074"/>
 </g>
 <!-- ParallelDistances -->
 <g id="node25" class="node">
 <title>ParallelDistances</title>
 <g id="a_node25"><a xlink:href="parallel_distances.html" xlink:title="ParallelDistances" target="_top">
-<polygon fill="none" stroke="#ffffff" points="459.5,-184 351.5,-184 351.5,-165 459.5,-165 459.5,-184"/>
-<text text-anchor="middle" x="405.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelDistances</text>
+<polygon fill="none" stroke="#ffffff" points="497.5,-184 389.5,-184 389.5,-165 497.5,-165 497.5,-184"/>
+<text text-anchor="middle" x="443.5" y="-170.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ParallelDistances</text>
 </a>
 </g>
 </g>
 <!-- ParallelLoops&#45;&gt;ParallelDistances -->
 <g id="edge18" class="edge">
 <title>ParallelLoops&#45;&gt;ParallelDistances</title>
-<path fill="none" stroke="#000000" d="M439.3583,-219.9197C433.7251,-212.363 425.7083,-201.6087 418.8895,-192.4616"/>
-<polygon fill="#000000" stroke="#000000" points="421.6187,-190.2665 412.8359,-184.3408 416.0065,-194.4501 421.6187,-190.2665"/>
+<path fill="none" stroke="#000000" d="M443.5,-219.9197C443.5,-212.9083 443.5,-203.1442 443.5,-194.4652"/>
+<polygon fill="#000000" stroke="#000000" points="447.0001,-194.3408 443.5,-184.3408 440.0001,-194.3409 447.0001,-194.3408"/>
 </g>
 <!-- Permute -->
 <g id="node27" class="node">
 <title>Permute</title>
 <g id="a_node27"><a xlink:href="permute.html" xlink:title="Permute" target="_top">
-<polygon fill="none" stroke="#ffffff" points="471.5,-129 415.5,-129 415.5,-110 471.5,-110 471.5,-129"/>
-<text text-anchor="middle" x="443.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Permute</text>
+<polygon fill="none" stroke="#ffffff" points="568.5,-129 512.5,-129 512.5,-110 568.5,-110 568.5,-129"/>
+<text text-anchor="middle" x="540.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Permute</text>
 </a>
 </g>
 </g>
 <!-- ParallelLoops&#45;&gt;Permute -->
 <g id="edge21" class="edge">
 <title>ParallelLoops&#45;&gt;Permute</title>
-<path fill="none" stroke="#000000" d="M453.6854,-219.5906C461.8885,-207.0518 473.5585,-184.7112 468.5,-165 466.0201,-155.3367 461.011,-145.5236 456.1235,-137.4968"/>
-<polygon fill="#000000" stroke="#000000" points="458.9887,-135.4828 450.6006,-129.0106 453.1218,-139.3011 458.9887,-135.4828"/>
-</g>
-<!-- SparseColumns -->
-<g id="node28" class="node">
-<title>SparseColumns</title>
-<g id="a_node28"><a xlink:href="sparse_columns.html" xlink:title="SparseColumns" target="_top">
-<polygon fill="none" stroke="#ffffff" points="591,-129 490,-129 490,-110 591,-110 591,-129"/>
-<text text-anchor="middle" x="540.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">SparseColumns</text>
-</a>
-</g>
-</g>
-<!-- ParallelLoops&#45;&gt;SparseColumns -->
-<g id="edge22" class="edge">
-<title>ParallelLoops&#45;&gt;SparseColumns</title>
-<path fill="none" stroke="#000000" d="M454.8419,-219.7382C470.769,-201.1002 505.6995,-160.224 525.6864,-136.835"/>
-<polygon fill="#000000" stroke="#000000" points="528.4753,-138.959 532.311,-129.0828 523.1537,-134.4114 528.4753,-138.959"/>
+<path fill="none" stroke="#000000" d="M460.9643,-219.9215C474.6518,-211.753 493.494,-198.9729 506.5,-184 518.2746,-170.4447 527.4392,-152.1091 533.2712,-138.4521"/>
+<polygon fill="#000000" stroke="#000000" points="536.5583,-139.6596 537.0695,-129.0771 530.0706,-137.0311 536.5583,-139.6596"/>
 </g>
 <!-- ZeroCorrelation -->
 <g id="node31" class="node">
@@ -387,77 +372,92 @@
 <!-- ParallelLoops&#45;&gt;ZeroCorrelation -->
 <g id="edge32" class="edge">
 <title>ParallelLoops&#45;&gt;ZeroCorrelation</title>
-<path fill="none" stroke="#000000" d="M473.6731,-219.9197C499.2079,-210.9171 537.6148,-197.3762 565.8513,-187.421"/>
-<polygon fill="#000000" stroke="#000000" points="567.1098,-190.6886 575.377,-184.0626 564.7822,-184.0868 567.1098,-190.6886"/>
+<path fill="none" stroke="#000000" d="M471.1957,-219.9197C497.2215,-210.9171 536.367,-197.3762 565.1465,-187.421"/>
+<polygon fill="#000000" stroke="#000000" points="566.549,-190.6394 574.8554,-184.0626 564.2606,-184.024 566.549,-190.6394"/>
 </g>
 <!-- Handlers -->
 <g id="node19" class="node">
 <title>Handlers</title>
 <g id="a_node19"><a xlink:href="handlers.html" xlink:title="Handlers" target="_top">
-<polygon fill="none" stroke="#ffffff" points="426,-349 367,-349 367,-330 426,-330 426,-349"/>
-<text text-anchor="middle" x="396.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Handlers</text>
+<polygon fill="none" stroke="#ffffff" points="423,-349 364,-349 364,-330 423,-330 423,-349"/>
+<text text-anchor="middle" x="393.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">Handlers</text>
 </a>
 </g>
 </g>
 <!-- Handlers&#45;&gt;MatrixLayouts -->
 <g id="edge14" class="edge">
 <title>Handlers&#45;&gt;MatrixLayouts</title>
-<path fill="none" stroke="#000000" d="M396.5,-329.9197C396.5,-322.9083 396.5,-313.1442 396.5,-304.4652"/>
-<polygon fill="#000000" stroke="#000000" points="400.0001,-304.3408 396.5,-294.3408 393.0001,-304.3409 400.0001,-304.3408"/>
+<path fill="none" stroke="#000000" d="M393.5,-329.9197C393.5,-322.9083 393.5,-313.1442 393.5,-304.4652"/>
+<polygon fill="#000000" stroke="#000000" points="397.0001,-304.3408 393.5,-294.3408 390.0001,-304.3409 397.0001,-304.3408"/>
 </g>
 <!-- KMeans -->
 <g id="node21" class="node">
 <title>KMeans</title>
 <g id="a_node21"><a xlink:href="kmeans.html" xlink:title="KMeans" target="_top">
-<polygon fill="none" stroke="#ffffff" points="397,-129 342,-129 342,-110 397,-110 397,-129"/>
-<text text-anchor="middle" x="369.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">KMeans</text>
+<polygon fill="none" stroke="#ffffff" points="375,-129 320,-129 320,-110 375,-110 375,-129"/>
+<text text-anchor="middle" x="347.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">KMeans</text>
 </a>
 </g>
 </g>
 <!-- MatrixFormats&#45;&gt;SparseStatistics -->
 <g id="edge23" class="edge">
 <title>MatrixFormats&#45;&gt;SparseStatistics</title>
-<path fill="none" stroke="#000000" d="M285.0614,-164.9197C283.2568,-157.8304 280.7359,-147.9269 278.5085,-139.1763"/>
-<polygon fill="#000000" stroke="#000000" points="281.8636,-138.1684 276.0049,-129.3408 275.08,-139.8952 281.8636,-138.1684"/>
+<path fill="none" stroke="#000000" d="M312.6102,-164.9197C301.7092,-156.8177 285.8628,-145.0399 273.0382,-135.5082"/>
+<polygon fill="#000000" stroke="#000000" points="274.8542,-132.497 264.7404,-129.3408 270.6785,-138.1152 274.8542,-132.497"/>
 </g>
 <!-- MatrixFormats&#45;&gt;KMeans -->
 <g id="edge10" class="edge">
 <title>MatrixFormats&#45;&gt;KMeans</title>
-<path fill="none" stroke="#000000" d="M301.7833,-164.9197C314.1711,-156.6109 332.3222,-144.4363 346.7147,-134.7828"/>
-<polygon fill="#000000" stroke="#000000" points="348.75,-137.6321 355.1052,-129.155 344.8507,-131.8187 348.75,-137.6321"/>
+<path fill="none" stroke="#000000" d="M329.3321,-164.9197C332.199,-157.7525 336.2164,-147.7089 339.7447,-138.8882"/>
+<polygon fill="#000000" stroke="#000000" points="343.0994,-139.9255 343.5637,-129.3408 336.6,-137.3257 343.0994,-139.9255"/>
+</g>
+<!-- SparseColumns -->
+<g id="node28" class="node">
+<title>SparseColumns</title>
+<g id="a_node28"><a xlink:href="sparse_columns.html" xlink:title="SparseColumns" target="_top">
+<polygon fill="none" stroke="#ffffff" points="494,-129 393,-129 393,-110 494,-110 494,-129"/>
+<text text-anchor="middle" x="443.5" y="-115.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">SparseColumns</text>
+</a>
+</g>
+</g>
+<!-- MatrixFormats&#45;&gt;SparseColumns -->
+<g id="edge22" class="edge">
+<title>MatrixFormats&#45;&gt;SparseColumns</title>
+<path fill="none" stroke="#000000" d="M346.054,-164.9197C364.7212,-156.219 392.4828,-143.2792 413.6047,-133.4343"/>
+<polygon fill="#000000" stroke="#000000" points="415.2004,-136.5521 422.7856,-129.155 412.2431,-130.2074 415.2004,-136.5521"/>
 </g>
 <!-- ReadOnlyArrays -->
 <g id="node23" class="node">
 <title>ReadOnlyArrays</title>
 <g id="a_node23"><a xlink:href="read_only_arrays.html" xlink:title="ReadOnlyArrays" target="_top">
-<polygon fill="none" stroke="#ffffff" points="548.5,-349 444.5,-349 444.5,-330 548.5,-330 548.5,-349"/>
-<text text-anchor="middle" x="496.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ReadOnlyArrays</text>
+<polygon fill="none" stroke="#ffffff" points="545.5,-349 441.5,-349 441.5,-330 545.5,-330 545.5,-349"/>
+<text text-anchor="middle" x="493.5" y="-335.8" font-family="Sans-Serif" font-size="14.00" fill="#000000">ReadOnlyArrays</text>
 </a>
 </g>
 </g>
 <!-- ReadOnlyArrays&#45;&gt;MatrixLayouts -->
 <g id="edge15" class="edge">
 <title>ReadOnlyArrays&#45;&gt;MatrixLayouts</title>
-<path fill="none" stroke="#000000" d="M479.0813,-329.9197C463.6893,-321.4541 441.001,-308.9755 423.2984,-299.2391"/>
-<polygon fill="#000000" stroke="#000000" points="424.5035,-295.9075 414.0546,-294.155 421.13,-302.041 424.5035,-295.9075"/>
+<path fill="none" stroke="#000000" d="M476.0813,-329.9197C460.6893,-321.4541 438.001,-308.9755 420.2984,-299.2391"/>
+<polygon fill="#000000" stroke="#000000" points="421.5035,-295.9075 411.0546,-294.155 418.13,-302.041 421.5035,-295.9075"/>
 </g>
 <!-- MemoryMappings&#45;&gt;Workloads -->
 <g id="edge27" class="edge">
 <title>MemoryMappings&#45;&gt;Workloads</title>
-<path fill="none" stroke="#000000" d="M601.9245,-384.8518C629.3502,-368.2353 679.5,-331.4341 679.5,-284.5 679.5,-284.5 679.5,-284.5 679.5,-119.5 679.5,-63.6447 612.1715,-33.8382 565.4167,-19.8736"/>
+<path fill="none" stroke="#000000" d="M586.1767,-384.9594C620.3644,-369.4327 679.5,-335.2418 679.5,-284.5 679.5,-284.5 679.5,-284.5 679.5,-119.5 679.5,-63.6447 612.1715,-33.8382 565.4167,-19.8736"/>
 <polygon fill="#000000" stroke="#000000" points="566.3599,-16.5031 555.7836,-17.1305 564.4427,-23.2355 566.3599,-16.5031"/>
 </g>
 <!-- Permute&#45;&gt;Workloads -->
 <g id="edge28" class="edge">
 <title>Permute&#45;&gt;Workloads</title>
-<path fill="none" stroke="#000000" d="M452.668,-109.769C460.9037,-100.8103 473.1095,-86.9818 482.5,-74 493.1342,-59.2987 503.6899,-41.601 511.1325,-28.4655"/>
-<polygon fill="#000000" stroke="#000000" points="514.3544,-29.8738 516.1668,-19.4352 508.2403,-26.4653 514.3544,-29.8738"/>
+<path fill="none" stroke="#000000" d="M538.8139,-109.7382C535.6934,-91.6724 528.9641,-52.713 524.8747,-29.0376"/>
+<polygon fill="#000000" stroke="#000000" points="528.3063,-28.3412 523.1552,-19.0828 521.4084,-29.5327 528.3063,-28.3412"/>
 </g>
 <!-- SparseColumns&#45;&gt;Workloads -->
 <g id="edge29" class="edge">
 <title>SparseColumns&#45;&gt;Workloads</title>
-<path fill="none" stroke="#000000" d="M538.8139,-109.7382C535.6934,-91.6724 528.9641,-52.713 524.8747,-29.0376"/>
-<polygon fill="#000000" stroke="#000000" points="528.3063,-28.3412 523.1552,-19.0828 521.4084,-29.5327 528.3063,-28.3412"/>
+<path fill="none" stroke="#000000" d="M452.668,-109.769C460.9037,-100.8103 473.1095,-86.9818 482.5,-74 493.1342,-59.2987 503.6899,-41.601 511.1325,-28.4655"/>
+<polygon fill="#000000" stroke="#000000" points="514.3544,-29.8738 516.1668,-19.4352 508.2403,-26.4653 514.3544,-29.8738"/>
 </g>
 <!-- UniqueNames -->
 <g id="node29" class="node">
@@ -477,8 +477,8 @@
 <!-- ZeroCorrelation&#45;&gt;Workloads -->
 <g id="edge31" class="edge">
 <title>ZeroCorrelation&#45;&gt;Workloads</title>
-<path fill="none" stroke="#000000" d="M604.0093,-164.9695C605.6548,-152.0687 607.2351,-128.5319 600.5,-110 588.1625,-76.053 559.5826,-44.6502 540.3988,-26.2769"/>
-<polygon fill="#000000" stroke="#000000" points="542.5321,-23.4812 532.8271,-19.231 537.7634,-28.6056 542.5321,-23.4812"/>
+<path fill="none" stroke="#000000" d="M599.1824,-164.7083C594.7401,-151.9146 586.3831,-128.9147 577.5,-110 563.6362,-80.48 544.6761,-47.7322 532.7607,-27.8832"/>
+<polygon fill="#000000" stroke="#000000" points="535.7042,-25.9869 527.5304,-19.246 529.7164,-29.6129 535.7042,-25.9869"/>
 </g>
 </g>
 </svg>

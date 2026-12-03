@@ -1681,7 +1681,7 @@ sparse = sparse_vector(dense)
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">indtype_for_size(size::Integer)::Type
+<code class="language-julia hljs">indtype_for_size(size::Integer; preferred_indtype::Maybe{Type} = nothing)::Type
 </code>
 </pre>
 <p>Return the smallest unsigned integer data type which is large enough to hold indices and offsets for a 
@@ -1696,16 +1696,24 @@ sparse = sparse_vector(dense)
 <code>UInt64
 </code> only for very large data, because smaller index types drastically reduce the amount of space used.
 </p>
+<p>If a 
+<code>preferred_indtype
+</code> is given, and it is large enough, it is returned instead.
+</p>
 <pre>
 <code class="language-julia hljs">println(1000 =&gt; indtype_for_size(1000))
 println(10000000 =&gt; indtype_for_size(10000000))
 println(10000000000 =&gt; indtype_for_size(10000000000))
+println(1000 =&gt; indtype_for_size(1000; preferred_indtype = Int32))
+println(100000 =&gt; indtype_for_size(100000; preferred_indtype = Int16))
 
 # output
 
 1000 =&gt; UInt16
 10000000 =&gt; UInt32
 10000000000 =&gt; UInt64
+1000 =&gt; Int32
+100000 =&gt; UInt32
 </code>
 </pre>
 </div>
