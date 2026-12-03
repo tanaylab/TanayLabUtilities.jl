@@ -133,6 +133,27 @@ nested_test("parallel_loops") do
         @test worker_id_per_position == 1:2
     end
 
+    nested_test("a worker id is held by one task while its body yields") do
+        n_positions = 10 * N_TASK_THREADS
+        function yielding_loop(worker_id_per_position::AbstractVector{<:Integer}, policy::Symbol)::Nothing
+            parallel_loop_wo_rng(1:n_positions; policy) do position
+                worker_id_per_position[position] = current_worker_id(position, n_positions)
+                sleep(0.001)
+                return nothing
+            end
+            return nothing
+        end
+
+        for policy in (:static, :greedy_sticky, :greedy, :dynamic)
+            worker_id_per_position_per_loop = zeros(Int, n_positions, 5)
+            yielding_loop(view(worker_id_per_position_per_loop, :, 5), policy)
+            Threads.@threads :dynamic for loop_index in 1:4
+                yielding_loop(view(worker_id_per_position_per_loop, :, loop_index), policy)
+            end
+            @test all(1 .<= worker_id_per_position_per_loop .<= max_worker_id(n_positions))
+        end
+    end
+
     nested_test("overlapping loops run BLAS at one thread and restore it") do
         if Threads.nthreads() > 1
             saved_blas_threads = BLAS.get_num_threads()
@@ -233,8 +254,7 @@ nested_test("parallel_loops") do
             failure = nothing
             try
                 parallel_loop_wo_rng(1:2) do _
-                    parallel_loop_wo_rng(_ -> nothing, 1:2; nested = true)
-                    return nothing
+                    return parallel_loop_wo_rng(_ -> nothing, 1:2; nested = true)
                 end
             catch exception
                 failure = exception

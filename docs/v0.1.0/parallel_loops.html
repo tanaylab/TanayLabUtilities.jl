@@ -302,11 +302,9 @@
 <code>@threads :static
 </code>, which claim the next index positions from a shared atomic counter. Combines the dynamic load balancing of 
 <code>:greedy
-</code> with the threadid stability of 
+</code> with the sticky workers of 
 <code>:static
-</code>: tasks never migrate, so 
-<code>threadid()
-</code>-indexed scratch is safe inside the body. Pair with a heaviest-first 
+</code>, which never migrate between threads. Pair with a heaviest-first 
 <code>order
 </code> (or 
 <code>weights
@@ -326,16 +324,18 @@
 <code>:greedy_sticky
 </code>, but are 
 <em>non-sticky
-</em> tasks that may migrate across threads at yield points, so 
-<code>threadid()
-</code>-indexed scratch is unsafe under those.
+</em> tasks that may migrate across threads at yield points.
 </li>
 <li>
 <code>:serial
 </code> - run the loop on the calling thread (useful for debugging).
 </li>
 </ul>
-<p>Each claim takes a single position, so the positions are claimed in their order.
+<p>Each claim takes a single position, so the positions are claimed in their order. Per-worker scratch indexed by 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>current_worker_id
+</code>
+</a> is safe under every policy.
 </p>
 <p>If 
 <code>order
@@ -415,15 +415,7 @@
 <code>nesting
 </code> (this is asserted). A loop can&#39;t be both.
 </p>
-<p>The caller is responsible for the scratch contract. Each thread runs one task at a time, so under a sticky top-level 
-<code>:static
-</code>/
-<code>:greedy_sticky
-</code> the body of the nested loop has a stable 
-<code>threadid()
-</code>. However, the caller runs some of the positions in its own task, in the middle of its own outer iteration, so per-thread scratch indexed by inner 
-<code>threadid()
-</code> must not be the scratch of the outer iteration. The caller keeps its own flame stack across the positions it runs.
+<p>The caller is responsible for the scratch contract. The caller runs some of the positions in its own task, in the middle of its own outer iteration, so the scratch of the nested loop must not be the scratch of the outer iteration. The caller keeps its own flame stack across the positions it runs.
 </p>
 <p>The 
 <code>name
@@ -863,17 +855,7 @@ second_draw = with_global_rng(() -&gt; rand(), MersenneTwister(1))
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
 <code>max_worker_id
 </code>
-</a>), and dropped after it. A loop of more columns than threads indexes them by 
-<code>threadid()
-</code>, so the 
-<code>policy
-</code> must keep each task on its thread (
-<code>:greedy_sticky
-</code>, 
-<code>:static
-</code> or 
-<code>:serial
-</code>). If this is invoked from inside another parallel loop, it runs serially (see 
+</a>), and dropped after it. If this is invoked from inside another parallel loop, it runs serially (see 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
 <code>parallel_loop_wo_rng
 </code>
@@ -1232,15 +1214,7 @@ sums = parallel_reduce_columns(
 </code>
 </a>, which reads its columns through these readers.
 </p>
-<p>The readers are created before the loop, so the 
-<code>policy
-</code> must keep each task on its thread (
-<code>:greedy_sticky
-</code>, 
-<code>:static
-</code> or 
-<code>:serial
-</code>). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs serially, unless it is 
+<p>The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs serially, unless it is 
 <code>nested
 </code> (see 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
@@ -1935,7 +1909,7 @@ end
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.N_TASK_THREADS">
 <code>N_TASK_THREADS
 </code>
-</a>, each position has its own buffer. Otherwise, each thread has its own buffer, so the task using it must not move to another thread (use a sticky policy, and don&#39;t yield while using the buffer).
+</a>, each position has its own buffer. Otherwise, each worker task of the top-level loop has its own buffer, under any policy. A loop nested in a parallel loop uses the buffer of the worker task which runs the position. In any other task (e.g., a serial loop at the top level), this is the first buffer.
 </p>
 <p>Inside a parallel loop, the task holds the worker id until the end of its iteration. It is asserted that no other task holds the same worker id of the same loop at the same time.
 </p>

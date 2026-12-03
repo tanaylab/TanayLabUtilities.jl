@@ -222,8 +222,9 @@ end
 The index of the per-worker buffer (allocated for [`max_worker_id`](@ref) workers) to use in a parallel loop of
 `n_positions`, in the iteration at the `position`. This is the position in `1:n_positions`, not the value of the
 iteration's index. If there are no more positions than [`N_TASK_THREADS`](@ref), each position has its own buffer.
-Otherwise, each thread has its own buffer, so the task using it must not move to another thread (use a sticky policy,
-and don't yield while using the buffer).
+Otherwise, each worker task of the top-level loop has its own buffer, under any policy. A loop nested in a parallel
+loop uses the buffer of the worker task which runs the position. In any other task (e.g., a serial loop at the top
+level), this is the first buffer.
 
 Inside a parallel loop, the task holds the worker id until the end of its iteration. It is asserted that no other task
 holds the same worker id of the same loop at the same time.
@@ -241,7 +242,7 @@ holds the same worker id of the same loop at the same time.
     if n_positions <= N_TASK_THREADS
         worker_id = position
     else
-        worker_id = threadid()
+        worker_id = get(task_local_storage(), :worker_index, 1)::Int
         @assert worker_id <= N_TASK_THREADS
     end
     claim_worker_id(worker_id)
@@ -548,6 +549,7 @@ function run_top_level_loop(run_position::Function, n_positions::Integer, policy
     is_done = Atomic{Bool}(false)
 
     function run_worker(worker_index::Integer)::Nothing
+        task_local_storage()[:worker_index] = Int(worker_index)
         if !is_static
             atomic_add!(loop.n_active, 1)
         end
@@ -670,16 +672,17 @@ per position, started by `@threads` with the `policy`. A loop of a single positi
 task. The `policy` is one of:
 
   - `:greedy_sticky` - sticky workers, started by `@threads :static`, which claim the next index positions from a
-    shared atomic counter. Combines the dynamic load balancing of `:greedy` with the threadid stability of `:static`:
-    tasks never migrate, so `threadid()`-indexed scratch is safe inside the body. Pair with a heaviest-first `order`
-    (or `weights`) to attack the tail-latency problem - heavy items dispatch first, light items fill the tail.
+    shared atomic counter. Combines the dynamic load balancing of `:greedy` with the sticky workers of `:static`, which
+    never migrate between threads. Pair with a heaviest-first `order` (or `weights`) to attack the tail-latency
+    problem - heavy items dispatch first, light items fill the tail.
   - `:static` - sticky workers, each running a fixed contiguous chunk of the positions, split as `@threads :static`
     does.
   - `:greedy`, `:dynamic` - workers which claim positions like `:greedy_sticky`, but are *non-sticky* tasks that may
-    migrate across threads at yield points, so `threadid()`-indexed scratch is unsafe under those.
+    migrate across threads at yield points.
   - `:serial` - run the loop on the calling thread (useful for debugging).
 
-Each claim takes a single position, so the positions are claimed in their order.
+Each claim takes a single position, so the positions are claimed in their order. Per-worker scratch indexed by
+[`current_worker_id`](@ref) is safe under every policy.
 
 If `order` is specified, it must be a permutation of the *positions* of `indices` - that is, a length-`length(indices)`
 vector whose values are a permutation of `1:length(indices)`. The body still receives the corresponding
@@ -709,10 +712,9 @@ single position), and a worker with no positions of its own left helps the open 
 Any other loop starts no more workers than positions, and its workers exit when they run out of positions. So a
 `nested` loop must be inside a loop that declares `nesting` (this is asserted). A loop can't be both.
 
-The caller is responsible for the scratch contract. Each thread runs one task at a time, so under a sticky top-level
-`:static`/`:greedy_sticky` the body of the nested loop has a stable `threadid()`. However, the caller runs some of the
-positions in its own task, in the middle of its own outer iteration, so per-thread scratch indexed by inner `threadid()`
-must not be the scratch of the outer iteration. The caller keeps its own flame stack across the positions it runs.
+The caller is responsible for the scratch contract. The caller runs some of the positions in its own task, in the middle
+of its own outer iteration, so the scratch of the nested loop must not be the scratch of the outer iteration. The caller
+keeps its own flame stack across the positions it runs.
 
 The `name` is used for [`flame_timed`](@ref) for the whole loop. If the loop is parallel, the whole loop is a line in
 the serial flame file, and each iteration is a line in the parallel flame file. The serial file therefore gives a view
@@ -1214,10 +1216,9 @@ are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_
 iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are
 handled as in [`parallel_foreach_column_wo_rng`](@ref), which reads its columns through these readers.
 
-The readers are created before the loop, so the `policy` must keep each task on its thread (`:greedy_sticky`, `:static`
-or `:serial`). If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs
-serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of such a loop. If
-this is invoked from inside another parallel loop and the readers need buffers, it invokes the
+The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another
+parallel loop runs serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of
+such a loop. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the
 [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref). To avoid this, create them before the other loop.
 
 ```jldoctest
@@ -1247,7 +1248,7 @@ function new_column_reader_per_worker(
     nested::Bool = false,
     n_positions::Integer,
 )::AbstractVector{<:ColumnReader}
-    @assert policy in (:greedy_sticky, :static, :serial)
+    @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
     is_serial = is_serial_loop(policy; nested)
     n_workers = max_worker_id(n_positions)
 
@@ -1551,12 +1552,10 @@ handler.
 Set `contiguous` to copy each column with gaps (of a strided view or of a transpose) into a buffer, for code that needs
 contiguous memory.
 
-Buffers are allocated before the loop, one per worker (see [`max_worker_id`](@ref)), and dropped after it. A loop of
-more columns than threads indexes them by `threadid()`, so the `policy` must keep each task on its thread
-(`:greedy_sticky`, `:static` or `:serial`). If this is invoked from inside another parallel loop, it runs serially (see
-[`parallel_loop_wo_rng`](@ref)) and allocates a single buffer. If it is `nested`, the idle threads help it, and it
-allocates a buffer per worker. Either way, this allocates inside the other loop, so it invokes the
-[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+Buffers are allocated before the loop, one per worker (see [`max_worker_id`](@ref)), and dropped after it. If this is
+invoked from inside another parallel loop, it runs serially (see [`parallel_loop_wo_rng`](@ref)) and allocates a single
+buffer. If it is `nested`, the idle threads help it, and it allocates a buffer per worker. Either way, this allocates
+inside the other loop, so it invokes the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 A loop that runs this many times over the same `matrix` (e.g. once per group of columns) can create the readers once
 with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per_worker`. These must be readers of this
@@ -1598,7 +1597,7 @@ function parallel_foreach_column_wo_rng(
     nested::Bool = false,
     column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
 )::Nothing
-    @assert policy in (:greedy_sticky, :static, :serial)
+    @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
     @assert column_reader_per_worker === nothing || column_reader_per_worker[1].matrix === matrix
     @assert column_reader_per_worker === nothing || length(column_reader_per_worker) >= max_worker_id(length(columns))
     if isempty(columns)
