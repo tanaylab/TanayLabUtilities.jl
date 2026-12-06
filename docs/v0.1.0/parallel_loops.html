@@ -1368,6 +1368,132 @@ end
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.stored_entries_scratch">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.stored_entries_scratch">
+<code>TanayLabUtilities.ParallelLoops.stored_entries_scratch
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">stored_entries_scratch(matrix::AbstractMatrix)::Any
+</code>
+</pre>
+<p>The scratch for reading ranges of the stored entries of a lazy sparse 
+<code>matrix
+</code> through 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<code>read_stored_entries!
+</code>
+</a>, or 
+<code>nothing
+</code> if its stored entries are already in memory. In that case, the 
+<code>rowvals
+</code> and 
+<code>nonzeros
+</code> of its 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.plain_array">
+<code>plain_array
+</code>
+</a> hold them, and taking it copies nothing. This is 
+<code>nothing
+</code> except for a lazy sparse matrix type (which reads its data on demand), which adds a method for this, 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.stored_entries_alignment">
+<code>stored_entries_alignment
+</code>
+</a> and 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<code>read_stored_entries!
+</code>
+</a>. Such a type returns 
+<code>nothing
+</code> when all its data is already in memory.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.stored_entries_alignment">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.stored_entries_alignment">
+<code>TanayLabUtilities.ParallelLoops.stored_entries_alignment
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">stored_entries_alignment(matrix::AbstractMatrix)::Int
+</code>
+</pre>
+<p>The number of stored entries that 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<code>read_stored_entries!
+</code>
+</a> decodes together in a lazy sparse 
+<code>matrix
+</code>. Reading ranges whose boundaries are multiples of it decodes each group of entries once. A range that cuts a group decodes all of it. This is 1 except for a lazy sparse matrix type.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<code>TanayLabUtilities.ParallelLoops.read_stored_entries!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">read_stored_entries!(
+    rowval_buffer::AbstractVector{&lt;:Integer},
+    nzval_buffer::AbstractVector,
+    scratch::Any,
+    matrix::AbstractMatrix,
+    entry_range::AbstractUnitRange{&lt;:Integer},
+)::Nothing
+</code>
+</pre>
+<p>Read the row indices and the values of the stored entries 
+<code>entry_range
+</code> of a lazy sparse 
+<code>matrix
+</code> into the 
+<code>rowval_buffer
+</code> and the 
+<code>nzval_buffer
+</code>, using the 
+<code>scratch
+</code> from 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.stored_entries_scratch">
+<code>stored_entries_scratch
+</code>
+</a>. Each buffer is as long as the range. The entries are in the order of 
+<code>rowvals
+</code> and 
+<code>nonzeros
+</code>, so the 
+<code>colptr
+</code> of the matrix gives the entries of each column. This allocates nothing, so it can be called in a loop.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.fill_column!">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.fill_column!">
 <code>TanayLabUtilities.ParallelLoops.fill_column!
@@ -2177,8 +2303,26 @@ end
 </a>
 </li>
 <li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_stored_entries!">
+<code>TanayLabUtilities.ParallelLoops.read_stored_entries!
+</code>
+</a>
+</li>
+<li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.start_hang_watchdog">
 <code>TanayLabUtilities.ParallelLoops.start_hang_watchdog
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.stored_entries_alignment">
+<code>TanayLabUtilities.ParallelLoops.stored_entries_alignment
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.stored_entries_scratch">
+<code>TanayLabUtilities.ParallelLoops.stored_entries_scratch
 </code>
 </a>
 </li>

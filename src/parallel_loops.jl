@@ -27,7 +27,10 @@ export parallel_loop_wo_rng
 export parallel_reduce_columns
 export read_column
 export read_column!
+export read_stored_entries!
 export start_hang_watchdog
+export stored_entries_alignment
+export stored_entries_scratch
 export undef_vectors_per_worker
 export with_global_rng
 export write_in_turn
@@ -2025,6 +2028,46 @@ The result is valid until the next call with the same `scratch`. See [`parallel_
 kinds of columns it may return.
 """
 function read_column! end
+
+"""
+    stored_entries_scratch(matrix::AbstractMatrix)::Any
+
+The scratch for reading ranges of the stored entries of a lazy sparse `matrix` through [`read_stored_entries!`](@ref),
+or `nothing` if its stored entries are already in memory. In that case, the `rowvals` and `nonzeros` of its
+[`plain_array`](@ref) hold them, and taking it copies nothing. This is `nothing` except for a lazy sparse matrix type
+(which reads its data on demand), which adds a method for this, [`stored_entries_alignment`](@ref) and
+[`read_stored_entries!`](@ref). Such a type returns `nothing` when all its data is already in memory.
+"""
+function stored_entries_scratch(::AbstractMatrix)::Any
+    return nothing
+end
+
+"""
+    stored_entries_alignment(matrix::AbstractMatrix)::Int
+
+The number of stored entries that [`read_stored_entries!`](@ref) decodes together in a lazy sparse `matrix`. Reading
+ranges whose boundaries are multiples of it decodes each group of entries once. A range that cuts a group decodes all
+of it. This is 1 except for a lazy sparse matrix type.
+"""
+function stored_entries_alignment(::AbstractMatrix)::Int
+    return 1
+end
+
+"""
+    read_stored_entries!(
+        rowval_buffer::AbstractVector{<:Integer},
+        nzval_buffer::AbstractVector,
+        scratch::Any,
+        matrix::AbstractMatrix,
+        entry_range::AbstractUnitRange{<:Integer},
+    )::Nothing
+
+Read the row indices and the values of the stored entries `entry_range` of a lazy sparse `matrix` into the
+`rowval_buffer` and the `nzval_buffer`, using the `scratch` from [`stored_entries_scratch`](@ref). Each buffer is as
+long as the range. The entries are in the order of `rowvals` and `nonzeros`, so the `colptr` of the matrix gives the
+entries of each column. This allocates nothing, so it can be called in a loop.
+"""
+function read_stored_entries! end
 
 """
     fill_column!(fill::Function, matrix::AbstractMatrix, column_index::Integer)::Nothing

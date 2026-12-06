@@ -39,8 +39,9 @@ const PAUSE_CYCLES = 10
     return nothing
 end
 
-# Wait until `is_done()` returns `true`. This spins for a while first, which suits a short wait, then yields to other
-# tasks between rounds of spinning.
+# Wait until `is_done()` returns `true`. This spins for a while first, which suits a short wait. Between rounds of
+# spinning, it yields to other tasks, and then gives the CPU to other threads. The thread that will make `is_done()`
+# true may be waiting for this CPU.
 function wait_until(is_done::Function)::Nothing
     spins = 0
     while !is_done()
@@ -52,6 +53,7 @@ function wait_until(is_done::Function)::Nothing
             GC.safepoint()
         else
             yield()
+            ccall(:sched_yield, Cint, ())
             spins = 0
         end
     end

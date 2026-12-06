@@ -15,6 +15,9 @@ TanayLabUtilities.ParallelLoops.new_column_reader_per_worker
 TanayLabUtilities.ParallelLoops.read_column
 TanayLabUtilities.ParallelLoops.column_scratch
 TanayLabUtilities.ParallelLoops.read_column!
+TanayLabUtilities.ParallelLoops.stored_entries_scratch
+TanayLabUtilities.ParallelLoops.stored_entries_alignment
+TanayLabUtilities.ParallelLoops.read_stored_entries!
 TanayLabUtilities.ParallelLoops.fill_column!
 TanayLabUtilities.ParallelLoops.write_in_turn
 TanayLabUtilities.ParallelLoops.WriteTurns

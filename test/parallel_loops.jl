@@ -1151,6 +1151,15 @@ nested_test("parallel_loops") do
         end
     end
 
+    nested_test("stored entries of in-memory matrices") do
+        values = Float64[row + column / 10 for row in 1:7, column in 1:5]
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        for matrix in (values, sparse_values, read_only_array(sparse_values), NamedArray(sparse_values))
+            @test stored_entries_scratch(matrix) === nothing
+            @test stored_entries_alignment(matrix) == 1
+        end
+    end
+
     nested_test("copy_columns!") do
         values = Float64[row + column / 10 for row in 1:7, column in 1:5]
         sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
