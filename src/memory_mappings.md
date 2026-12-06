@@ -10,6 +10,7 @@ TanayLabUtilities.MemoryMappings.sync_in_background
 TanayLabUtilities.MemoryMappings.release_written_files
 TanayLabUtilities.MemoryMappings.remove_written_files
 TanayLabUtilities.MemoryMappings.wait_for_background_syncs
+TanayLabUtilities.MemoryMappings.touch_mapped_pages
 ```
 
 ## Index

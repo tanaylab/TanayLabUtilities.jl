@@ -35,6 +35,47 @@ function held_stream(path::AbstractString)::Maybe{IOStream}
     return get(TanayLabUtilities.MemoryMappings.WRITTEN_FD_CACHE, abspath(path), nothing)
 end
 
+# Write the file at the `path` out and drop its pages from the page cache (the file must be on a block device).
+function evict_file_pages(path::AbstractString)::Nothing
+    open(path, "r") do io
+        descriptor = Base.cconvert(Cint, fd(io))
+        @assert ccall(:fsync, Cint, (Cint,), descriptor) == 0
+        POSIX_FADV_DONTNEED = Cint(4)
+        @assert ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), descriptor, 0, 0, POSIX_FADV_DONTNEED) == 0
+        return nothing
+    end
+    return nothing
+end
+
+# The number of pages of the memory of the `array`, and how many of them are in the page cache, by `mincore`.
+function resident_pages(array::Array)::Tuple{Int, Int}
+    page_bytes = Int(ccall(:getpagesize, Cint, ()))
+    address = UInt(pointer(array))
+    first_page_address = address - address % page_bytes
+    n_pages = cld(Int(address - first_page_address) + sizeof(array), page_bytes)
+    residency = Vector{UInt8}(undef, n_pages)
+    @assert ccall(
+        :mincore,
+        Cint,
+        (Ptr{Cvoid}, Csize_t, Ptr{UInt8}),
+        Ptr{Cvoid}(first_page_address),
+        n_pages * page_bytes,
+        residency,
+    ) == 0
+    return (n_pages, count(byte -> byte & 0x01 != 0, residency))
+end
+
+# Map a fresh copy of the `values` whose pages aren't in the page cache.
+function mapped_evicted_vector(directory::AbstractString, name::AbstractString, values::Vector{T})::Vector{T} where {T}
+    path = joinpath(directory, name)
+    write(path, values)
+    evict_file_pages(path)
+    vector = mmap_with_small_pages(path, Vector{T})
+    n_pages, n_resident_pages = resident_pages(vector)
+    @assert n_resident_pages < n_pages
+    return vector
+end
+
 function check_new_mapped_file(directory::AbstractString; is_without_block_device::Bool)::Nothing
     path = joinpath(directory, "new.bin")
     write(path, collect(UInt8, 1:100))
@@ -245,5 +286,52 @@ nested_test("memory_mappings") do
         wait_for_background_syncs()
         @test mmap_with_small_pages(failed_path, Vector{UInt8}) == UInt8[7]
         return release_written_files(failed_path)
+    end
+
+    nested_test("touched pages") do
+        directory = mktempdir()
+
+        nested_test("dense") do
+            vector = mapped_evicted_vector(directory, "dense.bin", collect(Float64, 1:(256 * 1024)))
+            touch_mapped_pages(vector)
+            n_pages, n_resident_pages = resident_pages(vector)
+            @test n_resident_pages == n_pages
+        end
+
+        nested_test("sparse") do
+            n_columns = 64 * 1024
+            colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
+            rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
+            nzval = mapped_evicted_vector(directory, "nzval.bin", collect(Float64, 1:n_columns))
+            touch_mapped_pages(SparseMatrixCSC(1, n_columns, colptr, rowval, nzval))
+            for vector in (colptr, rowval, nzval)
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("range") do
+            vector = mapped_evicted_vector(directory, "range.bin", collect(Float64, 1:(256 * 1024)))
+            entries = (64 * 1024 + 1):(192 * 1024)
+            touch_mapped_pages(vector, entries)
+            GC.@preserve vector begin
+                section = Base.unsafe_wrap(Array, pointer(vector, first(entries)), length(entries))
+                n_pages, n_resident_pages = resident_pages(section)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("other") do
+            vector = mapped_evicted_vector(directory, "other.bin", collect(Float64, 1:(256 * 1024)))
+            touch_mapped_pages(view(vector, 1:2:length(vector)))
+            touch_mapped_pages(view(vector, 1:2:length(vector)), 1:(64 * 1024))
+            n_pages, n_resident_pages = resident_pages(vector)
+            @test n_resident_pages < n_pages
+        end
+
+        nested_test("too large") do
+            @test TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(0)
+            @test !TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(typemax(Int))
+        end
     end
 end

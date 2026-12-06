@@ -584,6 +584,47 @@ mmap_with_small_pages(
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.touch_mapped_pages">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.touch_mapped_pages">
+<code>TanayLabUtilities.MemoryMappings.touch_mapped_pages
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">touch_mapped_pages(array::AbstractArray)::Nothing
+touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer})::Nothing
+</code>
+</pre>
+<p>Read one byte of each memory page of the data of the 
+<code>array
+</code>, so that the pages of a memory-mapped file are in the page cache before code reads them in another order (e.g., the columns of each group in turn). Cold data on a network server reads fast only in the order of the file, so this reads it in that order, in parallel. The data of a dense 
+<code>Array
+</code>, or the 
+<code>colptr
+</code>, 
+<code>rowval
+</code> and 
+<code>nzval
+</code> of a 
+<code>SparseMatrixCSC
+</code>, is read. Any other array is left alone. Nothing is read if the data is larger than half of the available memory, since the page cache couldn&#39;t keep it.
+</p>
+<p>Given the 
+<code>entries
+</code> of a 
+<code>vector
+</code>, this reads the pages of just these entries, in order, without starting a parallel loop. This is for code that already reads different parts of the data in parallel.
+</p>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -632,6 +673,12 @@ mmap_with_small_pages(
 <li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
 <code>TanayLabUtilities.MemoryMappings.sync_in_background
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.touch_mapped_pages">
+<code>TanayLabUtilities.MemoryMappings.touch_mapped_pages
 </code>
 </a>
 </li>

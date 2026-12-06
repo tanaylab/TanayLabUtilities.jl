@@ -17,10 +17,13 @@ export release_written_files
 export remap_with_small_pages!
 export remove_written_files
 export sync_in_background
+export touch_mapped_pages
 export wait_for_background_syncs
 export write_file_with_cached_pages
 
+using ..ParallelLoops
 using ..Types
+using SparseArrays
 
 import Mmap
 
@@ -171,7 +174,8 @@ function map_file_with_small_pages(
         Int64(file_offset),
     )
     if reinterpret(Int, mapped) == -1 || (base !== nothing && mapped != base)
-        error("mmap of $(n_bytes) bytes at offset $(file_offset) failed: $(Base.Libc.strerror()): $(io.name)")  # UNTESTED
+        reason = Base.Libc.strerror()  # UNTESTED
+        error("mmap of $(n_bytes) bytes at offset $(file_offset) failed: $(reason): $(io.name)")  # UNTESTED
     end
     @static if Sys.islinux()
         result = ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), mapped, Csize_t(n_bytes), MADV_NOHUGEPAGE)
@@ -241,6 +245,104 @@ function remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::In
         map_file_with_small_pages(io, n_bytes, 0, mapping_protection(io), Ptr{Cvoid}(pointer(array)))
     end
     return nothing
+end
+
+"""
+    touch_mapped_pages(array::AbstractArray)::Nothing
+    touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
+
+Read one byte of each memory page of the data of the `array`, so that the pages of a memory-mapped file are in the page
+cache before code reads them in another order (e.g., the columns of each group in turn). Cold data on a network server
+reads fast only in the order of the file, so this reads it in that order, in parallel. The data of a dense `Array`, or
+the `colptr`, `rowval` and `nzval` of a `SparseMatrixCSC`, is read. Any other array is left alone. Nothing is read if
+the data is larger than half of the available memory, since the page cache couldn't keep it.
+
+Given the `entries` of a `vector`, this reads the pages of just these entries, in order, without starting a parallel
+loop. This is for code that already reads different parts of the data in parallel.
+"""
+function touch_mapped_pages(::AbstractArray)::Nothing
+    return nothing
+end
+
+function touch_mapped_pages(array::Array)::Nothing
+    touch_vectors_pages((array,))
+    return nothing
+end
+
+function touch_mapped_pages(matrix::SparseMatrixCSC)::Nothing
+    touch_vectors_pages((SparseArrays.getcolptr(matrix), rowvals(matrix), nonzeros(matrix)))
+    return nothing
+end
+
+function touch_mapped_pages(::AbstractVector, ::AbstractUnitRange{<:Integer})::Nothing
+    return nothing
+end
+
+function touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
+    if !isempty(entries)
+        @assert 1 <= first(entries) && last(entries) <= length(vector)
+        GC.@preserve vector begin
+            touch_bytes_pages(Ptr{UInt8}(pointer(vector, first(entries))), length(entries) * sizeof(eltype(vector)))
+        end
+    end
+    return nothing
+end
+
+# The bytes each position of the parallel loop of `touch_mapped_pages` reads the pages of.
+const TOUCH_CHUNK_BYTES = 8 << 20
+
+function touch_vectors_pages(arrays::Tuple)::Nothing
+    n_bytes_per_array = Int[sizeof(array) for array in arrays]
+    if is_small_enough_to_touch(sum(n_bytes_per_array))
+        n_chunks_per_array = Int[cld(n_bytes, TOUCH_CHUNK_BYTES) for n_bytes in n_bytes_per_array]
+        n_chunks = sum(n_chunks_per_array)
+        if n_chunks > 0
+            GC.@preserve arrays begin
+                address_per_array = Ptr{UInt8}[Ptr{UInt8}(pointer(array)) for array in arrays]
+                parallel_loop_wo_rng(1:n_chunks; name = "touch_mapped_pages") do chunk_index
+                    array_index = 1
+                    while chunk_index > n_chunks_per_array[array_index]
+                        chunk_index -= n_chunks_per_array[array_index]
+                        array_index += 1
+                    end
+                    first_byte = (chunk_index - 1) * TOUCH_CHUNK_BYTES
+                    n_chunk_bytes = min(TOUCH_CHUNK_BYTES, n_bytes_per_array[array_index] - first_byte)
+                    touch_bytes_pages(address_per_array[array_index] + first_byte, n_chunk_bytes)
+                    return nothing
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# Read one byte of each memory page of the `n_bytes` starting at the `address`.
+function touch_bytes_pages(address::Ptr{UInt8}, n_bytes::Integer)::Nothing
+    if n_bytes > 0
+        page_bytes = Int(ccall(:getpagesize, Cint, ()))
+        for offset in 0:page_bytes:(n_bytes - 1)
+            Base.donotdelete(unsafe_load(address + offset))
+        end
+        Base.donotdelete(unsafe_load(address + n_bytes - 1))
+    end
+    return nothing
+end
+
+# Whether the page cache can keep `n_bytes` of data: no more than half of the available memory (Linux's `MemAvailable`,
+# which counts the page cache that could be dropped; elsewhere, the free memory).
+function is_small_enough_to_touch(n_bytes::Integer)::Bool
+    return n_bytes <= div(available_memory_bytes(), 2)
+end
+
+function available_memory_bytes()::Int
+    if Sys.islinux()
+        for line in eachline("/proc/meminfo")
+            if startswith(line, "MemAvailable:")
+                return parse(Int, split(line)[2]) * 1024
+            end
+        end
+    end
+    return Int(Sys.free_memory())  # UNTESTED
 end
 
 # The handling of new files below rests on measurements of NFSv3 on Linux. A file written through its descriptor while a
