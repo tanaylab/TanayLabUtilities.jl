@@ -1,5 +1,6 @@
 """
-A version of `cor` that returns 0.0 instead of NaN for undefined correlations.
+A version of `cor` that never returns NaN. Two constant vectors correlate 1, and a constant vector correlates 0 with a
+non-constant one.
 """
 module ZeroCorrelation
 
@@ -128,8 +129,9 @@ function ZeroCorrelationBuffers(;
     )
 end
 
-# Buffers for blocks of `resident_width` by `streamed_width`. If `is_resident_panel_shared`, the resident panel is
-# converted once, into a panel shared by all workers, so these hold none.
+# Buffers for blocks of `resident_width` by `streamed_width`. Each panel has a row more than the `n_rows`, which marks
+# the constant columns. If `is_resident_panel_shared`, the resident panel is converted once, into a panel shared by all
+# workers, so these hold none.
 function new_zero_correlation_buffers(;
     n_rows::Integer,
     resident_width::Integer,
@@ -138,8 +140,8 @@ function new_zero_correlation_buffers(;
     is_resident_panel_shared::Bool = false,
 )::ZeroCorrelationBuffers
     return ZeroCorrelationBuffers(
-        Matrix{Float64}(undef, n_rows, is_resident_panel_shared ? 0 : resident_width),
-        Matrix{Float64}(undef, n_rows, streamed_width),
+        Matrix{Float64}(undef, n_rows + 1, is_resident_panel_shared ? 0 : resident_width),
+        Matrix{Float64}(undef, n_rows + 1, streamed_width),
         Matrix{Float64}(undef, resident_width, streamed_width),
         Vector{Float64}(undef, n_statistics_columns),
         Vector{Float64}(undef, n_statistics_columns),
@@ -224,7 +226,7 @@ end
 
 # Fill the column `panel_column` of the `panel` with the values of the column at `position` of a `source`, in `Float64`,
 # read by the worker `worker_id`. Return the mean of the values, and the scale that makes their centered values have a
-# unit norm (0 for a constant column, whose correlations are all 0). Each value is read once.
+# unit norm (0 for a constant column). Each value is read once.
 function fill_panel_column_with_statistics!(
     panel::AbstractMatrix{Float64},
     panel_column::Integer,
@@ -331,26 +333,31 @@ function panel_column_mean_and_scale(
 end
 
 # Fill the `panel` with the values of the columns at `positions` of a `source`, read by the worker `worker_id`, centered
-# and scaled by their own means and scales.
+# and scaled by their own means and scales. The last row of the `panel` is 1 for a constant column, and 0 for any other,
+# so the product of two panels is 1 for two constant columns, and 0 for a constant column and a non-constant one.
 function fill_normalized_panel!(
     panel::AbstractMatrix{Float64},
     source::Union{PlainColumns, ReaderColumns},
     worker_id::Integer,
     positions::UnitRange{Int},
 )::Nothing
-    n_rows = size(panel, 1)
-    @check_turbo_matrix(panel)
+    n_rows = size(panel, 1) - 1
+    @views values_panel = panel[1:n_rows, :]
+    @check_turbo_matrix(values_panel)
     for (panel_column, position) in enumerate(positions)
-        column_mean, column_scale = fill_panel_column_with_statistics!(panel, panel_column, source, worker_id, position)
+        column_mean, column_scale =
+            fill_panel_column_with_statistics!(values_panel, panel_column, source, worker_id, position)
         @turbo for index in 1:n_rows
-            panel[index, panel_column] = (panel[index, panel_column] - column_mean) * column_scale
+            values_panel[index, panel_column] = (values_panel[index, panel_column] - column_mean) * column_scale
         end
+        panel[n_rows + 1, panel_column] = column_scale == 0.0 ? 1.0 : 0.0
     end
     return nothing
 end
 
 # Fill the `panel` with the values of the columns at `positions` of a `source`, read by the worker `worker_id`, centered
-# and scaled by their precomputed means and scales. Each value is read once.
+# and scaled by their precomputed means and scales, with a last row that marks the constant columns, as above. Each
+# value is read once.
 function fill_normalized_panel!(
     panel::AbstractMatrix{Float64},
     source::PlainColumns{<:Real, UnitRange{Int}},
@@ -372,6 +379,7 @@ function fill_normalized_panel!(
             panel[index, panel_column] =
                 (Float64(parent_matrix[first_row + index - 1, column]) - column_mean) * column_scale
         end
+        panel[n_rows + 1, panel_column] = column_scale == 0.0 ? 1.0 : 0.0
     end
     return nothing
 end
@@ -396,6 +404,7 @@ function fill_normalized_panel!(
         @turbo for index in eachindex(rows)
             panel[index, panel_column] = (Float64(parent_matrix[Int(rows[index]), column]) - column_mean) * column_scale
         end
+        panel[length(rows) + 1, panel_column] = column_scale == 0.0 ? 1.0 : 0.0
     end
     return nothing
 end
@@ -462,8 +471,12 @@ function correlate_columns!(
     n_right_columns = size(right_matrix, 2)
     @assert size(right_matrix, 1) == n_rows
     @assert size(output) == (n_left_columns, n_right_columns)
-    if n_rows == 0 || n_left_columns == 0 || n_right_columns == 0
-        output .= 0
+    if n_left_columns == 0 || n_right_columns == 0
+        return nothing
+    end
+    if n_rows == 0
+        # Columns of no values are constant.
+        output .= 1
         return nothing
     end
 
@@ -480,7 +493,8 @@ function correlate_columns!(
     end
 
     if buffers !== nothing
-        @assert size(buffers.resident_panel, 1) >= n_rows
+        @assert size(buffers.resident_panel, 1) > n_rows
+        @assert size(buffers.streamed_panel, 1) > n_rows
         @assert size(buffers.resident_panel, 2) == resident_width
         @assert size(buffers.streamed_panel, 2) == streamed_width
         @assert length(buffers.streamed_mean_per_column) == (is_one_resident_panel ? 0 : n_streamed_columns)
@@ -524,8 +538,9 @@ function correlate_blocks!(
     # over the streamed panels. Otherwise, the loop is over the resident panels, each worker converts its own, and each
     # value of the streamed side is read once per resident panel; its means and scales are computed once, first.
     n_positions = is_one_resident_panel ? n_streamed_panels : n_resident_panels
+    n_panel_rows = n_rows + 1
     shared_resident_panel = if buffers === nothing
-        Matrix{Float64}(undef, n_rows, is_one_resident_panel ? resident_width : 0)
+        Matrix{Float64}(undef, n_panel_rows, is_one_resident_panel ? resident_width : 0)
     else
         buffers.resident_panel
     end
@@ -541,7 +556,7 @@ function correlate_blocks!(
     end
 
     if is_one_resident_panel
-        @views shared_panel = shared_resident_panel[1:n_rows, 1:n_resident_columns]
+        @views shared_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
         fill_normalized_panel!(shared_panel, loop_source(resident_source, 1), 1, 1:n_resident_columns)
     end
 
@@ -562,17 +577,17 @@ function correlate_blocks!(
     function visit_blocks(position::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
         if is_one_resident_panel
             resident_positions = 1:n_resident_columns
-            @views resident_panel = shared_resident_panel[1:n_rows, 1:n_resident_columns]
+            @views resident_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
             streamed_panel_indices = position:position
         else
             resident_positions = panel_positions(position, resident_width, n_resident_columns)
-            @views resident_panel = worker_buffers.resident_panel[1:n_rows, 1:length(resident_positions)]
+            @views resident_panel = worker_buffers.resident_panel[1:n_panel_rows, 1:length(resident_positions)]
             fill_normalized_panel!(resident_panel, resident_columns, worker_id, resident_positions)
             streamed_panel_indices = (is_upper_blocks_only ? position : 1):n_streamed_panels
         end
         for streamed_panel_index in streamed_panel_indices
             streamed_positions = panel_positions(streamed_panel_index, streamed_width, n_streamed_columns)
-            @views streamed_panel = worker_buffers.streamed_panel[1:n_rows, 1:length(streamed_positions)]
+            @views streamed_panel = worker_buffers.streamed_panel[1:n_panel_rows, 1:length(streamed_positions)]
             if is_one_resident_panel
                 fill_normalized_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
             else
@@ -641,9 +656,8 @@ end
         buffers::Maybe{ZeroCorrelationBuffers} = nothing,
     )::AbstractMatrix{<:AbstractFloat}
 
-Same as `cor`, except that undefined cases return 0.0 instead of NaN. In addition, unlike `cor`, this doesn't set
-entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all
-correlations with such vectors to zero, even with themselves.
+Same as `cor`, except for constant columns. Two constant columns correlate 1, even if their values differ. A constant
+column correlates 0 with a non-constant one. Without rows, all columns are constant.
 
 The sums are in `Float64`, and the result doesn't depend on the number of threads. The result is computed in blocks of
 columns, each by a BLAS product of `Float64` panels, so the `matrix` is never copied whole. A `matrix` of at most 256
@@ -662,7 +676,7 @@ zero_cor_between_matrix_columns(m)
 # output
 
 4×4 Matrix{Float32}:
- 0.0   0.0   0.0   0.0
+ 1.0   0.0   0.0   0.0
  0.0   1.0  -1.0   1.0
  0.0  -1.0   1.0  -1.0
  0.0   1.0  -1.0   1.0
@@ -691,7 +705,7 @@ end
         buffers::Maybe{ZeroCorrelationBuffers} = nothing,
     )::AbstractMatrix{<:AbstractFloat}
 
-Same as `cor`, except that undefined cases return 0.0 instead of NaN.
+Same as `cor`, except for constant columns, as in [`zero_cor_between_matrix_columns`](@ref).
 
 The sums are in `Float64`, and the result doesn't depend on the number of threads. The result is computed in blocks of
 columns, each by a BLAS product of `Float64` panels, so neither matrix is copied whole. If one of the matrices has at
@@ -711,7 +725,7 @@ zero_cor_between_matrices_columns(m, n)
 # output
 
 4×3 Matrix{Float32}:
- 0.0   0.0   0.0
+ 1.0   0.0   0.0
  0.0   1.0  -1.0
  0.0  -1.0   1.0
  0.0   1.0  -1.0
@@ -737,27 +751,32 @@ end
 """
     zero_cor_between_vectors(left_vector::AbstractVector, right_vector::AbstractVector)::AbstractFloat
 
-Same as `cor`, except that undefined cases return 0.0 instead of NaN.
+Same as `cor`, except for constant vectors. Two constant vectors correlate 1, even if their values differ. A constant
+vector correlates 0 with a non-constant one. Empty vectors are constant.
 
 ```jldoctest
 using StatsBase
 
 println(cor([1.0, 1.0], [1.0, 2.0]))
+println(cor([1.0, 1.0], [2.0, 2.0]))
 println(cor([1.0, 2.0], [1.0, 2.0]))
 
 # output
 
+NaN
 NaN
 1.0
 ```
 
 ```jldoctest
 println(zero_cor_between_vectors([1.0, 1.0], [1.0, 2.0]))
+println(zero_cor_between_vectors([1.0, 1.0], [2.0, 2.0]))
 println(zero_cor_between_vectors([1.0, 2.0], [1.0, 2.0]))
 
 # output
 
 0.0
+1.0
 1.0
 ```
 """
@@ -775,7 +794,7 @@ function zero_cor_between_vectors(
         left_mean, is_left_constant = mean_and_is_constant(left_values)
         right_mean, is_right_constant = mean_and_is_constant(right_values)
         if is_left_constant || is_right_constant
-            return T(0)
+            return T(is_left_constant && is_right_constant ? 1 : 0)
         end
 
         left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
@@ -792,9 +811,9 @@ end
         result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
     )::AbstractVector{<:AbstractFloat}
 
-Similar to `cor`, except that undefined cases return 0.0 instead of NaN, and returns a vector. This does zero
-allocations if the `result` is provided and the inputs are dense. A sparse vector, or a sparse column, is copied to a
-dense vector first. The sums are in `Float64`, in an order that doesn't depend on any number of threads.
+Similar to `cor`, except for constant vectors, as in [`zero_cor_between_vectors`](@ref), and returns a vector. This
+does zero allocations if the `result` is provided and the inputs are dense. A sparse vector, or a sparse column, is
+copied to a dense vector first. The sums are in `Float64`, in an order that doesn't depend on any number of threads.
 
 ```jldoctest
 using StatsBase
@@ -833,18 +852,18 @@ function zero_cor_between_vector_and_matrix_columns(
 
         left_values = turbo_compatible_values(left_vector)
         left_mean, is_left_constant = mean_and_is_constant(left_values)
-        if is_left_constant
-            output .= 0
-            return output
+        left_squared_norm = if is_left_constant
+            0.0
+        else
+            first(centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean))
         end
-        left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
 
         # Each column is read twice: once for its mean, then for its centered product with the vector and its norm.
         for column_index in 1:n_columns
             @views right_column = turbo_compatible_values(right_matrix[:, column_index])
             right_mean, is_right_constant = mean_and_is_constant(right_column)
-            if is_right_constant
-                output[column_index] = 0
+            if is_left_constant || is_right_constant
+                output[column_index] = is_left_constant && is_right_constant ? 1 : 0
             else
                 product, right_squared_norm =
                     centered_product_and_squared_norm(left_values, left_mean, right_column, right_mean)

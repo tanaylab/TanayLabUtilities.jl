@@ -253,7 +253,7 @@
 <div>
 <p>A version of 
 <code>cor
-</code> that returns 0.0 instead of NaN for undefined correlations.
+</code> that never returns NaN. Two constant vectors correlate 1, and a constant vector correlates 0 with a non-constant one.
 </p>
 </div>
 </section>
@@ -281,9 +281,7 @@
 </pre>
 <p>Same as 
 <code>cor
-</code>, except that undefined cases return 0.0 instead of NaN. In addition, unlike 
-<code>cor
-</code>, this doesn&#39;t set entries to one when correlating matrices and a constant vector is correlated with itself. It properly sets all correlations with such vectors to zero, even with themselves.
+</code>, except for constant columns. Two constant columns correlate 1, even if their values differ. A constant column correlates 0 with a non-constant one. Without rows, all columns are constant.
 </p>
 <p>The sums are in 
 <code>Float64
@@ -316,7 +314,7 @@ zero_cor_between_matrix_columns(m)
 # output
 
 4×4 Matrix{Float32}:
- 0.0   0.0   0.0   0.0
+ 1.0   0.0   0.0   0.0
  0.0   1.0  -1.0   1.0
  0.0  -1.0   1.0  -1.0
  0.0   1.0  -1.0   1.0
@@ -349,7 +347,11 @@ zero_cor_between_matrix_columns(m)
 </pre>
 <p>Same as 
 <code>cor
-</code>, except that undefined cases return 0.0 instead of NaN.
+</code>, except for constant columns, as in 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.zero_cor_between_matrix_columns">
+<code>zero_cor_between_matrix_columns
+</code>
+</a>.
 </p>
 <p>The sums are in 
 <code>Float64
@@ -379,7 +381,7 @@ zero_cor_between_matrices_columns(m, n)
 # output
 
 4×3 Matrix{Float32}:
- 0.0   0.0   0.0
+ 1.0   0.0   0.0
  0.0   1.0  -1.0
  0.0  -1.0   1.0
  0.0   1.0  -1.0
@@ -455,7 +457,11 @@ zero_cor_between_matrices_columns(m, n)
 </pre>
 <p>Similar to 
 <code>cor
-</code>, except that undefined cases return 0.0 instead of NaN, and returns a vector. This does zero allocations if the 
+</code>, except for constant vectors, as in 
+<a href="zero_correlation.html#TanayLabUtilities.ZeroCorrelation.zero_cor_between_vectors">
+<code>zero_cor_between_vectors
+</code>
+</a>, and returns a vector. This does zero allocations if the 
 <code>result
 </code> is provided and the inputs are dense. A sparse vector, or a sparse column, is copied to a dense vector first. The sums are in 
 <code>Float64
@@ -505,27 +511,31 @@ println(zero_cor_between_vector_and_matrix_columns([1.0, 2.0], [1.0 2.0; 2.0 1.0
 </pre>
 <p>Same as 
 <code>cor
-</code>, except that undefined cases return 0.0 instead of NaN.
+</code>, except for constant vectors. Two constant vectors correlate 1, even if their values differ. A constant vector correlates 0 with a non-constant one. Empty vectors are constant.
 </p>
 <pre>
 <code class="language-julia hljs">using StatsBase
 
 println(cor([1.0, 1.0], [1.0, 2.0]))
+println(cor([1.0, 1.0], [2.0, 2.0]))
 println(cor([1.0, 2.0], [1.0, 2.0]))
 
 # output
 
+NaN
 NaN
 1.0
 </code>
 </pre>
 <pre>
 <code class="language-julia hljs">println(zero_cor_between_vectors([1.0, 1.0], [1.0, 2.0]))
+println(zero_cor_between_vectors([1.0, 1.0], [2.0, 2.0]))
 println(zero_cor_between_vectors([1.0, 2.0], [1.0, 2.0]))
 
 # output
 
 0.0
+1.0
 1.0
 </code>
 </pre>

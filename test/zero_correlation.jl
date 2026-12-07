@@ -19,20 +19,58 @@ nested_test("zero_correlation") do
         @test zero_cor_between_matrix_columns(matrix) ≈ cor(matrix)
     end
 
-    nested_test("constant column correlates 0 with every column") do
-        matrix = Float64[1 2 7; 1 3 5; 1 1 4; 1 5 3]
-        correlations = zero_cor_between_matrix_columns(matrix)
-        @test correlations[:, 1] == zeros(3)
-        @test correlations[1, :] == zeros(3)
-        @test correlations[2:3, 2:3] ≈ cor(matrix[:, 2:3])
-        vector_correlations = zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix)
-        @test vector_correlations[1] == 0
-        @test vector_correlations[2:3] ≈ vec(cor(matrix[:, 2], matrix[:, 2:3]))
+    nested_test("constant columns correlate 1 with each other and 0 with the others") do
+        matrix = Float64[1 2 7 5; 1 3 5 5; 1 1 4 5; 1 5 3 5]
+        expected_correlations = zeros(4, 4)
+        expected_correlations[[1, 4], [1, 4]] .= 1
+        expected_correlations[2:3, 2:3] .= cor(matrix[:, 2:3])
+        @test zero_cor_between_matrix_columns(matrix) ≈ expected_correlations
+        @test zero_cor_between_matrices_columns(matrix, matrix[:, [4, 2]]) ≈ expected_correlations[:, [4, 2]]
+        @test zero_cor_between_matrices_columns(matrix[:, [4, 2]], matrix) ≈ expected_correlations[[4, 2], :]
+        @test zero_cor_between_vector_and_matrix_columns(matrix[:, 1], matrix) ≈ expected_correlations[1, :]
+        @test zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix) ≈ expected_correlations[2, :]
+        @test zero_cor_between_vectors(matrix[:, 1], matrix[:, 4]) == 1
+        @test zero_cor_between_vectors(matrix[:, 1], matrix[:, 2]) == 0
+        @test zero_cor_between_vectors(matrix[:, 2], matrix[:, 4]) == 0
     end
 
-    nested_test("no rows gives zeros") do
-        @test zero_cor_between_matrix_columns(zeros(Float32, 0, 3)) == zeros(Float32, 3, 3)
-        @test zero_cor_between_vector_and_matrix_columns(zeros(Float32, 0), zeros(Float32, 0, 3)) == zeros(Float32, 3)
+    # With more than 256 columns, the means and scales of the streamed columns are computed before their blocks.
+    nested_test("constant columns in blocks") do
+        matrix = randn(Random.Xoshiro(8), Float32, 50, 300)
+        matrix[:, 5] .= 2
+        matrix[:, 290] .= -1
+        constant_columns = [5, 290]
+        other_columns = setdiff(1:300, constant_columns)
+        buffers = ZeroCorrelationBuffers(; n_rows = 50, n_left_columns = 300, n_right_columns = 300)
+        buffers_result = Matrix{Float32}(undef, 300, 300)
+        zero_cor_between_matrix_columns(matrix; result = buffers_result, buffers)
+        for correlations in (
+            zero_cor_between_matrix_columns(matrix),
+            buffers_result,
+            zero_cor_between_matrices_columns(matrix, matrix),
+            zero_cor_between_matrices_columns(matrix[:, 1:10], matrix),
+            zero_cor_between_matrices_columns(matrix, matrix[:, 1:10]),
+        )
+            n_left_columns, n_right_columns = size(correlations)
+            left_constant_columns = filter(column -> column <= n_left_columns, constant_columns)
+            right_constant_columns = filter(column -> column <= n_right_columns, constant_columns)
+            left_other_columns = filter(column -> column <= n_left_columns, other_columns)
+            right_other_columns = filter(column -> column <= n_right_columns, other_columns)
+            @test all(correlations[left_constant_columns, right_constant_columns] .== 1)
+            @test all(correlations[left_constant_columns, right_other_columns] .== 0)
+            @test all(correlations[left_other_columns, right_constant_columns] .== 0)
+        end
+    end
+
+    nested_test("no rows gives ones") do
+        @test zero_cor_between_matrix_columns(zeros(Float32, 0, 3)) == ones(Float32, 3, 3)
+        @test zero_cor_between_vector_and_matrix_columns(zeros(Float32, 0), zeros(Float32, 0, 3)) == ones(Float32, 3)
+        @test zero_cor_between_vectors(zeros(Float32, 0), zeros(Float32, 0)) == 1
+    end
+
+    nested_test("no columns gives an empty result") do
+        @test size(zero_cor_between_matrix_columns(zeros(Float32, 3, 0))) == (0, 0)
+        @test size(zero_cor_between_matrices_columns(zeros(Float32, 3, 2), zeros(Float32, 3, 0))) == (2, 0)
     end
 
     nested_test("sparse inputs give the dense results") do
