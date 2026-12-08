@@ -291,15 +291,37 @@ nested_test("matrix_formats") do
         sparse_values =
             sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:70, column in 1:50])
         for source in (view(sparse_values, 1:2:70, :), view(sparse_values, [12, 3, 9], 2:40))
-            bestified = bestify(source)
+            bestified = bestify(source; min_sparse_saving_kb = 0)
             @test issparse(bestified)
             @test bestified == source
         end
-        # Row 7 is all stored, so these rows are denser than sparse storage saves.
+        # Row 7 is all stored, so with 64-bit indices these rows are denser than sparse storage saves.
         dense_rows = view(sparse_values, [7, 3, 9], 2:40)
-        bestified = bestify(dense_rows)
+        bestified = bestify(dense_rows; min_sparse_saving_kb = 0, indtype = Int64)
         @test !issparse(bestified)
         @test bestified == dense_rows
+    end
+
+    nested_test("bestify of a sparse matrix uses a smaller index type") do
+        values = Float32[(row + column) % 50 == 0 ? 1 : 0 for row in 1:1000, column in 1:1000]
+        wide_sparse = SparseMatrixCSC{Float32, Int64}(values)
+        bestified = bestify(wide_sparse)
+        @test bestified isa SparseMatrixCSC{Float32, UInt16}
+        @test bestified == wide_sparse
+        @test bestify(wide_sparse; indtype = Int64) === wide_sparse
+    end
+
+    nested_test("bestify keeps a small saving") do
+        dense = zeros(Int32, 5, 5)
+        dense[1, 1] = 1
+        @test bestify(dense) === dense
+        @test issparse(bestify(dense; min_sparse_saving_kb = 0))
+
+        # Int64 to UInt16 indices saves 1,206 bytes.
+        narrow_sparse =
+            SparseMatrixCSC{Float32, Int64}(Float32[row == column ? 1 : 0 for row in 1:100, column in 1:100])
+        @test bestify(narrow_sparse) === narrow_sparse
+        @test bestify(narrow_sparse; min_sparse_saving_kb = 0) isa SparseMatrixCSC{Float32, UInt16}
     end
 
     nested_test("copy_array of a view of a flipped sparse matrix keeps its layout") do

@@ -20,9 +20,9 @@ using ..Types
 """
     ReusableStorage(create::Function)::ReusableStorage
 
-Implement resuable storage for parallel computations. This allocates and reuses the minimal number of instances of some
+Implement reusable storage for parallel computations. This allocates and reuses the minimal number of instances of some
 data for (re)use by parallel tasks. The `create` function should return a new instance of the data. If a previous task
-has used the data, we will call [`reset_reusable_storage!`]@(ref) to bring it back it to its initial state.
+has used the data, we will call [`reset_reusable_storage!`](@ref) to bring it back to its initial state.
 
 !!! note
 

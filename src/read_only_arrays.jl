@@ -4,19 +4,19 @@ to be copy-free for efficiency (in particular, matrices can be several GBs). How
 code to access vector or matrix data and accidentally modify it in-place, thereby corrupting it and causing all sort of
 hard-to-debug hilarity. Julia in its infinite wisdom takes the view that "everything is mutable" so has no builtin
 notion of "read-only view of an array", probably due to the general weakness of its type system (which might be a price
-paid for efficient multiple dispatch?). Luckily the `SparseArraysReadOnly` package happens to implement something along
-these lines, which we shamelessly ab/use for our purposes and re-export as `ReadOnlyArray`.
+paid for efficient multiple dispatch?). Luckily `SparseArrays.ReadOnly` happens to implement something along these
+lines, which we shamelessly ab/use for our purposes and re-export as `ReadOnlyArray`.
 
 !!! note
 
     The read-only array functions below are restricted to dealing with normal (dense) arrays, `SparseArrays`,
-    `NamedArrays`, `PermutedDimsArray`, and `LinearAlgebra` arrays (specifically, `Transpose` and `Adjoint`), as these
-    are the types we actually use. YMMV if using more exotic matrix types. In theory you could extend the implementation
-    to cover such types as well.
+    `NamedArrays`, `PermutedDimsArray`, `LinearAlgebra` arrays (specifically, `Transpose` and `Adjoint`), and views
+    (`SubArray`), as these are the types we actually use. YMMV if using more exotic matrix types. In theory you could
+    extend the implementation to cover such types as well.
 
 When using "wrapper" array types, we try to push the "read-only-ness" as far down the stack of wrappers as possible.
-Thus applying this to a `NamedArray`, `PermutedDimsArray`, `Transpose`, `Adjoint` will wrap the `parent` of the array
-rather than the array itself. However `SparseArrays` have chosen to implement `ReadOnly` as a wrapper around
+Thus applying this to a `NamedArray`, `PermutedDimsArray`, `Transpose`, `Adjoint` or a view will wrap the `parent` of
+the array rather than the array itself. However `SparseArrays` have chosen to implement `ReadOnly` as a wrapper around
 `SparseArray` rather than as a wrapper for the internal data, presumably because it would have required them to
 separately wrap each of the internal arrays. IMVHO it would have been better if they went that way anyway and in general
 would have allowed for a wider range of array types for the internal arrays, as that would have allowed all sort of
@@ -36,12 +36,12 @@ using NamedArrays
 using SparseArrays
 
 """
-Just a rename (and re-export) of the internal ``ReadOnlyArray``.
+A rename (and re-export) of `SparseArrays.ReadOnly`, an immutable wrapper of an array.
 """
 const ReadOnlyArray = SparseArrays.ReadOnly
 
 """
-    read_only_array(array::AbstractArray):AbstractArray
+    read_only_array(array::AbstractArray)::AbstractArray
 
 An immutable view of an `array`, using `SparseArrays.ReadOnly`. If the array is already immutable, it is returned as-is.
 
@@ -105,6 +105,16 @@ adjointed_read_only = read_only_array(adjointed)
 @assert is_read_only_array(adjointed_read_only);
 @assert read_only_array(adjointed_read_only) === adjointed_read_only;
 
+# View
+
+viewed = view(base, :, 2:3)
+@assert !is_read_only_array(viewed);
+
+viewed_read_only = read_only_array(viewed)
+@assert viewed_read_only isa SubArray;
+@assert is_read_only_array(viewed_read_only);
+@assert read_only_array(viewed_read_only) === viewed_read_only;
+
 # Sparse
 
 using SparseArrays
@@ -157,6 +167,16 @@ function read_only_array(array::Adjoint)::Adjoint
         return array
     else
         return Adjoint(read_only_parent_array)
+    end
+end
+
+function read_only_array(array::SubArray)::SubArray
+    parent_array = parent(array)
+    read_only_parent_array = read_only_array(parent_array)
+    if read_only_parent_array === parent_array
+        return array
+    else
+        return view(read_only_parent_array, parentindices(array)...)
     end
 end
 

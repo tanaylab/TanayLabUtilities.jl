@@ -1436,37 +1436,42 @@ end
     bestify(
         matrix::AbstractMatrix;
         min_sparse_saving_fraction::AbstractFloat = $(DEFAULT.min_sparse_saving_fraction),
+        min_sparse_saving_kb::Real = $(DEFAULT.min_sparse_saving_kb),
         copy::Bool = false,
         eltype::Maybe{Type} = nothing,
+        indtype::Maybe{Type} = nothing,
     )::AbstractMatrix
 
     bestify(
         matrix::AbstractVector;
         min_sparse_saving_fraction::AbstractFloat = $(DEFAULT.min_sparse_saving_fraction),
+        min_sparse_saving_kb::Real = $(DEFAULT.min_sparse_saving_kb),
         copy::Bool = false,
         eltype::Maybe{Type} = nothing,
+        indtype::Maybe{Type} = nothing,
     )::AbstractVector
 
-Return a "best" (dense or sparse) version of an array. The sparse format is chosen if it saves at least
-`min_sparse_saving_fraction` of the storage of the dense format. If `copy`, this will create a copy even if it is
-already in the best format. The copy is never read-only. See [`MatrixFormats`](@ref TanayLabUtilities.MatrixFormats) for
-when to use which function.
+Return a "best" (dense or sparse) version of an array, which takes the least storage. A change of format must save
+enough to matter: at least `min_sparse_saving_fraction` of the current storage, and at least `min_sparse_saving_kb`
+kilobytes (binary, 1 KB = 1024 bytes; the default is one memory page). The sparse format is chosen if it saves that much
+relative to the dense format. If `copy`, this will create a copy even if it is already in the best format. The copy is
+never read-only. See [`MatrixFormats`](@ref TanayLabUtilities.MatrixFormats) for when to use which function.
 
-If `eltype` is specified, computes the savings (and create the "best" version) using this element type. In addition, if
-given a sparse matrix, we consider the [`indtype_for_size`](@ref) for it, and if that saves
-`min_sparse_saving_fraction` relative to the current sparse representation, we'll create a new one using the
-better (smaller) `indtype`.
+If `eltype` is specified, computes the savings (and creates the "best" version) using this element type. If `indtype`
+is specified, a sparse result uses it. Otherwise, a sparse result uses the smallest index type that fits it (see
+[`indtype_for_size`](@ref)). A sparse array switches to that smaller index type only if this saves enough relative to
+its current storage, or if it is copied anyway.
 
 ```jldoctest
 using LinearAlgebra
 
 # Dense
 
-dense = zeros(Int32, 5, 5)
-view(dense, diagind(dense)) .= 1
+dense = zeros(Int32, 100, 100)
+dense[:, 1:30] .= 1
 
 @assert bestify(dense) == dense
-@assert brief(bestify(dense)) == "5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])"
+@assert brief(bestify(dense)) == "100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])"
 
 @assert bestify(dense; min_sparse_saving_fraction = 0.6) === dense
 
@@ -1474,25 +1479,25 @@ view(dense, diagind(dense)) .= 1
 
 sparse = sparse_matrix_csc(dense)
 @assert bestify(sparse) === sparse
-@assert brief(sparse) == "5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])"
+@assert brief(sparse) == "100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])"
 
 # ReadOnly
 
 read_only = read_only_array(dense)
 @assert bestify(read_only; min_sparse_saving_fraction = 0.6) === read_only
-@assert brief(read_only) == "5 x 5 x Int32 in Columns (ReadOnly, Dense)"
+@assert brief(read_only) == "100 x 100 x Int32 in Columns (ReadOnly, Dense)"
 
 @assert bestify(read_only) == read_only
-@assert brief(bestify(read_only)) == "5 x 5 x Int32 in Columns (ReadOnly, Sparse 5 (20%) [UInt16])"
-@assert brief(bestify(read_only; copy = true)) == "5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])"
+@assert brief(bestify(read_only)) == "100 x 100 x Int32 in Columns (ReadOnly, Sparse 3,000 (30%) [UInt16])"
+@assert brief(bestify(read_only; copy = true)) == "100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])"
 
 read_only = read_only_array(sparse)
 @assert bestify(read_only) === read_only
-@assert brief(read_only) == "5 x 5 x Int32 in Columns (ReadOnly, Sparse 5 (20%) [UInt16])"
-@assert brief(bestify(read_only; copy = true)) == "5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])"
+@assert brief(read_only) == "100 x 100 x Int32 in Columns (ReadOnly, Sparse 3,000 (30%) [UInt16])"
+@assert brief(bestify(read_only; copy = true)) == "100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])"
 
 @assert bestify(read_only; min_sparse_saving_fraction = 0.6) == read_only
-@assert brief(bestify(read_only; min_sparse_saving_fraction = 0.6)) == "5 x 5 x Int32 in Columns (ReadOnly, Dense)"
+@assert brief(bestify(read_only; min_sparse_saving_fraction = 0.6)) == "100 x 100 x Int32 in Columns (ReadOnly, Dense)"
 
 # Named
 
@@ -1500,49 +1505,49 @@ using NamedArrays
 
 named = NamedArray(dense)
 @assert bestify(named; min_sparse_saving_fraction = 0.6) === named
-@assert brief(named) == "5 x 5 x Int32 in Columns (Named, Dense)"
+@assert brief(named) == "100 x 100 x Int32 in Columns (Named, Dense)"
 
 @assert bestify(named) == named
-@assert brief(bestify(named)) == "5 x 5 x Int32 in Columns (Named, Sparse 5 (20%) [UInt16])"
+@assert brief(bestify(named)) == "100 x 100 x Int32 in Columns (Named, Sparse 3,000 (30%) [UInt16])"
 
 named = NamedArray(sparse)
 @assert bestify(named) === named
-@assert brief(named) == "5 x 5 x Int32 in Columns (Named, Sparse 5 (20%) [UInt16])"
+@assert brief(named) == "100 x 100 x Int32 in Columns (Named, Sparse 3,000 (30%) [UInt16])"
 
 @assert bestify(named; min_sparse_saving_fraction = 0.6) == named
-@assert brief(bestify(named; min_sparse_saving_fraction = 0.6)) == "5 x 5 x Int32 in Columns (Named, Dense)"
+@assert brief(bestify(named; min_sparse_saving_fraction = 0.6)) == "100 x 100 x Int32 in Columns (Named, Dense)"
 
 # Permuted
 
 permuted = PermutedDimsArray(dense, (2, 1))
 @assert bestify(permuted; min_sparse_saving_fraction = 0.6) === permuted
-@assert brief(permuted) == "5 x 5 x Int32 in Rows (Permute, Dense)"
+@assert brief(permuted) == "100 x 100 x Int32 in Rows (Permute, Dense)"
 
 @assert bestify(permuted) == permuted
-@assert brief(bestify(permuted)) == "5 x 5 x Int32 in Rows (Permute, Sparse 5 (20%) [UInt16])"
+@assert brief(bestify(permuted)) == "100 x 100 x Int32 in Rows (Permute, Sparse 3,000 (30%) [UInt16])"
 
 permuted = PermutedDimsArray(sparse, (1, 2))
 @assert bestify(permuted) === permuted
-@assert brief(permuted) == "5 x 5 x Int32 in Columns (!Permute, Sparse 5 (20%) [UInt16])"
+@assert brief(permuted) == "100 x 100 x Int32 in Columns (!Permute, Sparse 3,000 (30%) [UInt16])"
 
 @assert bestify(permuted; min_sparse_saving_fraction = 0.6) == permuted
-@assert brief(bestify(permuted; min_sparse_saving_fraction = 0.6)) == "5 x 5 x Int32 in Columns (!Permute, Dense)"
+@assert brief(bestify(permuted; min_sparse_saving_fraction = 0.6)) == "100 x 100 x Int32 in Columns (!Permute, Dense)"
 
 # LinearAlgebra
 
 transposed = transpose(dense)
 @assert bestify(transposed; min_sparse_saving_fraction = 0.6) === transposed
-@assert brief(transposed) == "5 x 5 x Int32 in Rows (Transpose, Dense)"
+@assert brief(transposed) == "100 x 100 x Int32 in Rows (Transpose, Dense)"
 
 @assert bestify(transposed) == transposed
-@assert brief(bestify(transposed)) == "5 x 5 x Int32 in Rows (Transpose, Sparse 5 (20%) [UInt16])"
+@assert brief(bestify(transposed)) == "100 x 100 x Int32 in Rows (Transpose, Sparse 3,000 (30%) [UInt16])"
 
 adjointed = adjoint(sparse)
 @assert bestify(adjointed) === adjointed
-@assert brief(adjointed) == "5 x 5 x Int32 in Rows (Adjoint, Sparse 5 (20%) [UInt16])"
+@assert brief(adjointed) == "100 x 100 x Int32 in Rows (Adjoint, Sparse 3,000 (30%) [UInt16])"
 
 @assert bestify(adjointed; min_sparse_saving_fraction = 0.6) == adjointed
-@assert brief(bestify(adjointed; min_sparse_saving_fraction = 0.6)) == "5 x 5 x Int32 in Rows (Adjoint, Dense)"
+@assert brief(bestify(adjointed; min_sparse_saving_fraction = 0.6)) == "100 x 100 x Int32 in Rows (Adjoint, Dense)"
 
 # output
 
@@ -1553,11 +1558,11 @@ using LinearAlgebra
 
 # Dense
 
-dense = zeros(Int32, 3)
-dense[1] = 1
+dense = zeros(Int32, 3000)
+dense[1:1000] .= 1
 
 @assert bestify(dense) == dense
-@assert brief(bestify(dense)) == "3 x Int32 (Sparse 1 (33%) [UInt16])"
+@assert brief(bestify(dense)) == "3,000 x Int32 (Sparse 1,000 (33%) [UInt16])"
 
 @assert bestify(dense; min_sparse_saving_fraction = 0.6) === dense
 
@@ -1565,7 +1570,7 @@ dense[1] = 1
 
 sparse = sparse_vector(dense)
 @assert bestify(sparse) === sparse
-@assert brief(sparse) == "3 x Int32 (Sparse 1 (33%) [UInt16])"
+@assert brief(sparse) == "3,000 x Int32 (Sparse 1,000 (33%) [UInt16])"
 
 # output
 
@@ -1574,31 +1579,41 @@ sparse = sparse_vector(dense)
 @documented function bestify(
     array::AbstractArray;
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
     eltype = something(eltype, Base.eltype(array))
-    indtype = resolved_indtype(array, indtype)
 
     if issparse(array) && n_stored_values(array) === nothing
         # Counting the stored values of a view of some of the rows would scan them, so the view is copied once instead,
         # and the copy is the one compared.
-        return bestify(sparsify(array; eltype, indtype, copy = true); min_sparse_saving_fraction)
+        return bestify(
+            sparsify(array; eltype, indtype, copy = true);
+            min_sparse_saving_fraction,
+            min_sparse_saving_kb,
+            indtype,
+        )
     end
 
+    requested_indtype = indtype
+    indtype = something(requested_indtype, smallest_indtype(array))
     n_nonzeros_per_column = dense_n_nonzeros_per_column(array)
 
     dense_storage = dense_array_storage(array; eltype)
     sparse_storage = sparse_array_storage(array; eltype, indtype, n_nonzeros_per_column)
 
-    if sparse_storage > dense_storage * (1.0 - min_sparse_saving_fraction)
+    if !is_saving_enough(dense_storage, sparse_storage; min_sparse_saving_fraction, min_sparse_saving_kb)
         return densify(array; eltype, copy)
     end
 
-    if !copy && issparse(array)
-        current_storage = sparse_array_storage(array; eltype, indtype = SparseArrays.indtype(array))
-        copy = sparse_storage <= current_storage * (1.0 - min_sparse_saving_fraction)
+    if issparse(array) && requested_indtype === nothing && !copy && eltype == Base.eltype(array)
+        current_indtype = SparseArrays.indtype(array)
+        current_storage = sparse_array_storage(array; eltype, indtype = current_indtype)
+        if !is_saving_enough(current_storage, sparse_storage; min_sparse_saving_fraction, min_sparse_saving_kb)
+            indtype = current_indtype
+        end
     end
 
     if n_nonzeros_per_column !== nothing
@@ -1612,11 +1627,12 @@ end
 function bestify(
     array::ReadOnlyArray;
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
-    parent_array = bestify(parent(array); min_sparse_saving_fraction, copy, eltype, indtype)
+    parent_array = bestify(parent(array); min_sparse_saving_fraction, min_sparse_saving_kb, copy, eltype, indtype)
     if copy
         return parent_array
     elseif parent_array === parent(array)
@@ -1629,11 +1645,12 @@ end
 function bestify(
     matrix::PermutedDimsArray{T, 2, P, IP, A};
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractMatrix where {T, P, IP, A}
-    parent_matrix = bestify(parent(matrix); min_sparse_saving_fraction, copy, eltype, indtype)
+    parent_matrix = bestify(parent(matrix); min_sparse_saving_fraction, min_sparse_saving_kb, copy, eltype, indtype)
     if parent_matrix === parent(matrix)
         return matrix
     else
@@ -1644,11 +1661,12 @@ end
 function bestify(
     array::Transpose;
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
-    parent_array = bestify(parent(array); min_sparse_saving_fraction, copy, eltype, indtype)
+    parent_array = bestify(parent(array); min_sparse_saving_fraction, min_sparse_saving_kb, copy, eltype, indtype)
     if parent_array === parent(array)
         return array
     else
@@ -1659,11 +1677,12 @@ end
 function bestify(
     array::Adjoint;
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
-    parent_array = bestify(parent(array); min_sparse_saving_fraction, copy, eltype, indtype)
+    parent_array = bestify(parent(array); min_sparse_saving_fraction, min_sparse_saving_kb, copy, eltype, indtype)
     if parent_array === parent(array)
         return array
     else
@@ -1674,16 +1693,38 @@ end
 function bestify(
     array::NamedArray;
     min_sparse_saving_fraction::AbstractFloat = 0.25,
+    min_sparse_saving_kb::Real = 4,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
     indtype::Maybe{Type} = nothing,
 )::AbstractArray
-    parent_array = bestify(parent(array); min_sparse_saving_fraction, copy, eltype, indtype)
+    parent_array = bestify(parent(array); min_sparse_saving_fraction, min_sparse_saving_kb, copy, eltype, indtype)
     if parent_array === parent(array)
         return array
     else
         return NamedArray(parent_array, array.dicts, array.dimnames)
     end
+end
+
+# The smallest index type of a sparse version of the `array`. A sparse matrix needs it to hold its row indices and its
+# column offsets, and a sparse vector its indices. A dense array may be as full as its length.
+function smallest_indtype(array::AbstractArray)::Type
+    if issparse(array) && array isa AbstractMatrix
+        return indtype_for_size(max(size(array, 1), n_stored_values(array)))
+    else
+        return indtype_for_size(length(array))
+    end
+end
+
+# Whether storing an array in `new_storage` bytes instead of `old_storage` bytes saves enough to matter.
+function is_saving_enough(
+    old_storage::Integer,
+    new_storage::Integer;
+    min_sparse_saving_fraction::AbstractFloat,
+    min_sparse_saving_kb::Real,
+)::Bool
+    saving = old_storage - new_storage
+    return saving >= old_storage * min_sparse_saving_fraction && saving >= min_sparse_saving_kb * 1024
 end
 
 # The storage of the `matrix` if it were sparse. A dense one has its `dense_n_nonzeros_per_column`, unless it has no

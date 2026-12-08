@@ -1516,21 +1516,27 @@ dense = rand(4)
 <code class="language-julia hljs">bestify(
     matrix::AbstractMatrix;
     min_sparse_saving_fraction::AbstractFloat = ```0.25```,
+    min_sparse_saving_kb::Real = ```4```,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
+    indtype::Maybe{Type} = nothing,
 )::AbstractMatrix
 
 bestify(
     matrix::AbstractVector;
     min_sparse_saving_fraction::AbstractFloat = ```0.25```,
+    min_sparse_saving_kb::Real = ```4```,
     copy::Bool = false,
     eltype::Maybe{Type} = nothing,
+    indtype::Maybe{Type} = nothing,
 )::AbstractVector
 </code>
 </pre>
-<p>Return a &quot;best&quot; (dense or sparse) version of an array. The sparse format is chosen if it saves at least 
+<p>Return a &quot;best&quot; (dense or sparse) version of an array, which takes the least storage. A change of format must save enough to matter: at least 
 <code>min_sparse_saving_fraction
-</code> of the storage of the dense format. If 
+</code> of the current storage, and at least 
+<code>min_sparse_saving_kb
+</code> kilobytes (binary, 1 KB = 1024 bytes; the default is one memory page). The sparse format is chosen if it saves that much relative to the dense format. If 
 <code>copy
 </code>, this will create a copy even if it is already in the best format. The copy is never read-only. See 
 <a href="matrix_formats.html#TanayLabUtilities.MatrixFormats">
@@ -1540,26 +1546,24 @@ bestify(
 </p>
 <p>If 
 <code>eltype
-</code> is specified, computes the savings (and create the &quot;best&quot; version) using this element type. In addition, if given a sparse matrix, we consider the 
+</code> is specified, computes the savings (and creates the &quot;best&quot; version) using this element type. If 
+<code>indtype
+</code> is specified, a sparse result uses it. Otherwise, a sparse result uses the smallest index type that fits it (see 
 <a href="matrix_formats.html#TanayLabUtilities.MatrixFormats.indtype_for_size">
 <code>indtype_for_size
 </code>
-</a> for it, and if that saves 
-<code>min_sparse_saving_fraction
-</code> relative to the current sparse representation, we&#39;ll create a new one using the better (smaller) 
-<code>indtype
-</code>.
+</a>). A sparse array switches to that smaller index type only if this saves enough relative to its current storage, or if it is copied anyway.
 </p>
 <pre>
 <code class="language-julia hljs">using LinearAlgebra
 
 # Dense
 
-dense = zeros(Int32, 5, 5)
-view(dense, diagind(dense)) .= 1
+dense = zeros(Int32, 100, 100)
+dense[:, 1:30] .= 1
 
 @assert bestify(dense) == dense
-@assert brief(bestify(dense)) == &quot;5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])&quot;
+@assert brief(bestify(dense)) == &quot;100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])&quot;
 
 @assert bestify(dense; min_sparse_saving_fraction = 0.6) === dense
 
@@ -1567,25 +1571,25 @@ view(dense, diagind(dense)) .= 1
 
 sparse = sparse_matrix_csc(dense)
 @assert bestify(sparse) === sparse
-@assert brief(sparse) == &quot;5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])&quot;
+@assert brief(sparse) == &quot;100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])&quot;
 
 # ReadOnly
 
 read_only = read_only_array(dense)
 @assert bestify(read_only; min_sparse_saving_fraction = 0.6) === read_only
-@assert brief(read_only) == &quot;5 x 5 x Int32 in Columns (ReadOnly, Dense)&quot;
+@assert brief(read_only) == &quot;100 x 100 x Int32 in Columns (ReadOnly, Dense)&quot;
 
 @assert bestify(read_only) == read_only
-@assert brief(bestify(read_only)) == &quot;5 x 5 x Int32 in Columns (ReadOnly, Sparse 5 (20%) [UInt16])&quot;
-@assert brief(bestify(read_only; copy = true)) == &quot;5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])&quot;
+@assert brief(bestify(read_only)) == &quot;100 x 100 x Int32 in Columns (ReadOnly, Sparse 3,000 (30%) [UInt16])&quot;
+@assert brief(bestify(read_only; copy = true)) == &quot;100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])&quot;
 
 read_only = read_only_array(sparse)
 @assert bestify(read_only) === read_only
-@assert brief(read_only) == &quot;5 x 5 x Int32 in Columns (ReadOnly, Sparse 5 (20%) [UInt16])&quot;
-@assert brief(bestify(read_only; copy = true)) == &quot;5 x 5 x Int32 in Columns (Sparse 5 (20%) [UInt16])&quot;
+@assert brief(read_only) == &quot;100 x 100 x Int32 in Columns (ReadOnly, Sparse 3,000 (30%) [UInt16])&quot;
+@assert brief(bestify(read_only; copy = true)) == &quot;100 x 100 x Int32 in Columns (Sparse 3,000 (30%) [UInt16])&quot;
 
 @assert bestify(read_only; min_sparse_saving_fraction = 0.6) == read_only
-@assert brief(bestify(read_only; min_sparse_saving_fraction = 0.6)) == &quot;5 x 5 x Int32 in Columns (ReadOnly, Dense)&quot;
+@assert brief(bestify(read_only; min_sparse_saving_fraction = 0.6)) == &quot;100 x 100 x Int32 in Columns (ReadOnly, Dense)&quot;
 
 # Named
 
@@ -1593,49 +1597,49 @@ using NamedArrays
 
 named = NamedArray(dense)
 @assert bestify(named; min_sparse_saving_fraction = 0.6) === named
-@assert brief(named) == &quot;5 x 5 x Int32 in Columns (Named, Dense)&quot;
+@assert brief(named) == &quot;100 x 100 x Int32 in Columns (Named, Dense)&quot;
 
 @assert bestify(named) == named
-@assert brief(bestify(named)) == &quot;5 x 5 x Int32 in Columns (Named, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(bestify(named)) == &quot;100 x 100 x Int32 in Columns (Named, Sparse 3,000 (30%) [UInt16])&quot;
 
 named = NamedArray(sparse)
 @assert bestify(named) === named
-@assert brief(named) == &quot;5 x 5 x Int32 in Columns (Named, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(named) == &quot;100 x 100 x Int32 in Columns (Named, Sparse 3,000 (30%) [UInt16])&quot;
 
 @assert bestify(named; min_sparse_saving_fraction = 0.6) == named
-@assert brief(bestify(named; min_sparse_saving_fraction = 0.6)) == &quot;5 x 5 x Int32 in Columns (Named, Dense)&quot;
+@assert brief(bestify(named; min_sparse_saving_fraction = 0.6)) == &quot;100 x 100 x Int32 in Columns (Named, Dense)&quot;
 
 # Permuted
 
 permuted = PermutedDimsArray(dense, (2, 1))
 @assert bestify(permuted; min_sparse_saving_fraction = 0.6) === permuted
-@assert brief(permuted) == &quot;5 x 5 x Int32 in Rows (Permute, Dense)&quot;
+@assert brief(permuted) == &quot;100 x 100 x Int32 in Rows (Permute, Dense)&quot;
 
 @assert bestify(permuted) == permuted
-@assert brief(bestify(permuted)) == &quot;5 x 5 x Int32 in Rows (Permute, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(bestify(permuted)) == &quot;100 x 100 x Int32 in Rows (Permute, Sparse 3,000 (30%) [UInt16])&quot;
 
 permuted = PermutedDimsArray(sparse, (1, 2))
 @assert bestify(permuted) === permuted
-@assert brief(permuted) == &quot;5 x 5 x Int32 in Columns (!Permute, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(permuted) == &quot;100 x 100 x Int32 in Columns (!Permute, Sparse 3,000 (30%) [UInt16])&quot;
 
 @assert bestify(permuted; min_sparse_saving_fraction = 0.6) == permuted
-@assert brief(bestify(permuted; min_sparse_saving_fraction = 0.6)) == &quot;5 x 5 x Int32 in Columns (!Permute, Dense)&quot;
+@assert brief(bestify(permuted; min_sparse_saving_fraction = 0.6)) == &quot;100 x 100 x Int32 in Columns (!Permute, Dense)&quot;
 
 # LinearAlgebra
 
 transposed = transpose(dense)
 @assert bestify(transposed; min_sparse_saving_fraction = 0.6) === transposed
-@assert brief(transposed) == &quot;5 x 5 x Int32 in Rows (Transpose, Dense)&quot;
+@assert brief(transposed) == &quot;100 x 100 x Int32 in Rows (Transpose, Dense)&quot;
 
 @assert bestify(transposed) == transposed
-@assert brief(bestify(transposed)) == &quot;5 x 5 x Int32 in Rows (Transpose, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(bestify(transposed)) == &quot;100 x 100 x Int32 in Rows (Transpose, Sparse 3,000 (30%) [UInt16])&quot;
 
 adjointed = adjoint(sparse)
 @assert bestify(adjointed) === adjointed
-@assert brief(adjointed) == &quot;5 x 5 x Int32 in Rows (Adjoint, Sparse 5 (20%) [UInt16])&quot;
+@assert brief(adjointed) == &quot;100 x 100 x Int32 in Rows (Adjoint, Sparse 3,000 (30%) [UInt16])&quot;
 
 @assert bestify(adjointed; min_sparse_saving_fraction = 0.6) == adjointed
-@assert brief(bestify(adjointed; min_sparse_saving_fraction = 0.6)) == &quot;5 x 5 x Int32 in Rows (Adjoint, Dense)&quot;
+@assert brief(bestify(adjointed; min_sparse_saving_fraction = 0.6)) == &quot;100 x 100 x Int32 in Rows (Adjoint, Dense)&quot;
 
 # output
 
@@ -1646,11 +1650,11 @@ adjointed = adjoint(sparse)
 
 # Dense
 
-dense = zeros(Int32, 3)
-dense[1] = 1
+dense = zeros(Int32, 3000)
+dense[1:1000] .= 1
 
 @assert bestify(dense) == dense
-@assert brief(bestify(dense)) == &quot;3 x Int32 (Sparse 1 (33%) [UInt16])&quot;
+@assert brief(bestify(dense)) == &quot;3,000 x Int32 (Sparse 1,000 (33%) [UInt16])&quot;
 
 @assert bestify(dense; min_sparse_saving_fraction = 0.6) === dense
 
@@ -1658,7 +1662,7 @@ dense[1] = 1
 
 sparse = sparse_vector(dense)
 @assert bestify(sparse) === sparse
-@assert brief(sparse) == &quot;3 x Int32 (Sparse 1 (33%) [UInt16])&quot;
+@assert brief(sparse) == &quot;3,000 x Int32 (Sparse 1,000 (33%) [UInt16])&quot;
 
 # output
 

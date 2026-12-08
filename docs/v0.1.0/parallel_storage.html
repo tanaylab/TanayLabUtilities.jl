@@ -277,11 +277,13 @@
 <code class="language-julia hljs">ReusableStorage(create::Function)::ReusableStorage
 </code>
 </pre>
-<p>Implement resuable storage for parallel computations. This allocates and reuses the minimal number of instances of some data for (re)use by parallel tasks. The 
+<p>Implement reusable storage for parallel computations. This allocates and reuses the minimal number of instances of some data for (re)use by parallel tasks. The 
 <code>create
-</code> function should return a new instance of the data. If a previous task has used the data, we will call [
+</code> function should return a new instance of the data. If a previous task has used the data, we will call 
+<a href="parallel_storage.html#TanayLabUtilities.ParallelStorage.reset_reusable_storage!">
 <code>reset_reusable_storage!
-</code>]@(ref) to bring it back it to its initial state.
+</code>
+</a> to bring it back to its initial state.
 </p>
 <div class="admonition is-info" id="Note-122177ddc6228209">
 <header class="admonition-header">Note

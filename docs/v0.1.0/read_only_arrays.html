@@ -253,15 +253,15 @@
 <div>
 <p>Read-only vectors and matrices, by ab/using 
 <code>SparseArrays.ReadOnly
-</code>. We need this because we want access to shared data to be copy-free for efficiency (in particular, matrices can be several GBs). However, it would be very easy for the user code to access vector or matrix data and accidentally modify it in-place, thereby corrupting it and causing all sort of hard-to-debug hilarity. Julia in its infinite wisdom takes the view that &quot;everything is mutable&quot; so has no builtin notion of &quot;read-only view of an array&quot;, probably due to the general weakness of its type system (which might be a price paid for efficient multiple dispatch?). Luckily the 
-<code>SparseArraysReadOnly
-</code> package happens to implement something along these lines, which we shamelessly ab/use for our purposes and re-export as 
+</code>. We need this because we want access to shared data to be copy-free for efficiency (in particular, matrices can be several GBs). However, it would be very easy for the user code to access vector or matrix data and accidentally modify it in-place, thereby corrupting it and causing all sort of hard-to-debug hilarity. Julia in its infinite wisdom takes the view that &quot;everything is mutable&quot; so has no builtin notion of &quot;read-only view of an array&quot;, probably due to the general weakness of its type system (which might be a price paid for efficient multiple dispatch?). Luckily 
+<code>SparseArrays.ReadOnly
+</code> happens to implement something along these lines, which we shamelessly ab/use for our purposes and re-export as 
 <code>ReadOnlyArray
 </code>.
 </p>
-<div class="admonition is-info" id="Note-aace77b4bc98ccd7">
+<div class="admonition is-info" id="Note-b9ce8cfe05b90fe6">
 <header class="admonition-header">Note
-<a class="admonition-anchor" href="#Note-aace77b4bc98ccd7" title="Permalink">
+<a class="admonition-anchor" href="#Note-b9ce8cfe05b90fe6" title="Permalink">
 </a>
 </header>
 <div class="admonition-body">
@@ -271,12 +271,14 @@
 <code>NamedArrays
 </code>, 
 <code>PermutedDimsArray
-</code>, and 
+</code>, 
 <code>LinearAlgebra
 </code> arrays (specifically, 
 <code>Transpose
 </code> and 
 <code>Adjoint
+</code>), and views (
+<code>SubArray
 </code>), as these are the types we actually use. YMMV if using more exotic matrix types. In theory you could extend the implementation to cover such types as well.
 </p>
 </div>
@@ -289,7 +291,7 @@
 <code>Transpose
 </code>, 
 <code>Adjoint
-</code> will wrap the 
+</code> or a view will wrap the 
 <code>parent
 </code> of the array rather than the array itself. However 
 <code>SparseArrays
@@ -315,9 +317,9 @@
 </summary>
 <section>
 <div>
-<p>Just a rename (and re-export) of the internal 
-<span>$ReadOnlyArray$
-</span>.
+<p>A rename (and re-export) of 
+<code>SparseArrays.ReadOnly
+</code>, an immutable wrapper of an array.
 </p>
 </div>
 </section>
@@ -336,7 +338,7 @@
 <section>
 <div>
 <pre>
-<code class="language-julia hljs">read_only_array(array::AbstractArray):AbstractArray
+<code class="language-julia hljs">read_only_array(array::AbstractArray)::AbstractArray
 </code>
 </pre>
 <p>An immutable view of an 
@@ -404,6 +406,16 @@ adjointed_read_only = read_only_array(adjointed)
 @assert adjointed_read_only isa Adjoint;
 @assert is_read_only_array(adjointed_read_only);
 @assert read_only_array(adjointed_read_only) === adjointed_read_only;
+
+# View
+
+viewed = view(base, :, 2:3)
+@assert !is_read_only_array(viewed);
+
+viewed_read_only = read_only_array(viewed)
+@assert viewed_read_only isa SubArray;
+@assert is_read_only_array(viewed_read_only);
+@assert read_only_array(viewed_read_only) === viewed_read_only;
 
 # Sparse
 
