@@ -139,7 +139,8 @@ directory waits behind any data still being sent to the server.
 function report_created!(path::AbstractString)::Nothing
     @debug "report_created! $(path)"
     report_entry_change!(path) do file_names, name
-        return union(file_names, (name,))
+        push!(file_names, name)
+        return nothing
     end
     return nothing
 end
@@ -154,15 +155,16 @@ its sub-directories is deleted as well.
 function report_deleted!(path::AbstractString)::Nothing
     @debug "report_deleted! $(path)"
     report_entry_change!(path) do file_names, name
-        return setdiff(file_names, (name,))
+        delete!(file_names, name)
+        return nothing
     end
     return nothing
 end
 
-# Report a change of the entry at the `path` in its directory. If the list of files in the directory is cached, it is
-# replaced by the result of `update` on it and the entry's name. A new set replaces the old one, since callers of
-# `cached_readdir` may still be reading the old one. All the cached data of the entry itself is deleted.
-function report_entry_change!(update::Function, path::AbstractString)::Nothing
+# Report a change of the entry at the `path` in its directory. If the list of files in the directory is cached,
+# `update!` changes it in place, given the entry's name. The list is only read under the lock, so this is safe, and it
+# doesn't copy the list. All the cached data of the entry itself is deleted.
+function report_entry_change!(update!::Function, path::AbstractString)::Nothing
     path = normalize_path(path)
     if path == "/"
         # The root is not an entry of any directory.
@@ -174,7 +176,7 @@ function report_entry_change!(update::Function, path::AbstractString)::Nothing
         Threads.atomic_add!(REPORTS_COUNT, 1)
         entry = get(IS_PATH_CACHE_DICT, real_directory, nothing)
         if entry isa DirectoryFiles
-            IS_PATH_CACHE_DICT[real_directory] = DirectoryFiles(update(entry.file_names, name), entry.fetched_at)
+            update!(entry.file_names, name)
         end
         delete_cached_subtrees!(String[path, joinpath(real_directory, name)])
         return nothing
@@ -226,40 +228,45 @@ function delete_cached_subtrees!(to_delete::Vector{String})::Nothing
     return nothing
 end
 
-function cached_readdir(directory::AbstractString)::Set{String}
+# Whether the `directory` has an entry called `name`. If the list of files in the directory is cached, this looks the
+# name up in it. Otherwise it reads the directory, and caches its list of files. The reports change a cached list in
+# place, so it is only read under the lock.
+function is_cached_directory_entry(directory::AbstractString, name::AbstractString)::Bool
     @assert IS_PATH_CACHE_TIMEOUT != 0
 
-    return flame_timed("cached_readdir") do
-        cached, readdir_target = lock_read(IS_PATH_CACHE_LOCK) do
-            target = directory
+    is_cached, is_entry, readdir_target = lock_read(IS_PATH_CACHE_LOCK) do
+        target = directory
+        entry = get(IS_PATH_CACHE_DICT, target, nothing)
+        while entry isa DirectoryRedirect
+            if IS_PATH_CACHE_TIMEOUT > 0 && (now() - entry.fetched_at).value / 1000.0 >= IS_PATH_CACHE_TIMEOUT
+                return (false, false, target)  # UNTESTED
+            end
+            target = entry.real_directory
             entry = get(IS_PATH_CACHE_DICT, target, nothing)
-            while entry isa DirectoryRedirect
-                if IS_PATH_CACHE_TIMEOUT > 0 && (now() - entry.fetched_at).value / 1000.0 >= IS_PATH_CACHE_TIMEOUT
-                    return (nothing, target)  # UNTESTED
-                end
-                target = entry.real_directory
-                entry = get(IS_PATH_CACHE_DICT, target, nothing)
-            end
-            if entry isa DirectoryFiles
-                if IS_PATH_CACHE_TIMEOUT < 0 || (now() - entry.fetched_at).value / 1000.0 < IS_PATH_CACHE_TIMEOUT
-                    return (entry, target)
-                end
-            end
-            return (nothing, target)
         end
-
-        if cached !== nothing
-            return cached.file_names
+        if entry isa DirectoryFiles
+            if IS_PATH_CACHE_TIMEOUT < 0 || (now() - entry.fetched_at).value / 1000.0 < IS_PATH_CACHE_TIMEOUT
+                return (true, name in entry.file_names, target)
+            end
         end
+        return (false, false, target)
+    end
 
+    if is_cached
+        return is_entry
+    end
+
+    # Only reading the directory is timed. A cached list is a lookup, which costs less than timing it.
+    return flame_timed("cached_readdir") do
         fetched_at = now()
         reports_count = REPORTS_COUNT[]
         real_directory = resolve_realpath(readdir_target)
         file_names = Set(readdir(real_directory))
+        is_listed = name in file_names
 
         lock(IS_PATH_CACHE_LOCK) do
             if REPORTS_COUNT[] != reports_count
-                return file_names  # UNTESTED
+                return nothing  # UNTESTED
             end
             REAL_DIRECTORY_PER_DIRECTORY[directory] = real_directory
             if real_directory != directory
@@ -272,10 +279,10 @@ function cached_readdir(directory::AbstractString)::Set{String}
                 end
             end
 
-            directory_files = DirectoryFiles(file_names, fetched_at)
-            IS_PATH_CACHE_DICT[real_directory] = directory_files
-            return directory_files.file_names
+            IS_PATH_CACHE_DICT[real_directory] = DirectoryFiles(file_names, fetched_at)
+            return nothing
         end
+        return is_listed
     end
 end
 
@@ -296,10 +303,7 @@ function cached_ispath(path::AbstractString)::Bool
             # The root is not an entry of any directory, and it always exists.
             return true
         end
-        directory = dirname(path)
-        file_name = basename(path)
-        directory_files = cached_readdir(directory)
-        result = file_name in directory_files
+        result = is_cached_directory_entry(dirname(path), basename(path))
         @debug "cached_ispath $(result) $(path)"
         return result
     end
