@@ -427,7 +427,7 @@
 </p>
 <p>If 
 <code>progress
-</code> is specified, it is updated for each iteration. If 
+</code> is specified, it is advanced by the iterations done, in about a thousand steps, so the workers rarely wait for its lock. If 
 <code>progress_chunk
 </code> is specified, then 
 <code>indices
@@ -437,9 +437,9 @@
 <code>order
 </code> must be 
 <code>nothing
-</code>, and we throttle calls to the progress bar update to one every 
+</code>, and the progress is advanced instead once every 
 <code>progress_chunk
-</code>.
+</code> positions.
 </p>
 <div class="admonition is-info" id="Note-3330ce2cf8b37ce2">
 <header class="admonition-header">Note

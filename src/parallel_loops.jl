@@ -657,6 +657,10 @@ function report_hang(stalled_seconds::Real)::Nothing
     return nothing
 end
 
+# About how many times a parallel loop advances its progress meter. Each advance takes the meter's lock, so the workers
+# would wait for each other if they advanced it for every iteration.
+const PROGRESS_ADVANCES = 1000
+
 """
     parallel_loop_wo_rng(
         body::Function,
@@ -725,8 +729,9 @@ of the elapsed time of the top-level loops, to identify what actually matters, a
 breakdown of the computations in each loop. It is sadly impossible to include threaded tasks in the same flamegraph in a
 meaningful way (at least not without extending the flamegraph format and visualization).
 
-If `progress` is specified, it is updated for each iteration. If `progress_chunk` is specified, then `indices` must be a
-range `1:n`, `order` must be `nothing`, and we throttle calls to the progress bar update to one every `progress_chunk`.
+If `progress` is specified, it is advanced by the iterations done, in about a thousand steps, so the workers rarely wait
+for its lock. If `progress_chunk` is specified, then `indices` must be a range `1:n`, `order` must be `nothing`, and the
+progress is advanced instead once every `progress_chunk` positions.
 
 !!! note
 
@@ -848,6 +853,12 @@ function parallel_loop_wo_rng(
     # iteration body falls back to `+1` per step (or to `progress_chunk` throttling).
     step_per_position = weights === nothing ? nothing : (order === nothing ? weights : weights[order])
 
+    # The progress of the iterations done since the meter was last advanced. The meter is advanced only once this
+    # reaches about `1 / PROGRESS_ADVANCES` of the total, by the worker whose iteration reached it.
+    pending_progress = Atomic{Int}(0)
+    total_progress = step_per_position === nothing ? n_index_positions : Int(sum(step_per_position; init = 0))
+    min_progress_step = max(1, cld(total_progress, PROGRESS_ADVANCES))
+
     # The closures below see the progress through a `Ref` of a single type. So their types, and the threaded code
     # compiled for them, are the same with or without a progress.
     progress_ref = Ref{Maybe{AbstractProgress}}(loop_progress)
@@ -864,19 +875,26 @@ function parallel_loop_wo_rng(
                 end
             end
 
-            # Advance the progress by the visited position's contribution: weighted step if `weights` were given,
-            # one per item under no chunking, or one per `progress_chunk` items when throttling.
+            # Add the visited position's contribution (its weight if `weights` were given, one otherwise) to the pending
+            # progress, and advance the meter by all of it once it is large enough. With `progress_chunk`, advance the
+            # meter by `progress_chunk` every `progress_chunk` positions instead.
             @inline function advance_progress(position::Integer)::Nothing
                 advanced_progress = progress_ref[]
                 if advanced_progress === nothing
                     return nothing
                 end
-                if step_per_position !== nothing
-                    next!(advanced_progress; step = Int(step_per_position[position]))
-                elseif progress_chunk === nothing
-                    next!(advanced_progress)
-                elseif position % progress_chunk == 0
-                    next!(advanced_progress; step = Int(progress_chunk))
+                if progress_chunk !== nothing
+                    if position % progress_chunk == 0
+                        next!(advanced_progress; step = Int(progress_chunk))
+                    end
+                    return nothing
+                end
+                step = step_per_position === nothing ? 1 : Int(step_per_position[position])
+                if atomic_add!(pending_progress, step) + step >= min_progress_step
+                    taken_progress = atomic_xchg!(pending_progress, 0)
+                    if taken_progress > 0
+                        next!(advanced_progress; step = taken_progress)
+                    end
                 end
                 return nothing
             end
@@ -964,8 +982,17 @@ function parallel_loop_wo_rng(
         end
     end
 
-    if loop_progress !== nothing && progress_chunk !== nothing && n_indices % progress_chunk > 0
-        next!(loop_progress; step = Int(n_indices % progress_chunk))
+    if loop_progress !== nothing
+        if progress_chunk !== nothing
+            if n_indices % progress_chunk > 0
+                next!(loop_progress; step = Int(n_indices % progress_chunk))
+            end
+        else
+            remaining_progress = atomic_xchg!(pending_progress, 0)
+            if remaining_progress > 0
+                next!(loop_progress; step = remaining_progress)
+            end
+        end
     end
 
     @assert global_rng_state() == caller_rng_state "the loop: $(loop_name) changed the caller's random generator"

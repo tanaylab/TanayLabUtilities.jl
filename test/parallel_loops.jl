@@ -1,3 +1,26 @@
+# A progress meter that counts how many times it was advanced.
+mutable struct CountingProgress <: ProgressMeter.AbstractProgress
+    counter::Int
+    n_advances::Int
+    lock::ReentrantLock
+end
+
+CountingProgress() = CountingProgress(0, 0, ReentrantLock())
+
+function ProgressMeter.next!(progress::CountingProgress; step::Integer = 1)::Nothing
+    lock(progress.lock) do
+        progress.counter += step
+        progress.n_advances += 1
+        return nothing
+    end
+    return nothing
+end
+
+function ProgressMeter.update!(progress::CountingProgress, counter::Integer; force::Bool = false)::Nothing  # NOLINT
+    progress.counter = counter
+    return nothing
+end
+
 nested_test("parallel_loops") do
     nested_test("weights derives heaviest-first order and validates inputs") do
         weights = [3, 1, 5, 2, 4]
@@ -293,13 +316,26 @@ nested_test("parallel_loops") do
         @test results == collect(1:length(weights))
     end
 
-    nested_test("progress advances one per iteration when no weights or chunk are given") do
+    nested_test("progress counts every iteration when no weights or chunk are given") do
         n_items = 20
         progress = Progress(n_items)
         parallel_loop_wo_rng(1:n_items; policy = :serial, progress) do _
             return nothing
         end
         @test progress.counter == n_items
+    end
+
+    nested_test("progress advances about a thousand times") do
+        n_items = 100_000
+        for weights in (nothing, [1 + index % 3 for index in 1:n_items])
+            progress = CountingProgress()
+            parallel_loop_wo_rng(1:n_items; policy = :dynamic, weights, progress) do _
+                return nothing
+            end
+            @test progress.counter == (weights === nothing ? n_items : sum(weights))
+            # Workers that reach the threshold at the same time may each advance the meter, by smaller steps.
+            @test progress.n_advances <= 2 * TanayLabUtilities.ParallelLoops.PROGRESS_ADVANCES
+        end
     end
 
     nested_test("progress weighted step matches sum(weights)") do
