@@ -28,6 +28,9 @@ using Reexport
 include("types.jl")
 @reexport using .Types
 
+include("barriers.jl")
+@reexport using .Barriers
+
 include("brief.jl")
 @reexport using .Brief
 

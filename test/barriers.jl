@@ -1,0 +1,133 @@
+# The names a `@barrier` expansion passes to its function, in order.
+function barrier_parameters(expansion::Expr)::Vector{Symbol}
+    if expansion.head == :function
+        return Symbol[parameter for parameter in expansion.args[1].args[2:end]]
+    end
+    for argument in expansion.args
+        if argument isa Expr
+            parameters = barrier_parameters(argument)
+            if !isempty(parameters) || (argument.head == :function)
+                return parameters
+            end
+        end
+    end
+    return Symbol[]
+end
+
+nested_test("barriers") do
+    nested_test("value") do
+        source = Dict{String, Any}("numbers" => [1.0, 2.0])
+        numbers = source["numbers"]
+        sum_of_numbers = @barrier begin
+            total = 0.0
+            for number in numbers
+                total += number
+            end
+            total
+        end
+        @test sum_of_numbers == 3.0
+    end
+
+    nested_test("parameters") do
+        expansion = @macroexpand @barrier begin
+            total = 0
+            for item in items
+                total += item
+            end
+            buffer[index] = total
+            report(; name = "total", items)
+            @assert total < limit "too large: $(total)"
+            total
+        end
+        @test barrier_parameters(expansion) == [:buffer, :index, :items, :limit]
+    end
+
+    nested_test("syntax") do
+        expansion = @macroexpand @barrier begin
+            local scratch_value
+            scratch_value = total_of(input_data, limit = limit_value)
+            shifted_values = values_of.(offset_values)
+            processed_values = the_processor.transform.(more_values)
+            method_result = the_handler.method(the_argument)
+            typed_value::Float32 = scale_factor
+            try
+                risky_call(risky_item)
+            catch caught_error
+                rethrow(caught_error)
+            end
+            helper_function(helper_value::T) where {T} = helper_value
+            defaulted_function(first_value, second_value = fallback_value) = first_value
+            target_buffer .= 0
+            scratch_value
+        end
+        @test barrier_parameters(expansion) == [
+            :input_data,
+            :limit_value,
+            :more_values,
+            :offset_values,
+            :risky_item,
+            :scale_factor,
+            :target_buffer,
+            :the_argument,
+            :the_handler,
+            :the_processor,
+        ]
+    end
+
+    nested_test("fill") do
+        target_buffer = zeros(3)
+        @barrier begin
+            target_buffer .= 1
+        end
+        @test target_buffer == [1.0, 1.0, 1.0]
+    end
+
+    nested_test("own") do
+        value = 1
+        inner_value = @barrier begin
+            value = 2
+            value
+        end
+        @test inner_value == 2
+        @test value == 1
+    end
+
+    nested_test("keyword") do
+        name = "total"
+        named = @barrier begin
+            (; name = name)
+        end
+        @test named == (; name = "total")
+        @test barrier_parameters(@macroexpand @barrier begin
+            identity(; name = name)
+        end) == [:name]
+    end
+
+    nested_test("closure") do
+        factor = 2
+        doubled = @barrier begin
+            map(1:3) do number
+                return number * factor
+            end
+        end
+        @test doubled == [2, 4, 6]
+        @test barrier_parameters(@macroexpand @barrier begin
+            map(1:3) do number
+                return number * factor
+            end
+        end) == [:factor]
+    end
+
+    nested_test("local") do
+        @barrier begin
+            inner = 5
+        end
+        @test !@isdefined(inner)
+    end
+
+    nested_test("!return") do
+        @test_throws "@barrier block contains a return statement" @macroexpand @barrier begin
+            return 1
+        end
+    end
+end

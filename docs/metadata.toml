@@ -3,6 +3,7 @@
 pages = [
     "index.md",
     "types.md",
+    "barriers.md",
     "brief.md",
     "logger.md",
     "flame_time.md",

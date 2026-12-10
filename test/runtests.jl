@@ -368,6 +368,7 @@ nested_test("doctests") do
 end
 
 include("types.jl")
+include("barriers.jl")
 include("flame_time.jl")
 include("logger.jl")
 include("parallel_storage.jl")
