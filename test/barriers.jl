@@ -45,6 +45,7 @@ nested_test("barriers") do
     nested_test("syntax") do
         expansion = @macroexpand @barrier begin
             local scratch_value
+            local declared_value = declared_source
             scratch_value = total_of(input_data, limit = limit_value)
             shifted_values = values_of.(offset_values)
             processed_values = the_processor.transform.(more_values)
@@ -61,6 +62,7 @@ nested_test("barriers") do
             scratch_value
         end
         @test barrier_parameters(expansion) == [
+            :declared_source,
             :input_data,
             :limit_value,
             :more_values,
@@ -133,6 +135,21 @@ nested_test("barriers") do
             @. totals = first_column * 2
             @debug "doubled: $(totals)" _group = :barrier_test
         end) == [:matrix, :totals]
+    end
+
+    nested_test("inbounds") do
+        numbers = [1.0, 2.0]
+        total_of_numbers = @barrier begin
+            total = 0.0
+            @inbounds for index in eachindex(numbers)
+                total += numbers[index]
+            end
+            total
+        end
+        @test total_of_numbers == 3.0
+        @test barrier_parameters(@macroexpand @barrier begin
+            @inbounds numbers[1]
+        end) == [:numbers]
     end
 
     nested_test("local") do

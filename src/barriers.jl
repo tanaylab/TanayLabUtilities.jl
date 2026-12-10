@@ -112,7 +112,10 @@ function collect_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, ex
     if expression isa Symbol
         push!(read_names, expression)
     elseif expression isa Expr
-        if expression.head in (:tuple, :parameters)
+        if expression.head in (:inbounds, :meta, :loopinfo)
+            # The arguments of these special forms (e.g., of `@inbounds`, `@inline` and `@simd`) are flags, not code.
+            return nothing
+        elseif expression.head in (:tuple, :parameters)
             for argument in expression.args
                 collect_key_value_names!(read_names, assigned_names, argument)
             end
@@ -154,7 +157,12 @@ function collect_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, ex
             collect_names!(read_names, assigned_names, expression.args[2])
         elseif expression.head == :local
             for argument in expression.args
-                collect_assigned_names!(assigned_names, argument)
+                if argument isa Expr && argument.head == :(=)
+                    # A declaration with a value (e.g., `local total = 0`) also reads the names of the value.
+                    collect_names!(read_names, assigned_names, argument)
+                else
+                    collect_assigned_names!(assigned_names, argument)
+                end
             end
         elseif expression.head == :try && length(expression.args) >= 2 && expression.args[2] isa Symbol
             push!(assigned_names, expression.args[2])
