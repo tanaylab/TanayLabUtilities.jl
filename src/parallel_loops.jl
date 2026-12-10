@@ -509,6 +509,12 @@ function run_nested_loop(run_position::Function, help_position::Function, n_posi
     wake_idle_workers()
 
     try
+        if ccall(:jl_generating_output, Cint, ()) == 1
+            # Precompiling has a single thread, so no idle worker helps. A task helps instead, as one would, so the code
+            # of the helpers is cached.
+            atomic_add!(loop.n_active, 1)  # UNTESTED
+            wait(Threads.@spawn help_loop!(loop))  # UNTESTED
+        end
         run_claimed_positions!(run_position, loop)
     finally
         if atomic_sub!(loop.n_active, 1) != 1 && !spin_until(() -> loop.n_active[] == 0)
@@ -820,8 +826,15 @@ function parallel_loop_wo_rng(
     loop_progress = is_nested_in_parallel_loop ? nothing : progress
 
     # A top-level loop of a single position (or none) runs it in the caller's task, unless it keeps workers to help its
-    # nested loops. The loops inside it still run as inside a parallel loop.
-    is_run_in_caller = are_loops_threaded() && !is_in_outer_parallel_loop && !nesting && length(indices) <= 1
+    # nested loops. The loops inside it still run as inside a parallel loop. While precompiling, a single position runs
+    # in its worker's task instead. A loop of `max_concurrent_workers()` positions has a single one there (with one
+    # thread), and in a session with more threads it starts its workers' tasks, so their code must be cached.
+    is_run_in_caller =
+        are_loops_threaded() &&
+        !is_in_outer_parallel_loop &&
+        !nesting &&
+        length(indices) <= 1 &&
+        (isempty(indices) || ccall(:jl_generating_output, Cint, ()) != 1)
 
     # When `:greedy_sticky` would have at most one iteration per thread, the atomic counter buys nothing - degrade to
     # `:static` (which gives each iteration its own thread directly).
