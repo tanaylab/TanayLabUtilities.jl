@@ -118,6 +118,23 @@ nested_test("barriers") do
         end) == [:factor]
     end
 
+    nested_test("macros") do
+        matrix = [1.0 2.0; 3.0 4.0]
+        doubled_column = @barrier begin
+            @views first_column = matrix[:, 1]
+            totals = zeros(2)
+            @. totals = first_column * 2
+            @debug "doubled: $(totals)" _group = :barrier_test
+            totals
+        end
+        @test doubled_column == [2.0, 6.0]
+        @test barrier_parameters(@macroexpand @barrier begin
+            @views first_column = matrix[:, 1]
+            @. totals = first_column * 2
+            @debug "doubled: $(totals)" _group = :barrier_test
+        end) == [:matrix, :totals]
+    end
+
     nested_test("local") do
         @barrier begin
             inner = 5
