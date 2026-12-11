@@ -28,6 +28,8 @@ The variables passed are the ones the block reads and doesn't assign, other than
 the names bound in the module (functions, types and global variables). Each of them must be defined before the block. A
 local variable with the name of something bound in the module isn't passed, so name the data differently. A variable the
 block assigns is always the block's own. The block doesn't read or change a local variable of the same name around it.
+As in Julia, the parameters of a function in the block, and the variables of a loop or a generator in it, are their
+own. So they don't hide a variable of the same name that the rest of the block reads.
 The names are those of the block with its macros expanded. The block may not `return`, since that would only return
 from the barrier function.
 
@@ -106,8 +108,9 @@ function assert_no_return(expression::Any)::Nothing
     return nothing
 end
 
-# Collect the names that the `expression` reads into `read_names`, and the names it assigns (including the parameters of
-# the functions it defines, the variables of its loops, and the names of keyword arguments) into `assigned_names`.
+# Collect the names that the `expression` reads into `read_names`, and the names it assigns into `assigned_names`. The
+# functions, generators and loops in it have names of their own (their parameters and iteration variables, and the
+# names a function or a generator assigns). These are in neither set, and don't hide the same names outside them.
 function collect_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, expression::Any)::Nothing
     if expression isa Symbol
         push!(read_names, expression)
@@ -115,6 +118,24 @@ function collect_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, ex
         if expression.head in (:inbounds, :meta, :loopinfo)
             # The arguments of these special forms (e.g., of `@inbounds`, `@inline` and `@simd`) are flags, not code.
             return nothing
+        elseif expression.head == :function && length(expression.args) == 1
+            # A function without methods (`function name end`).
+            collect_assigned_names!(assigned_names, expression.args[1])
+        elseif is_function_definition(expression)
+            collect_function_names!(read_names, assigned_names, expression)
+        elseif expression.head == :for
+            # The other names a loop's body assigns are of the code around it.
+            iterations = expression.args[1].head == :block ? expression.args[1].args : [expression.args[1]]
+            collect_iteration_names!(read_names, assigned_names, iterations, expression.args[2:end]; is_scope = false)
+        elseif expression.head == :generator
+            # A generator is a function of its iteration variables, which may have a filter condition.
+            body_expressions = Any[expression.args[1]]
+            iterations = expression.args[2:end]
+            if length(iterations) == 1 && iterations[1] isa Expr && iterations[1].head == :filter
+                push!(body_expressions, iterations[1].args[1])
+                iterations = iterations[1].args[2:end]
+            end
+            collect_iteration_names!(read_names, assigned_names, iterations, body_expressions; is_scope = true)
         elseif expression.head in (:tuple, :parameters)
             for argument in expression.args
                 collect_key_value_names!(read_names, assigned_names, argument)
@@ -152,9 +173,6 @@ function collect_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, ex
             for argument in expression.args[2:end]
                 collect_names!(read_names, assigned_names, argument)
             end
-        elseif expression.head in (:function, :->)
-            collect_assigned_names!(assigned_names, expression.args[1])
-            collect_names!(read_names, assigned_names, expression.args[2])
         elseif expression.head == :local
             for argument in expression.args
                 if argument isa Expr && argument.head == :(=)
@@ -186,6 +204,106 @@ function collect_key_value_names!(read_names::Set{Symbol}, assigned_names::Set{S
     else
         collect_names!(read_names, assigned_names, expression)
     end
+    return nothing
+end
+
+# Whether the `expression` defines a function: `function name(...) ... end`, `(...) -> ...`, or `name(...) = ...`.
+function is_function_definition(expression::Expr)::Bool
+    if expression.head in (:function, :->)
+        return true
+    elseif expression.head == :(=)
+        signature = expression.args[1]
+        while signature isa Expr && signature.head in (:(::), :where)
+            signature = signature.args[1]
+        end
+        return signature isa Expr && signature.head == :call
+    else
+        return false
+    end
+end
+
+# Collect the names of a function `definition`. Its parameters, and the names its body assigns, are its own. The other
+# names it reads, including in the default values of its parameters, are read from the code around it. A named function
+# also assigns its name there.
+function collect_function_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, definition::Expr)::Nothing
+    signature = definition.args[1]
+    if definition.head != :->
+        function_name = defined_function_name(signature)
+        if function_name !== nothing
+            push!(assigned_names, function_name)
+        end
+    end
+    function_read_names = Set{Symbol}()
+    function_assigned_names = Set{Symbol}()
+    collect_assigned_names!(function_assigned_names, signature)
+    collect_default_names!(function_read_names, function_assigned_names, signature)
+    collect_names!(function_read_names, function_assigned_names, definition.args[2])
+    union!(read_names, setdiff(function_read_names, function_assigned_names))
+    return nothing
+end
+
+# The name that a function's `signature` defines, or `nothing` if it defines a method of something else (e.g.,
+# `Base.show(...)`).
+function defined_function_name(signature::Any)::Union{Symbol, Nothing}
+    while signature isa Expr && signature.head in (:(::), :where)
+        signature = signature.args[1]
+    end
+    if signature isa Expr && signature.head == :call && signature.args[1] isa Symbol
+        return signature.args[1]
+    else
+        return nothing
+    end
+end
+
+# Collect the names that the default values of the parameters in a function's `signature` read.
+function collect_default_names!(read_names::Set{Symbol}, assigned_names::Set{Symbol}, signature::Any)::Nothing
+    if signature isa Expr
+        if signature.head in (:kw, :(=))
+            collect_names!(read_names, assigned_names, signature.args[2])
+        elseif signature.head in (:(::), :where)
+            collect_default_names!(read_names, assigned_names, signature.args[1])
+        elseif signature.head in (:call, :tuple, :parameters)
+            for argument in signature.args
+                collect_default_names!(read_names, assigned_names, argument)
+            end
+        end
+    end
+    return nothing
+end
+
+# Collect the names of a loop or a generator. Its iteration variables (the names in each `name = values` of the
+# `iterations`) are its own. Each `values` is read from the code around it, except for the variables of the iterations
+# before it (e.g., `for row in 1:n, column in 1:row`). The other names that the `body_expressions` assign are its own if
+# `is_scope`, and of the code around it otherwise.
+function collect_iteration_names!(
+    read_names::Set{Symbol},
+    assigned_names::Set{Symbol},
+    iterations::AbstractVector,
+    body_expressions::AbstractVector;
+    is_scope::Bool,
+)::Nothing
+    iteration_names = Set{Symbol}()
+    for iteration in iterations
+        if iteration isa Expr && iteration.head == :(=)
+            values_read_names = Set{Symbol}()
+            collect_names!(values_read_names, assigned_names, iteration.args[2])
+            union!(read_names, setdiff(values_read_names, iteration_names))
+            collect_assigned_names!(iteration_names, iteration.args[1])
+        end
+    end
+    body_read_names = Set{Symbol}()
+    body_assigned_names = Set{Symbol}()
+    for body_expression in body_expressions
+        collect_names!(body_read_names, body_assigned_names, body_expression)
+    end
+    setdiff!(body_read_names, iteration_names)
+    setdiff!(body_assigned_names, iteration_names)
+    if is_scope
+        setdiff!(body_read_names, body_assigned_names)
+    else
+        union!(assigned_names, body_assigned_names)
+    end
+    union!(read_names, body_read_names)
     return nothing
 end
 

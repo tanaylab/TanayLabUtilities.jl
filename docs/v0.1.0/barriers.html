@@ -293,7 +293,7 @@ end
 <code>Core.invokelatest
 </code>. Inference doesn&#39;t look into such a call, so a package loaded later doesn&#39;t invalidate the code around the barrier. The call costs about 200 ns, so a barrier belongs around the work of a whole function, not inside a loop.
 </p>
-<p>The variables passed are the ones the block reads and doesn&#39;t assign, other than the names of functions it calls and the names bound in the module (functions, types and global variables). Each of them must be defined before the block. A local variable with the name of something bound in the module isn&#39;t passed, so name the data differently. A variable the block assigns is always the block&#39;s own. The block doesn&#39;t read or change a local variable of the same name around it. The names are those of the block with its macros expanded. The block may not 
+<p>The variables passed are the ones the block reads and doesn&#39;t assign, other than the names of functions it calls and the names bound in the module (functions, types and global variables). Each of them must be defined before the block. A local variable with the name of something bound in the module isn&#39;t passed, so name the data differently. A variable the block assigns is always the block&#39;s own. The block doesn&#39;t read or change a local variable of the same name around it. As in Julia, the parameters of a function in the block, and the variables of a loop or a generator in it, are their own. So they don&#39;t hide a variable of the same name that the rest of the block reads. The names are those of the block with its macros expanded. The block may not 
 <code>return
 </code>, since that would only return from the barrier function.
 </p>

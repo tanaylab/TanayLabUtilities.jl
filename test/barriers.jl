@@ -58,11 +58,14 @@ nested_test("barriers") do
             end
             helper_function(helper_value::T) where {T} = helper_value
             defaulted_function(first_value, second_value = fallback_value) = first_value
+            function declared_function end
+            Base.show(output_stream::IO, shown_value::Int) = print(output_stream, shown_value)
             target_buffer .= 0
             scratch_value
         end
         @test barrier_parameters(expansion) == [
             :declared_source,
+            :fallback_value,
             :input_data,
             :limit_value,
             :more_values,
@@ -118,6 +121,52 @@ nested_test("barriers") do
                 return number * factor
             end
         end) == [:factor]
+    end
+
+    nested_test("scopes") do
+        nested_test("closure") do
+            step = 10
+            totals = @barrier begin
+                steps = map(1:2) do step
+                    return step
+                end
+                steps .+ step
+            end
+            @test totals == [11, 12]
+        end
+
+        nested_test("loop") do
+            item = 5
+            total = @barrier begin
+                count = 0
+                for item in 1:3
+                    count += item
+                end
+                count + item
+            end
+            @test total == 11
+        end
+
+        nested_test("generator") do
+            number = 100
+            total = @barrier begin
+                sum(number for number in 1:3) + number
+            end
+            @test total == 106
+        end
+
+        nested_test("parameters") do
+            @test barrier_parameters(
+                @macroexpand @barrier begin
+                    incremented_values = map(value -> value + increment, input_values)
+                    scaled_values = [entry * scale for entry in entries if entry > limit]
+                    for row_index in 1:n_rows, column_index in 1:row_index
+                        total_buffer[column_index] += row_index
+                    end
+                    padded(first_value, second_value = fallback_value) = first_value + second_value
+                end
+            ) == [:entries, :fallback_value, :increment, :input_values, :limit, :n_rows, :scale, :total_buffer]
+        end
     end
 
     nested_test("macros") do
