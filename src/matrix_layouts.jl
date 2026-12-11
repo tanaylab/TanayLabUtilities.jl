@@ -217,7 +217,7 @@ function major_axis(matrix::SubArray)::Maybe{Int8}
     end
 end
 
-function major_axis(matrix::DiskArrays.CachedDiskArray)::Maybe{Int8}  # UNTESTED
+function major_axis(matrix::DiskArrays.CachedDiskArray)::Maybe{Int8}  # NOT COMPILED
     return major_axis(matrix.parent)
 end
 
@@ -943,7 +943,7 @@ function unnamed_relayout(destination::Adjoint, source::AbstractMatrix)::Abstrac
 end
 
 # The methods for plain storage are defined with the parallel loops they use.
-function unnamed_relayout(destination::AbstractMatrix, source::AbstractMatrix)::AbstractMatrix  # UNTESTED
+function unnamed_relayout(destination::AbstractMatrix, source::AbstractMatrix)::AbstractMatrix  # NOT COMPILED
     return error("""
                unsupported relayout destination: $(typeof(destination))
                and source: $(typeof(source))
