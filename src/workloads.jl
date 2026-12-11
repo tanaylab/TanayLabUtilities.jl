@@ -113,17 +113,21 @@ function variant_array(variant::WorkloadVariant, array::AbstractArray)::Abstract
     if variant.wrapper == PlainWrapper
         return laid_out
     elseif variant.wrapper == ReadOnlyWrapper
-        return read_only_array(laid_out)
+        return Core.invokelatest(read_only_array, laid_out)
     else
         @assert variant.wrapper == NamedWrapper
         if laid_out isa AbstractMatrix
             return NamedArray(
-                read_only_array(laid_out),
+                Core.invokelatest(read_only_array, laid_out),
                 (names_dictionary("R", size(laid_out, 1)), names_dictionary("C", size(laid_out, 2))),
                 ("rows", "columns"),
             )
         else
-            return NamedArray(read_only_array(laid_out), (names_dictionary("R", length(laid_out)),), ("rows",))
+            return NamedArray(
+                Core.invokelatest(read_only_array, laid_out),
+                (names_dictionary("R", length(laid_out)),),
+                ("rows",),
+            )
         end
     end
 end
@@ -179,10 +183,11 @@ end
 # The sum of each column of the `matrix`, read by a parallel loop over its columns.
 function column_sums(matrix::AbstractMatrix{<:Real})::Vector{Float64}
     sums = zeros(Float64, size(matrix, 2))
-    parallel_foreach_column_wo_rng(matrix) do _, column_index, column
+    function sum_column(_, column_index, column)::Nothing
         sums[column_index] = sum(Float64, column)
         return nothing
     end
+    Core.invokelatest(parallel_foreach_column_wo_rng, sum_column, matrix)
     return sums
 end
 
@@ -222,8 +227,8 @@ end
 
 # The `matrix` relaid out by `relayout!` into a plain matrix of its flipped layout, as a format writes a relayout.
 function relaid_out(matrix::AbstractMatrix)::AbstractMatrix
-    destination = flipped(plain_array(matrix))
-    Core.invokelatest(relayout!, flip(destination), matrix)
+    destination = Core.invokelatest(flipped, Core.invokelatest(plain_array, matrix))
+    Core.invokelatest(relayout!, Core.invokelatest(flip, destination), matrix)
     return destination
 end
 
@@ -290,15 +295,27 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> synced_vector(inputs.vector),
         [WorkloadVariant(Float32, Int64, PlainWrapper)],
     ),
-    WorkloadCase("downsample.rows", inputs -> let rng = Xoshiro(7)
-        downsample(inputs.counts, 10; dims = 2, rng)
-    end, WorkloadVariant[]),
-    WorkloadCase("downsample.vector", inputs -> let rng = Xoshiro(7)
-        downsample(inputs.counts[:, 3], 10; rng)
-    end, WorkloadVariant[]),
-    WorkloadCase("round_counts", inputs -> let rng = Xoshiro(7)
-        round_counts(inputs.vector .* 3.3f0; rng)
-    end, WorkloadVariant[]),
+    WorkloadCase(
+        "downsample.rows",
+        inputs -> let rng = Xoshiro(7)
+            Core.invokelatest(downsample, inputs.counts, 10; dims = 2, rng)
+        end,
+        WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "downsample.vector",
+        inputs -> let rng = Xoshiro(7)
+            Core.invokelatest(downsample, inputs.counts[:, 3], 10; rng)
+        end,
+        WorkloadVariant[],
+    ),
+    WorkloadCase(
+        "round_counts",
+        inputs -> let rng = Xoshiro(7)
+            Core.invokelatest(round_counts, inputs.vector .* 3.3f0; rng)
+        end,
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "bestify",
         inputs -> Core.invokelatest(bestify, inputs.matrix),
@@ -347,8 +364,12 @@ const WORKLOAD_CASES = WorkloadCase[
         ),
         workload_variants(; wrappers = (NamedWrapper,), is_dense = true, is_sparse = true),
     ),
-    WorkloadCase("copy_array", inputs -> copy_array(inputs.matrix), WorkloadVariant[]),
-    WorkloadCase("copy_array.eltype", inputs -> copy_array(inputs.matrix; eltype = Float64), WorkloadVariant[]),
+    WorkloadCase("copy_array", inputs -> Core.invokelatest(copy_array, inputs.matrix), WorkloadVariant[]),
+    WorkloadCase(
+        "copy_array.eltype",
+        inputs -> Core.invokelatest(copy_array, inputs.matrix; eltype = Float64),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "copy_array.vector",
         inputs -> Core.invokelatest(copy_array, inputs.vector),
@@ -428,7 +449,7 @@ const WORKLOAD_CASES = WorkloadCase[
             is_sparse = true,
         ),
     ),
-    WorkloadCase("sparsify", inputs -> sparsify(inputs.matrix), WorkloadVariant[]),
+    WorkloadCase("sparsify", inputs -> Core.invokelatest(sparsify, inputs.matrix), WorkloadVariant[]),
     WorkloadCase(
         "sparse_matrix_csc",
         inputs -> Core.invokelatest(sparse_matrix_csc, inputs.matrix),
@@ -437,7 +458,11 @@ const WORKLOAD_CASES = WorkloadCase[
             workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
         ),
     ),
-    WorkloadCase("sparse_matrix_csc.flip", inputs -> sparse_matrix_csc(flip(inputs.matrix)), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_matrix_csc.flip",
+        inputs -> Core.invokelatest(sparse_matrix_csc, Core.invokelatest(flip, inputs.matrix)),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "sparse_vector",
         inputs -> Core.invokelatest(sparse_vector, inputs.vector),
@@ -445,10 +470,10 @@ const WORKLOAD_CASES = WorkloadCase[
     ),
     WorkloadCase(
         "sparse_mask_vector",
-        inputs -> sparse_mask_vector(N_ROWS, SparseArrays.nonzeroinds(inputs.vector)),
+        inputs -> Core.invokelatest(sparse_mask_vector, N_ROWS, SparseArrays.nonzeroinds(inputs.vector)),
         WorkloadVariant[],
     ),
-    WorkloadCase("similar_array", inputs -> size(similar_array(inputs.matrix)), WorkloadVariant[]),
+    WorkloadCase("similar_array", inputs -> size(Core.invokelatest(similar_array, inputs.matrix)), WorkloadVariant[]),
     WorkloadCase(
         "embed_sparse_matrix_in_sparse_matrix",
         inputs -> Core.invokelatest(
@@ -524,13 +549,22 @@ const WORKLOAD_CASES = WorkloadCase[
             workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
         ),
     ),
-    WorkloadCase("flipped.view", inputs -> flipped(view(inputs.matrix, ROWS, COLUMNS)), WorkloadVariant[]),
-    WorkloadCase("relayout", inputs -> relayout(inputs.matrix), WorkloadVariant[]),
-    WorkloadCase("plain_array.view", inputs -> plain_array(view(inputs.matrix, ROWS, COLUMNS)), WorkloadVariant[]),
+    WorkloadCase(
+        "flipped.view",
+        inputs -> Core.invokelatest(flipped, view(inputs.matrix, ROWS, COLUMNS)),
+        WorkloadVariant[],
+    ),
+    WorkloadCase("relayout", inputs -> Core.invokelatest(relayout, inputs.matrix), WorkloadVariant[]),
+    WorkloadCase(
+        "plain_array.view",
+        inputs -> Core.invokelatest(plain_array, view(inputs.matrix, ROWS, COLUMNS)),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "permute_sparse_matrix_rows!",
         inputs -> permuted_matrix(inputs.matrix) do destination_colptr, destination_rowval, destination_nzval
-            return permute_sparse_matrix_rows!(;
+            return Core.invokelatest(
+                permute_sparse_matrix_rows!;
                 destination_colptr,
                 destination_rowval,
                 destination_nzval,
@@ -543,7 +577,8 @@ const WORKLOAD_CASES = WorkloadCase[
     WorkloadCase(
         "permute_sparse_matrix_columns!",
         inputs -> permuted_matrix(inputs.matrix) do destination_colptr, destination_rowval, destination_nzval
-            return permute_sparse_matrix_columns!(;
+            return Core.invokelatest(
+                permute_sparse_matrix_columns!;
                 destination_colptr,
                 destination_rowval,
                 destination_nzval,
@@ -556,7 +591,8 @@ const WORKLOAD_CASES = WorkloadCase[
     WorkloadCase(
         "permute_sparse_matrix_both!",
         inputs -> permuted_matrix(inputs.matrix) do destination_colptr, destination_rowval, destination_nzval
-            return permute_sparse_matrix_both!(;
+            return Core.invokelatest(
+                permute_sparse_matrix_both!;
                 destination_colptr,
                 destination_rowval,
                 destination_nzval,
@@ -572,7 +608,8 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> let
             destination_nzind = similar(SparseArrays.nonzeroinds(inputs.vector))
             destination_nzval = similar(nonzeros(inputs.vector))
-            permute_sparse_vector!(;
+            Core.invokelatest(
+                permute_sparse_vector!;
                 destination_nzind,
                 destination_nzval,
                 source = inputs.vector,
@@ -584,28 +621,33 @@ const WORKLOAD_CASES = WorkloadCase[
     ),
     WorkloadCase(
         "stored_values_at_rows",
-        inputs -> collect(stored_values_at_rows(inputs.matrix, 3, ROWS)),
+        inputs -> collect(Core.invokelatest(stored_values_at_rows, inputs.matrix, 3, ROWS)),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "stored_values_at_rows.vector",
-        inputs -> collect(stored_values_at_rows(inputs.vector, ROWS)),
+        inputs -> collect(Core.invokelatest(stored_values_at_rows, inputs.vector, ROWS)),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column!",
-        inputs -> gathered_values(destination -> gather_sparse_column!(destination, inputs.matrix, 3, ROWS)),
+        inputs -> gathered_values(
+            destination -> Core.invokelatest(gather_sparse_column!, destination, inputs.matrix, 3, ROWS),
+        ),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column!.vector",
-        inputs -> gathered_values(destination -> gather_sparse_column!(destination, inputs.vector, ROWS)),
+        inputs -> gathered_values(
+            destination -> Core.invokelatest(gather_sparse_column!, destination, inputs.vector, ROWS),
+        ),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "gather_sparse_column_at_sorted_rows!",
         inputs -> gathered_values(
-            destination -> gather_sparse_column_at_sorted_rows!(destination, inputs.matrix, 3, ROWS),
+            destination ->
+                Core.invokelatest(gather_sparse_column_at_sorted_rows!, destination, inputs.matrix, 3, ROWS),
         ),
         WorkloadVariant[],
     ),
@@ -619,18 +661,26 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> Core.invokelatest(gathered_rows, inputs.matrix, ROWS),
         workload_variants(; wrappers = (PlainWrapper, ReadOnlyWrapper), is_dense = true, is_sparse = true),
     ),
-    WorkloadCase("gathered_rows.unsorted", inputs -> gathered_rows(inputs.matrix, UNSORTED_ROWS), WorkloadVariant[]),
+    WorkloadCase(
+        "gathered_rows.unsorted",
+        inputs -> Core.invokelatest(gathered_rows, inputs.matrix, UNSORTED_ROWS),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "sum_sparse_columns_per_group!",
         inputs -> let
             destination = zeros(Float32, length(GROUPS), length(ROWS))
-            sum_sparse_columns_per_group!(destination, inputs.matrix, ROWS, GROUPS)
+            Core.invokelatest(sum_sparse_columns_per_group!, destination, inputs.matrix, ROWS, GROUPS)
             destination
         end,
         WorkloadVariant[],
     ),
-    WorkloadCase("sparse_median", inputs -> sparse_median(inputs.vector), WorkloadVariant[]),
-    WorkloadCase("sparse_quantile", inputs -> sparse_quantile(inputs.vector, 0.3), WorkloadVariant[]),
+    WorkloadCase("sparse_median", inputs -> Core.invokelatest(sparse_median, inputs.vector), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_quantile",
+        inputs -> Core.invokelatest(sparse_quantile, inputs.vector, 0.3),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "sparse_quantile!",
         inputs -> copied_quantile(inputs.vector),
@@ -641,31 +691,39 @@ const WORKLOAD_CASES = WorkloadCase[
         inputs -> copied_view_quantile(inputs.vector),
         workload_variants(; wrappers = (PlainWrapper,), is_dense = true, is_sparse = false),
     ),
-    WorkloadCase("sparse_var.vector", inputs -> sparse_var(inputs.vector), WorkloadVariant[]),
-    WorkloadCase("sparse_var.rows", inputs -> sparse_var(inputs.matrix; dims = Rows), WorkloadVariant[]),
+    WorkloadCase("sparse_var.vector", inputs -> Core.invokelatest(sparse_var, inputs.vector), WorkloadVariant[]),
+    WorkloadCase(
+        "sparse_var.rows",
+        inputs -> Core.invokelatest(sparse_var, inputs.matrix; dims = Rows),
+        WorkloadVariant[],
+    ),
     WorkloadCase(
         "auc_per_category",
-        inputs -> auc_per_category(inputs.vector, String[isodd(row) ? "odd" : "even" for row in 1:N_ROWS]),
+        inputs -> Core.invokelatest(
+            auc_per_category,
+            inputs.vector,
+            String[isodd(row) ? "odd" : "even" for row in 1:N_ROWS],
+        ),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_matrix_columns",
-        inputs -> zero_cor_between_matrix_columns(inputs.matrix),
+        inputs -> Core.invokelatest(zero_cor_between_matrix_columns, inputs.matrix),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_matrices_columns",
-        inputs -> zero_cor_between_matrices_columns(inputs.matrix, inputs.matrix[:, 1:5]),
+        inputs -> Core.invokelatest(zero_cor_between_matrices_columns, inputs.matrix, inputs.matrix[:, 1:5]),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_vector_and_matrix_columns",
-        inputs -> zero_cor_between_vector_and_matrix_columns(inputs.vector, inputs.matrix),
+        inputs -> Core.invokelatest(zero_cor_between_vector_and_matrix_columns, inputs.vector, inputs.matrix),
         WorkloadVariant[],
     ),
     WorkloadCase(
         "zero_cor_between_vectors",
-        inputs -> zero_cor_between_vectors(inputs.vector, inputs.matrix[:, 4]),
+        inputs -> Core.invokelatest(zero_cor_between_vectors, inputs.vector, inputs.matrix[:, 4]),
         WorkloadVariant[],
     ),
     WorkloadCase(
