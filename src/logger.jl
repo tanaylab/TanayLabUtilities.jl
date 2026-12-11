@@ -107,9 +107,10 @@ end
 
 function do_logged(debug_group, _source_, _module_, definition)
     while definition.head === :macrocall
-        definition = macroexpand(_module_, definition)  # UNTESTED
+        definition = macroexpand(_module_, definition)
     end
 
+    prefix_statements, definition = split_wrapped_definition(definition)
     inner_definition = ExprTools.splitdef(definition)
     outer_definition = copy(inner_definition)
 
@@ -129,22 +130,57 @@ function do_logged(debug_group, _source_, _module_, definition)
     function_name = string(function_name)
     outer_definition[:body] = Expr(
         :call,
-        :($(@__MODULE__).logged_wrapper(
-            $debug_group,
-            $function_module,
-            $function_file,
-            $function_line,
-            $function_name,
-            $full_name,
-            $arg_names,
-            $(ExprTools.combinedef(inner_definition));
-            has_result = $has_result,
-        )),
+        :($(@__MODULE__).logged_call),
+        debug_group,
+        function_module,
+        function_file,
+        function_line,
+        function_name,
+        full_name,
+        arg_names,
+        has_result,
+        inner_definition[:name],
         pass_args(get(outer_definition, :args, []); is_named = false)...,
         pass_args(get(outer_definition, :kwargs, []); is_named = true)...,
     )
 
-    return esc(ExprTools.combinedef(outer_definition))
+    return esc(
+        wrapped_definition(
+            prefix_statements,
+            ExprTools.combinedef(inner_definition),
+            ExprTools.combinedef(outer_definition),
+        ),
+    )
+end
+
+# A wrapping macro (`@logged`, `@documented`, or DataAxesFormats' `@computation`) defines the given function as an inner
+# function, under a new name, and an outer function which calls it. It returns the statements before the inner function
+# (from other wrapping macros), the inner function, and then the outer function, marked by `Core.@__doc__` so that a
+# docstring documents it. Another wrapping macro around it wraps the marked definition, and keeps the rest.
+
+# The statements before the marked definition, and the definition itself, of the (expanded) result of a wrapping macro.
+# Any other definition is given as is.
+function split_wrapped_definition(definition::Expr)::Tuple{Vector{Any}, Expr}
+    if definition.head != :block
+        return (Any[], definition)
+    end
+    statements = Any[statement for statement in definition.args if !(statement isa LineNumberNode)]
+    marked_statement = statements[end]
+    @assert marked_statement isa Expr &&
+            marked_statement.head == :block &&
+            length(marked_statement.args) == 2 &&
+            marked_statement.args[1] == Expr(:meta, :doc) "not a wrapped definition:\n$(definition)"
+    return (statements[1:(end - 1)], marked_statement.args[2])
+end
+
+# The result of a wrapping macro, given the statements before its inner function, the inner function, and the outer one.
+function wrapped_definition(prefix_statements::AbstractVector, inner_definition::Expr, outer_definition::Expr)::Expr
+    return Expr(
+        :block,
+        prefix_statements...,
+        inner_definition,
+        Expr(:macrocall, GlobalRef(Core, Symbol("@__doc__")), nothing, outer_definition),
+    )
 end
 
 function parse_arg(arg::Symbol)::AbstractString
@@ -155,7 +191,8 @@ function parse_arg(arg::Expr)::AbstractString
     return parse_arg(arg.args[1])
 end
 
-function logged_wrapper(  # FLAKY TESTED
+# Call the `inner_function` of a `@logged` function with the `args` and `kwargs`, and log the call and its result.
+function logged_call(  # FLAKY TESTED
     _group::Maybe{Symbol},
     _module::Module,
     _file::AbstractString,
@@ -163,28 +200,27 @@ function logged_wrapper(  # FLAKY TESTED
     function_name::AbstractString,
     full_name::AbstractString,
     arg_names::AbstractVector{<:AbstractString},
-    inner_function;
     has_result::Bool,
+    inner_function::Function,
+    args...;
+    kwargs...,
 )
-    return (args...; kwargs...) -> (
-        @debug "$(full_name) {" _module = _module _file = _file _line = _line _group = _group;
-        for (arg_name, arg_value) in zip(arg_names, args)
-            @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
-        end;
-        for (arg_name, arg_value) in kwargs
-            @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
-        end;
-        result = flame_timed(function_name) do
-            return inner_function(args...; kwargs...)
-        end;
-        if has_result
-            @debug "$(full_name) return: $(brief(result)) }" _module = _module _file = _file _line = _line _group =
-                _group
-        else
-            @debug "$(full_name) return }" _module = _module _file = _file _line = _line _group = _group
-        end;
-        result
-    )
+    @debug "$(full_name) {" _module = _module _file = _file _line = _line _group = _group
+    for (arg_name, arg_value) in zip(arg_names, args)
+        @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
+    end
+    for (arg_name, arg_value) in kwargs
+        @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
+    end
+    result = flame_timed(function_name) do
+        return inner_function(args...; kwargs...)
+    end
+    if has_result
+        @debug "$(full_name) return: $(brief(result)) }" _module = _module _file = _file _line = _line _group = _group
+    else
+        @debug "$(full_name) return }" _module = _module _file = _file _line = _line _group = _group
+    end
+    return result
 end
 
 const NEXT_TASK_ID = Atomic{Int}(1)

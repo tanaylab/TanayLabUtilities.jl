@@ -2,9 +2,25 @@
     return x + y
 end
 
+"""
+A logged and documented sum.
+"""
+@logged @documented function logged_documented_sum(x::Int; y::Int = 2)::Int
+    return x + y
+end
+
 nested_test("logger") do
     nested_test("logged") do
         @test logged_sum(1; y = 2) == 3
+    end
+
+    # Each wrapping macro defines its inner function at module level, and the docstring documents the outer one.
+    nested_test("wrapped") do
+        @test logged_documented_sum(1) == 3
+        @test function_default(logged_documented_sum, :y) == 2
+        @test occursin("A logged and documented sum.", string(@doc logged_documented_sum))
+        @test logged_documented_sum_logged(1; y = 3) == 4
+        @test logged_documented_sum_documented(1; y = 4) == 5
     end
 
     # The tests run under the test framework's own logger, so the format is checked by logging to a buffer directly.

@@ -7,7 +7,6 @@ module Documentation
 export @documented
 export @source_location
 export DEFAULT
-export documented_wrapper
 export function_default
 
 using DocStringExtensions
@@ -16,10 +15,8 @@ using ExprTools
 using ..Brief
 
 import ..Logger.pass_args
-
-function documented_wrapper(::AbstractString, inner_function)  # UNTESTED
-    return inner_function
-end
+import ..Logger.split_wrapped_definition
+import ..Logger.wrapped_definition
 
 struct FunctionMetadata
     contracts::Vector{Any}  # Cheating; placeholder used by Daf contracts.
@@ -99,6 +96,7 @@ macro documented(definition)
         definition = macroexpand(__module__, definition)
     end
 
+    prefix_statements, definition = split_wrapped_definition(definition)
     inner_definition = ExprTools.splitdef(definition)
     outer_definition = copy(inner_definition)
 
@@ -108,7 +106,6 @@ macro documented(definition)
     end
     @assert function_name isa Symbol
     function_module = __module__
-    full_name = "$(function_module).$(function_name)"
 
     set_metadata_of_function(
         function_module,
@@ -116,15 +113,21 @@ macro documented(definition)
         FunctionMetadata(Any[], collect_defaults(function_module, inner_definition)),
     )
 
-    inner_definition[:name] = Symbol(function_name, :_compute)
+    inner_definition[:name] = Symbol(function_name, :_documented)
     outer_definition[:body] = Expr(
         :call,
-        :($(@__MODULE__).documented_wrapper($full_name, $(ExprTools.combinedef(inner_definition)))),
+        inner_definition[:name],
         pass_args(get(outer_definition, :args, []); is_named = false)...,
         pass_args(get(outer_definition, :kwargs, []); is_named = true)...,
     )
 
-    return esc(ExprTools.combinedef(outer_definition))
+    return esc(
+        wrapped_definition(
+            prefix_statements,
+            ExprTools.combinedef(inner_definition),
+            ExprTools.combinedef(outer_definition),
+        ),
+    )
 end
 
 function collect_defaults(function_module::Module, inner_definition)::Dict{Symbol, Any}
