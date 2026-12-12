@@ -162,6 +162,11 @@ function get_rusage()  # UNTESTED
     return rusage[]
 end
 
+# The total microseconds of a `(sec, usec)` time of an `RUsage`.
+function microseconds(time::Tuple{Int64, Int64})::Int64  # UNTESTED
+    return time[1] * 1000000 + time[2]
+end
+
 function Base.copy(measurement::SerialMeasurement)::SerialMeasurement  # UNTESTED
     return SerialMeasurement(
         measurement.invocations,
@@ -287,21 +292,8 @@ function flame_timed(body::Function, name::AbstractString; iterations::Integer =
     end
 
     start_elapsed_ns = time_ns()
-    if !start_is_in_parallel
-        gc_num = Base.gc_num()
-        start_gc_ns = gc_num.total_time
-        start_gc_full_sweeps = gc_num.full_sweep
-        start_gc_pauses = gc_num.pause
-        start_rusage = get_rusage()
-        start_system_cpu_us = start_rusage.ru_stime[1] * 1000000 + start_rusage.ru_stime[2]
-        start_user_cpu_us = start_rusage.ru_utime[1] * 1000000 + start_rusage.ru_utime[2]
-        start_soft_page_faults = start_rusage.ru_minflt
-        start_hard_page_faults = start_rusage.ru_majflt
-        start_read_blocks = start_rusage.ru_inblock
-        start_write_blocks = start_rusage.ru_oublock
-        start_voluntary_context_switches = start_rusage.ru_nvcsw
-        start_involuntary_context_switches = start_rusage.ru_nivcsw
-    end
+    start_gc_num = start_is_in_parallel ? nothing : Base.gc_num()
+    start_rusage = start_is_in_parallel ? nothing : get_rusage()
 
     # A negative count of iterations marks a whole parallel loop. Inside another parallel loop, it is a nested loop.
     kind = if !start_is_in_parallel
@@ -322,18 +314,21 @@ function flame_timed(body::Function, name::AbstractString; iterations::Integer =
         new_measurement = if start_is_in_parallel
             ParallelMeasurement(1, iterations, elapsed_ns, 0)
         else
-            gc_ns = Base.gc_num().total_time - start_gc_ns  # NOJET
-            gc_full_sweeps = Base.gc_num().full_sweep - start_gc_full_sweeps  # NOJET
-            gc_pauses = Base.gc_num().pause - start_gc_pauses  # NOJET
+            @assert start_gc_num !== nothing
+            @assert start_rusage !== nothing
+            end_gc_num = Base.gc_num()
             end_rusage = get_rusage()
-            system_cpu_us = end_rusage.ru_stime[1] * 1000000 + end_rusage.ru_stime[2] - start_system_cpu_us  # NOJET
-            user_cpu_us = end_rusage.ru_utime[1] * 1000000 + end_rusage.ru_utime[2] - start_user_cpu_us  # NOJET
-            soft_page_faults = end_rusage.ru_minflt - start_soft_page_faults  # NOJET
-            hard_page_faults = end_rusage.ru_majflt - start_hard_page_faults  # NOJET
-            read_blocks = end_rusage.ru_inblock - start_read_blocks  # NOJET
-            write_blocks = end_rusage.ru_oublock - start_write_blocks  # NOJET
-            voluntary_context_switches = end_rusage.ru_nvcsw - start_voluntary_context_switches  # NOJET
-            involuntary_context_switches = end_rusage.ru_nivcsw - start_involuntary_context_switches  # NOJET
+            gc_ns = end_gc_num.total_time - start_gc_num.total_time
+            gc_full_sweeps = end_gc_num.full_sweep - start_gc_num.full_sweep
+            gc_pauses = end_gc_num.pause - start_gc_num.pause
+            system_cpu_us = microseconds(end_rusage.ru_stime) - microseconds(start_rusage.ru_stime)
+            user_cpu_us = microseconds(end_rusage.ru_utime) - microseconds(start_rusage.ru_utime)
+            soft_page_faults = end_rusage.ru_minflt - start_rusage.ru_minflt
+            hard_page_faults = end_rusage.ru_majflt - start_rusage.ru_majflt
+            read_blocks = end_rusage.ru_inblock - start_rusage.ru_inblock
+            write_blocks = end_rusage.ru_oublock - start_rusage.ru_oublock
+            voluntary_context_switches = end_rusage.ru_nvcsw - start_rusage.ru_nvcsw
+            involuntary_context_switches = end_rusage.ru_nivcsw - start_rusage.ru_nivcsw
             SerialMeasurement(
                 1,
                 iterations,
