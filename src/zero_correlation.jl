@@ -69,7 +69,7 @@ function centered_product_and_squared_norm(
 end
 
 # The correlation of two non-constant vectors, from their centered product and centered squared norms. Rounding may take
-# the ratio slightly past ±1, so it is clamped.
+# the ratio slightly outside `[-1, 1]`, so it is clamped.
 function zero_cor_of_centered_sums(product::Float64, left_squared_norm::Float64, right_squared_norm::Float64)::Float64
     correlation = clamp(product / sqrt(left_squared_norm * right_squared_norm), -1.0, 1.0)
     @assert !isnan(correlation)
@@ -422,8 +422,8 @@ function fill_normalized_panel!(  # UNTESTED
     return nothing
 end
 
-# Write a `block` of correlations to the `output` at the `left_positions` and `right_positions`, clamped to ±1, since
-# rounding may take a correlation slightly past them.
+# Write a `block` of correlations to the `output` at the `left_positions` and `right_positions`, clamped to `[-1, 1]`,
+# since rounding may take a correlation slightly past them.
 function write_block!(
     output::AbstractMatrix{<:AbstractFloat},
     block::AbstractMatrix{Float64},
@@ -675,7 +675,7 @@ zero_cor_between_matrix_columns(m)
 
 # output
 
-4×4 Matrix{Float32}:
+4\u00d74 Matrix{Float32}:
  1.0   0.0   0.0   0.0
  0.0   1.0  -1.0   1.0
  0.0  -1.0   1.0  -1.0
@@ -724,7 +724,7 @@ zero_cor_between_matrices_columns(m, n)
 
 # output
 
-4×3 Matrix{Float32}:
+4\u00d73 Matrix{Float32}:
  1.0   0.0   0.0
  0.0   1.0  -1.0
  0.0  -1.0   1.0

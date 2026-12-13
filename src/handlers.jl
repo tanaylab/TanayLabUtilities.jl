@@ -75,8 +75,8 @@ handle_abnormal(WarnHandler, "message")
 
 # output
 
-┌ Warning: message
-└ @ TanayLabUtilities.Handlers
+\u250c Warning: message
+\u2514 @ TanayLabUtilities.Handlers
 ```
 
 ```jldoctest; filter = r"@ TanayLabUtilities.Handlers.*"
@@ -86,8 +86,8 @@ end
 
 # output
 
-┌ Warning: message
-└ @ TanayLabUtilities.Handlers
+\u250c Warning: message
+\u2514 @ TanayLabUtilities.Handlers
 ```
 """
 function handle_abnormal(handler::AbnormalHandler, message::AbstractString)::Nothing

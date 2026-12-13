@@ -4,7 +4,7 @@ nested_test("parallel_distances") do
         m2 = rand(5, 4)
         expected = pairwise(Euclidean(), m1, m2; dims = 1)
         for policy in (:serial, :greedy, :dynamic, :static)
-            @test parallel_pairwise(Euclidean(), m1, m2; dims = 1, policy) ≈ expected atol = 1e-6
+            @test isapprox(parallel_pairwise(Euclidean(), m1, m2; dims = 1, policy), expected; atol = 1e-6)
         end
     end
 
@@ -12,7 +12,7 @@ nested_test("parallel_distances") do
         m1 = rand(5, 4)
         expected = pairwise(Euclidean(), m1; dims = 1)
         for policy in (:serial, :greedy, :dynamic, :static)
-            @test parallel_pairwise(Euclidean(), m1; dims = 1, policy) ≈ expected atol = 1e-6
+            @test isapprox(parallel_pairwise(Euclidean(), m1; dims = 1, policy), expected; atol = 1e-6)
         end
     end
 
@@ -39,8 +39,14 @@ nested_test("parallel_distances") do
     nested_test("parallel_pairwise writes its result in place") do
         X = rand(20, 500)
         Y = rand(20, 400)
-        @test parallel_pairwise(Euclidean(), X, Y; dims = 2, policy = :greedy) ≈ pairwise(Euclidean(), X, Y; dims = 2)
-        @test parallel_pairwise(Euclidean(), X; dims = 2, policy = :greedy) ≈ pairwise(Euclidean(), X; dims = 2)
+        @test isapprox(
+            parallel_pairwise(Euclidean(), X, Y; dims = 2, policy = :greedy),
+            pairwise(Euclidean(), X, Y; dims = 2),
+        )
+        @test isapprox(
+            parallel_pairwise(Euclidean(), X; dims = 2, policy = :greedy),
+            pairwise(Euclidean(), X; dims = 2),
+        )
         # A vector per column would add up to the size of the result (or half of it, for one input).
         @test @allocated(parallel_pairwise(Euclidean(), X, Y; dims = 2, policy = :greedy)) <
               1.25 * sizeof(Float64) * 500 * 400
@@ -66,7 +72,7 @@ nested_test("parallel_distances") do
         m2 = rand(10, 20)
         expected = colwise(Euclidean(), m1, m2)
         for policy in (:serial, :greedy, :dynamic, :static)
-            @test parallel_colwise(Euclidean(), m1, m2; policy) ≈ expected atol = 1e-6
+            @test isapprox(parallel_colwise(Euclidean(), m1, m2; policy), expected; atol = 1e-6)
         end
     end
 
@@ -75,7 +81,7 @@ nested_test("parallel_distances") do
         m2 = rand(8, 15)
         for distance in (Cityblock(), Chebyshev(), CosineDist())
             expected = colwise(distance, m1, m2)
-            @test parallel_colwise(distance, m1, m2; policy = :static) ≈ expected atol = 1e-6
+            @test isapprox(parallel_colwise(distance, m1, m2; policy = :static), expected; atol = 1e-6)
         end
     end
 
@@ -83,7 +89,7 @@ nested_test("parallel_distances") do
         m1 = reshape(collect(1.0:5.0), 5, 1)
         m2 = reshape(collect(2.0:6.0), 5, 1)
         expected = colwise(Euclidean(), m1, m2)
-        @test parallel_colwise(Euclidean(), m1, m2; policy = :greedy) ≈ expected atol = 1e-6
+        @test isapprox(parallel_colwise(Euclidean(), m1, m2; policy = :greedy), expected; atol = 1e-6)
     end
 
     nested_test("parallel_colwise handles no columns") do
@@ -97,7 +103,7 @@ nested_test("parallel_distances") do
         m2 = rand(Float32, 6, 12)
         result = parallel_colwise(Euclidean(), m1, m2; policy = :greedy)
         @test eltype(result) === Float32
-        @test result ≈ colwise(Euclidean(), m1, m2) atol = 1.0f-5
+        @test isapprox(result, colwise(Euclidean(), m1, m2); atol = 1.0f-5)
     end
 
     nested_test("parallel_colwise rejects invalid policy") do

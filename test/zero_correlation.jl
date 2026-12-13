@@ -16,7 +16,7 @@ nested_test("zero_correlation") do
 
     nested_test("column of unit centered norm matches cor") do
         matrix = Float64[0 1; 0.5 2; 0.5 3; -0.5 5; -0.5 4]
-        @test zero_cor_between_matrix_columns(matrix) ≈ cor(matrix)
+        @test isapprox(zero_cor_between_matrix_columns(matrix), cor(matrix))
     end
 
     nested_test("constant columns correlate 1 with each other and 0 with the others") do
@@ -24,11 +24,11 @@ nested_test("zero_correlation") do
         expected_correlations = zeros(4, 4)
         expected_correlations[[1, 4], [1, 4]] .= 1
         expected_correlations[2:3, 2:3] .= cor(matrix[:, 2:3])
-        @test zero_cor_between_matrix_columns(matrix) ≈ expected_correlations
-        @test zero_cor_between_matrices_columns(matrix, matrix[:, [4, 2]]) ≈ expected_correlations[:, [4, 2]]
-        @test zero_cor_between_matrices_columns(matrix[:, [4, 2]], matrix) ≈ expected_correlations[[4, 2], :]
-        @test zero_cor_between_vector_and_matrix_columns(matrix[:, 1], matrix) ≈ expected_correlations[1, :]
-        @test zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix) ≈ expected_correlations[2, :]
+        @test isapprox(zero_cor_between_matrix_columns(matrix), expected_correlations)
+        @test isapprox(zero_cor_between_matrices_columns(matrix, matrix[:, [4, 2]]), expected_correlations[:, [4, 2]])
+        @test isapprox(zero_cor_between_matrices_columns(matrix[:, [4, 2]], matrix), expected_correlations[[4, 2], :])
+        @test isapprox(zero_cor_between_vector_and_matrix_columns(matrix[:, 1], matrix), expected_correlations[1, :])
+        @test isapprox(zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix), expected_correlations[2, :])
         @test zero_cor_between_vectors(matrix[:, 1], matrix[:, 4]) == 1
         @test zero_cor_between_vectors(matrix[:, 1], matrix[:, 2]) == 0
         @test zero_cor_between_vectors(matrix[:, 2], matrix[:, 4]) == 0
@@ -76,10 +76,14 @@ nested_test("zero_correlation") do
     nested_test("sparse inputs give the dense results") do
         matrix = Float64[0 1 0; 0.5 0 3; 0 3 0; -0.5 0 4; 0 4 0]
         sparse_matrix = sparse(matrix)
-        @test zero_cor_between_vectors(sparse_matrix[:, 1], sparse_matrix[:, 2]) ≈
-              zero_cor_between_vectors(matrix[:, 1], matrix[:, 2])
-        @test zero_cor_between_vector_and_matrix_columns(sparse_matrix[:, 2], sparse_matrix) ≈
-              zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix)
+        @test isapprox(
+            zero_cor_between_vectors(sparse_matrix[:, 1], sparse_matrix[:, 2]),
+            zero_cor_between_vectors(matrix[:, 1], matrix[:, 2]),
+        )
+        @test isapprox(
+            zero_cor_between_vector_and_matrix_columns(sparse_matrix[:, 2], sparse_matrix),
+            zero_cor_between_vector_and_matrix_columns(matrix[:, 2], matrix),
+        )
     end
 
     nested_test("vectors give their float type") do
@@ -97,7 +101,7 @@ nested_test("zero_correlation") do
         left_vector = log2.(is_expressed_per_value .* rand(Float32, n_values) .+ 1.0f-5)
         right_vector = 0.7f0 .* left_vector .+ 0.3f0 .* randn(Float32, n_values)
         expected_correlation = cor(Float64.(left_vector), Float64.(right_vector))
-        @test zero_cor_between_vectors(left_vector, right_vector) ≈ expected_correlation atol = 1e-7
+        @test isapprox(zero_cor_between_vectors(left_vector, right_vector), expected_correlation; atol = 1e-7)
     end
 
     nested_test("matrix columns of many float32 values are precise") do
@@ -107,8 +111,8 @@ nested_test("zero_correlation") do
         matrix =
             hcat(first_column, 0.7f0 .* first_column .+ 0.3f0 .* randn(Float32, n_values), randn(Float32, n_values))
         expected_correlations = cor(Float64.(matrix))
-        @test zero_cor_between_matrix_columns(matrix) ≈ expected_correlations atol = 1e-7
-        @test zero_cor_between_matrices_columns(matrix, matrix) ≈ expected_correlations atol = 1e-7
+        @test isapprox(zero_cor_between_matrix_columns(matrix), expected_correlations; atol = 1e-7)
+        @test isapprox(zero_cor_between_matrices_columns(matrix, matrix), expected_correlations; atol = 1e-7)
     end
 
     nested_test("matrix columns don't depend on the BLAS threads") do
@@ -133,15 +137,23 @@ nested_test("zero_correlation") do
         columns = [3, 1, 7, 20, 40, 2]
 
         nested_test("views") do
-            @test zero_cor_between_matrices_columns(view(matrix, rows, 1:10), view(matrix, rows, columns)) ≈
-                  zero_cor_between_matrices_columns(matrix[rows, 1:10], matrix[rows, columns])
-            @test zero_cor_between_matrix_columns(view(matrix, rows, columns)) ≈
-                  zero_cor_between_matrix_columns(matrix[rows, columns])
-            @test zero_cor_between_matrix_columns(view(matrix, 51:250, columns)) ≈
-                  zero_cor_between_matrix_columns(matrix[51:250, columns])
+            @test isapprox(
+                zero_cor_between_matrices_columns(view(matrix, rows, 1:10), view(matrix, rows, columns)),
+                zero_cor_between_matrices_columns(matrix[rows, 1:10], matrix[rows, columns]),
+            )
+            @test isapprox(
+                zero_cor_between_matrix_columns(view(matrix, rows, columns)),
+                zero_cor_between_matrix_columns(matrix[rows, columns]),
+            )
+            @test isapprox(
+                zero_cor_between_matrix_columns(view(matrix, 51:250, columns)),
+                zero_cor_between_matrix_columns(matrix[51:250, columns]),
+            )
             wide_matrix = randn(Random.Xoshiro(5), Float32, 300, 300)
-            @test zero_cor_between_matrix_columns(view(wide_matrix, rows, :)) ≈
-                  zero_cor_between_matrix_columns(wide_matrix[rows, :])
+            @test isapprox(
+                zero_cor_between_matrix_columns(view(wide_matrix, rows, :)),
+                zero_cor_between_matrix_columns(wide_matrix[rows, :]),
+            )
         end
 
         # With more than 256 columns, the correlations of a matrix with itself read each column once per block.
@@ -149,14 +161,21 @@ nested_test("zero_correlation") do
         dense_matrix = Matrix(sparse_matrix)
 
         nested_test("sparse") do
-            @test zero_cor_between_matrices_columns(dense_matrix[:, 1:40], sparse_matrix) ≈
-                  zero_cor_between_matrices_columns(dense_matrix[:, 1:40], dense_matrix)
-            @test zero_cor_between_matrix_columns(sparse_matrix[:, 1:40]) ≈
-                  zero_cor_between_matrix_columns(dense_matrix[:, 1:40])
+            @test isapprox(
+                zero_cor_between_matrices_columns(dense_matrix[:, 1:40], sparse_matrix),
+                zero_cor_between_matrices_columns(dense_matrix[:, 1:40], dense_matrix),
+            )
+            @test isapprox(
+                zero_cor_between_matrix_columns(sparse_matrix[:, 1:40]),
+                zero_cor_between_matrix_columns(dense_matrix[:, 1:40]),
+            )
             @test_throws "materializing a matrix for its correlations" zero_cor_between_matrix_columns(sparse_matrix)
             TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
             try
-                @test zero_cor_between_matrix_columns(sparse_matrix) ≈ zero_cor_between_matrix_columns(dense_matrix)
+                @test isapprox(
+                    zero_cor_between_matrix_columns(sparse_matrix),
+                    zero_cor_between_matrix_columns(dense_matrix),
+                )
             finally
                 TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
             end
@@ -165,12 +184,14 @@ nested_test("zero_correlation") do
         nested_test("lazy") do
             values = Float64.(dense_matrix)
             lazy_matrix = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
-            @test zero_cor_between_matrices_columns(values[:, 1:40], lazy_matrix) ≈
-                  zero_cor_between_matrices_columns(values[:, 1:40], values)
+            @test isapprox(
+                zero_cor_between_matrices_columns(values[:, 1:40], lazy_matrix),
+                zero_cor_between_matrices_columns(values[:, 1:40], values),
+            )
             @test_throws "materializing a matrix for its correlations" zero_cor_between_matrix_columns(lazy_matrix)
             TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
             try
-                @test zero_cor_between_matrix_columns(lazy_matrix) ≈ zero_cor_between_matrix_columns(values)
+                @test isapprox(zero_cor_between_matrix_columns(lazy_matrix), zero_cor_between_matrix_columns(values))
             finally
                 TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
             end
@@ -181,8 +202,10 @@ nested_test("zero_correlation") do
             @test_throws "inefficient" zero_cor_between_matrices_columns(matrix, row_major_matrix)
             TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
             try
-                @test zero_cor_between_matrices_columns(matrix, row_major_matrix) ≈
-                      zero_cor_between_matrices_columns(matrix, matrix)
+                @test isapprox(
+                    zero_cor_between_matrices_columns(matrix, row_major_matrix),
+                    zero_cor_between_matrices_columns(matrix, matrix),
+                )
             finally
                 TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
             end
@@ -198,7 +221,7 @@ nested_test("zero_correlation") do
         @test @allocated(
             zero_cor_between_matrices_columns(left_matrix, right_matrix; result = cross_result, buffers)
         ) == 0
-        @test cross_result ≈ zero_cor_between_matrices_columns(left_matrix, right_matrix)
+        @test isapprox(cross_result, zero_cor_between_matrices_columns(left_matrix, right_matrix))
 
         square_buffers = ZeroCorrelationBuffers(; n_rows = 261, n_left_columns = 186, n_right_columns = 186)
         square_result = Matrix{Float32}(undef, 186, 186)
@@ -206,7 +229,7 @@ nested_test("zero_correlation") do
         @test @allocated(
             zero_cor_between_matrix_columns(left_matrix; result = square_result, buffers = square_buffers)
         ) == 0
-        @test square_result ≈ zero_cor_between_matrix_columns(left_matrix)
+        @test isapprox(square_result, zero_cor_between_matrix_columns(left_matrix))
 
         wide_matrix = randn(Random.Xoshiro(7), Float32, 261, 300)
         wide_buffers = ZeroCorrelationBuffers(; n_rows = 261, n_left_columns = 300, n_right_columns = 300)
@@ -232,6 +255,10 @@ nested_test("zero_correlation") do
             LinearAlgebra.BLAS.set_num_threads(n_blas_threads)
         end
         expected_correlations = vec(cor(Float64.(left_vector), Float64.(right_matrix)))
-        @test zero_cor_between_vector_and_matrix_columns(left_vector, right_matrix) ≈ expected_correlations atol = 1e-6
+        @test isapprox(
+            zero_cor_between_vector_and_matrix_columns(left_vector, right_matrix),
+            expected_correlations;
+            atol = 1e-6,
+        )
     end
 end

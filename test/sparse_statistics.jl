@@ -2,9 +2,9 @@ nested_test("sparse_statistics") do
     nested_test("matches Statistics.quantile on dense vectors") do
         for vector in (Float64[1, 2, 3, 4, 5], Float64[-3, -1, 0, 0, 2, 4], Float64[7], Float64[1, 1, 1, 1])
             for p in (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
-                @test sparse_quantile(vector, p) ≈ quantile(vector, p)
+                @test isapprox(sparse_quantile(vector, p), quantile(vector, p))
             end
-            @test sparse_median(vector) ≈ median(vector)
+            @test isapprox(sparse_median(vector), median(vector))
         end
     end
 
@@ -13,9 +13,9 @@ nested_test("sparse_statistics") do
             ([0, 0, 1, 2, 3, 0, 0], [-3, 0, -1, 0, 0, 2, 4, 0], [0, 0, 0, 0, 0], [5, 5, 5, 5], [-1, 0, 1])
             sparse_vec = sparse(dense_vector)
             for p in (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
-                @test sparse_quantile(sparse_vec, p) ≈ quantile(dense_vector, p)
+                @test isapprox(sparse_quantile(sparse_vec, p), quantile(dense_vector, p))
             end
-            @test sparse_median(sparse_vec) ≈ median(dense_vector)
+            @test isapprox(sparse_median(sparse_vec), median(dense_vector))
         end
     end
 
@@ -24,7 +24,7 @@ nested_test("sparse_statistics") do
             stored_values = Float64.(filter(!iszero, dense_vector))
             n_implicit_zero = count(iszero, dense_vector)
             for p in (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
-                @test sparse_quantile!(copy(stored_values), p; n_implicit_zero) ≈ quantile(dense_vector, p)
+                @test isapprox(sparse_quantile!(copy(stored_values), p; n_implicit_zero), quantile(dense_vector, p))
             end
         end
     end
@@ -46,7 +46,7 @@ nested_test("sparse_statistics") do
                 end
                 expected[1:n_before_center] .= expected[n_before_center + 1]
                 expected[(end - n_after_center + 1):end] .= expected[end - n_after_center]
-                @test results ≈ expected
+                @test isapprox(results, expected)
             end
         end
 
@@ -55,7 +55,7 @@ nested_test("sparse_statistics") do
             results = zeros(Float32, 2000)
             rolling_quantile!(results, random_values, 0.9; window_size = 100, scratch = zeros(Float32, 100))
             expected = Float32[quantile(random_values[(center - 49):(center + 50)], 0.9) for center in 50:1950]
-            @test results[50:1950] ≈ expected
+            @test isapprox(results[50:1950], expected)
             @test all(results[1:49] .== results[50])
             @test all(results[1951:2000] .== results[1950])
         end
@@ -63,7 +63,7 @@ nested_test("sparse_statistics") do
         nested_test("short") do
             results = zeros(Float32, 4)
             rolling_quantile!(results, values[1:4], 0.5; window_size = 6, scratch)
-            @test results ≈ fill(quantile(values[1:4], 0.5), 4)
+            @test isapprox(results, fill(quantile(values[1:4], 0.5), 4))
         end
 
         nested_test("allocations") do
@@ -81,14 +81,16 @@ nested_test("sparse_statistics") do
         dense_matrix = Float64[0 1 0; 2 0 3; 0 4 0; 5 0 6; 0 0 7]
         rows = [1, 2, 4, 5]
         sparse_rows = view(sparse(dense_matrix), rows, :)
-        @test sparse_median(sparse_rows; dims = Rows) ≈ vec(median(dense_matrix[rows, :]; dims = 1))
-        @test sparse_quantile(sparse_rows, 0.25; dims = Rows) ≈
-              [quantile(dense_matrix[rows, column], 0.25) for column in 1:3]
-        @test sparse_var(sparse_rows; dims = Rows) ≈ vec(var(dense_matrix[rows, :]; dims = 1))
-        @test sparse_std(sparse_rows; dims = Rows) ≈ vec(std(dense_matrix[rows, :]; dims = 1))
+        @test isapprox(sparse_median(sparse_rows; dims = Rows), vec(median(dense_matrix[rows, :]; dims = 1)))
+        @test isapprox(
+            sparse_quantile(sparse_rows, 0.25; dims = Rows),
+            [quantile(dense_matrix[rows, column], 0.25) for column in 1:3],
+        )
+        @test isapprox(sparse_var(sparse_rows; dims = Rows), vec(var(dense_matrix[rows, :]; dims = 1)))
+        @test isapprox(sparse_std(sparse_rows; dims = Rows), vec(std(dense_matrix[rows, :]; dims = 1)))
         sparse_column = view(sparse(dense_matrix), rows, 3)
-        @test sparse_median(sparse_column) ≈ median(dense_matrix[rows, 3])
-        @test sparse_var(sparse_column) ≈ var(dense_matrix[rows, 3])
+        @test isapprox(sparse_median(sparse_column), median(dense_matrix[rows, 3]))
+        @test isapprox(sparse_var(sparse_column), var(dense_matrix[rows, 3]))
     end
 
     nested_test("whole matrices read their plain storage") do
@@ -98,10 +100,10 @@ nested_test("sparse_statistics") do
         @test_throws "without a layout" sparse_var(counting)
         TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
         try
-            @test sparse_median(counting) ≈ median(dense_matrix)
-            @test sparse_quantile(counting, 0.25) ≈ quantile(vec(dense_matrix), 0.25)
-            @test sparse_var(counting) ≈ var(dense_matrix)
-            @test sparse_std(counting) ≈ std(dense_matrix)
+            @test isapprox(sparse_median(counting), median(dense_matrix))
+            @test isapprox(sparse_quantile(counting, 0.25), quantile(vec(dense_matrix), 0.25))
+            @test isapprox(sparse_var(counting), var(dense_matrix))
+            @test isapprox(sparse_std(counting), std(dense_matrix))
         finally
             TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
         end
@@ -111,9 +113,9 @@ nested_test("sparse_statistics") do
     nested_test("positive flag matches when all values are non-negative") do
         sparse_vec = sparse([0, 0, 3, 0, 1, 4, 0, 1])
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
-            @test sparse_quantile(sparse_vec, p; positive = true) ≈ sparse_quantile(sparse_vec, p)
+            @test isapprox(sparse_quantile(sparse_vec, p; positive = true), sparse_quantile(sparse_vec, p))
         end
-        @test sparse_median(sparse_vec; positive = true) ≈ sparse_median(sparse_vec)
+        @test isapprox(sparse_median(sparse_vec; positive = true), sparse_median(sparse_vec))
     end
 
     nested_test("respects explicit zeros stored in nzval") do
@@ -121,7 +123,7 @@ nested_test("sparse_statistics") do
         sparse_vec = SparseVector(6, [2, 4, 5], [0, 1, 2])
         dense_vec = [0, 0, 0, 1, 2, 0]
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
-            @test sparse_quantile(sparse_vec, p) ≈ quantile(dense_vec, p)
+            @test isapprox(sparse_quantile(sparse_vec, p), quantile(dense_vec, p))
         end
     end
 
@@ -135,12 +137,12 @@ nested_test("sparse_statistics") do
         sparse_matrix = sparse(dense_matrix)
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
             expected = [quantile(view(dense_matrix, :, j), p) for j in 1:4]
-            @test sparse_quantile(sparse_matrix, p; dims = Rows) ≈ expected
-            @test sparse_quantile(dense_matrix, p; dims = Rows) ≈ expected
+            @test isapprox(sparse_quantile(sparse_matrix, p; dims = Rows), expected)
+            @test isapprox(sparse_quantile(dense_matrix, p; dims = Rows), expected)
         end
         expected_median = [median(view(dense_matrix, :, j)) for j in 1:4]
-        @test sparse_median(sparse_matrix; dims = Rows) ≈ expected_median
-        @test sparse_median(dense_matrix; dims = Rows) ≈ expected_median
+        @test isapprox(sparse_median(sparse_matrix; dims = Rows), expected_median)
+        @test isapprox(sparse_median(dense_matrix; dims = Rows), expected_median)
     end
 
     nested_test("matrix per-row reduction matches dense for row-major inputs") do
@@ -156,24 +158,24 @@ nested_test("sparse_statistics") do
         transposed_dense = flip(collect(transpose(dense_matrix)))
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
             expected = [quantile(view(dense_matrix, i, :), p) for i in 1:4]
-            @test sparse_quantile(transposed_sparse, p; dims = Columns) ≈ expected
-            @test sparse_quantile(transposed_dense, p; dims = Columns) ≈ expected
+            @test isapprox(sparse_quantile(transposed_sparse, p; dims = Columns), expected)
+            @test isapprox(sparse_quantile(transposed_dense, p; dims = Columns), expected)
         end
     end
 
     nested_test("sparse_var and sparse_std match Statistics") do
         for vector in (Float64[1, 2, 3, 4, 5], Float64[-3, -1, 0, 0, 2, 4], Float64[5, 5, 5, 5])
-            @test sparse_var(vector) ≈ var(vector)
-            @test sparse_var(vector; corrected = false) ≈ var(vector; corrected = false)
-            @test sparse_std(vector) ≈ std(vector)
-            @test sparse_std(vector; corrected = false) ≈ std(vector; corrected = false)
+            @test isapprox(sparse_var(vector), var(vector))
+            @test isapprox(sparse_var(vector; corrected = false), var(vector; corrected = false))
+            @test isapprox(sparse_std(vector), std(vector))
+            @test isapprox(sparse_std(vector; corrected = false), std(vector; corrected = false))
         end
 
         for dense_vector in ([0, 0, 1, 2, 3, 0, 0], [-3, 0, -1, 0, 0, 2, 4, 0], [0, 0, 0, 0, 0], [-1, 0, 1])
             for sparse_vec in (sparse(dense_vector), SparseVector{Int, UInt64}(sparse(dense_vector)))
-                @test sparse_var(sparse_vec) ≈ var(dense_vector)
-                @test sparse_var(sparse_vec; corrected = false) ≈ var(dense_vector; corrected = false)
-                @test sparse_std(sparse_vec) ≈ std(dense_vector)
+                @test isapprox(sparse_var(sparse_vec), var(dense_vector))
+                @test isapprox(sparse_var(sparse_vec; corrected = false), var(dense_vector; corrected = false))
+                @test isapprox(sparse_std(sparse_vec), std(dense_vector))
             end
         end
 
@@ -187,52 +189,52 @@ nested_test("sparse_statistics") do
         sparse_matrix = sparse(dense_matrix)
         for corrected in (true, false)
             expected_per_col = [var(view(dense_matrix, :, j); corrected) for j in 1:4]
-            @test sparse_var(dense_matrix; dims = Rows, corrected) ≈ expected_per_col
-            @test sparse_var(sparse_matrix; dims = Rows, corrected) ≈ expected_per_col
-            @test sparse_std(sparse_matrix; dims = Rows, corrected) ≈ sqrt.(expected_per_col)
+            @test isapprox(sparse_var(dense_matrix; dims = Rows, corrected), expected_per_col)
+            @test isapprox(sparse_var(sparse_matrix; dims = Rows, corrected), expected_per_col)
+            @test isapprox(sparse_std(sparse_matrix; dims = Rows, corrected), sqrt.(expected_per_col))
         end
 
         # Row-major dense / sparse for dims = Columns (avoids inefficient action handler)
         transposed_dense = flip(collect(transpose(dense_matrix)))
         transposed_sparse = transpose(sparse(transpose(dense_matrix)))
         expected_per_row = [var(view(dense_matrix, i, :)) for i in 1:4]
-        @test sparse_var(transposed_dense; dims = Columns) ≈ expected_per_row
-        @test sparse_var(transposed_sparse; dims = Columns) ≈ expected_per_row
+        @test isapprox(sparse_var(transposed_dense; dims = Columns), expected_per_row)
+        @test isapprox(sparse_var(transposed_sparse; dims = Columns), expected_per_row)
 
         # Whole-matrix scalar reduction
-        @test sparse_var(dense_matrix) ≈ var(vec(dense_matrix))
-        @test sparse_var(sparse_matrix) ≈ var(vec(Matrix(sparse_matrix)))
-        @test sparse_std(sparse_matrix) ≈ std(vec(Matrix(sparse_matrix)))
+        @test isapprox(sparse_var(dense_matrix), var(vec(dense_matrix)))
+        @test isapprox(sparse_var(sparse_matrix), var(vec(Matrix(sparse_matrix))))
+        @test isapprox(sparse_std(sparse_matrix), std(vec(Matrix(sparse_matrix))))
 
         @test_throws AssertionError sparse_var(dense_matrix; dims = 3)
 
         # Caller-provided result buffer (exercises the size-check assertion).
         provided_result = Vector{Float64}(undef, size(dense_matrix, 2))
         sparse_var(sparse_matrix; dims = Rows, result = provided_result)
-        @test provided_result ≈ [var(view(dense_matrix, :, j)) for j in 1:size(dense_matrix, 2)]
+        @test isapprox(provided_result, [var(view(dense_matrix, :, j)) for j in 1:size(dense_matrix, 2)])
     end
 
     nested_test("matrix scalar reduction without dims flattens") do
         dense_matrix = Float64[1 2 3; 4 5 6]
-        @test sparse_median(dense_matrix) ≈ median(vec(dense_matrix))
+        @test isapprox(sparse_median(dense_matrix), median(vec(dense_matrix)))
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
-            @test sparse_quantile(dense_matrix, p) ≈ quantile(vec(dense_matrix), p)
+            @test isapprox(sparse_quantile(dense_matrix, p), quantile(vec(dense_matrix), p))
         end
 
         sparse_matrix = sparse([0.0 1.0 0.0 4.0; 2.0 0.0 0.0 5.0; 0.0 3.0 0.0 6.0; 0.0 0.0 0.0 7.0])
         flat_dense = vec(Matrix(sparse_matrix))
-        @test sparse_median(sparse_matrix) ≈ median(flat_dense)
+        @test isapprox(sparse_median(sparse_matrix), median(flat_dense))
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
-            @test sparse_quantile(sparse_matrix, p) ≈ quantile(flat_dense, p)
+            @test isapprox(sparse_quantile(sparse_matrix, p), quantile(flat_dense, p))
         end
 
         row_major_sparse_matrix = transpose(sparse(transpose(Matrix(sparse_matrix))))
-        @test sparse_median(row_major_sparse_matrix) ≈ median(flat_dense)
+        @test isapprox(sparse_median(row_major_sparse_matrix), median(flat_dense))
         for p in (0.0, 0.25, 0.5, 0.75, 1.0)
-            @test sparse_quantile(row_major_sparse_matrix, p) ≈ quantile(flat_dense, p)
+            @test isapprox(sparse_quantile(row_major_sparse_matrix, p), quantile(flat_dense, p))
         end
-        @test sparse_var(row_major_sparse_matrix) ≈ var(flat_dense)
-        @test sparse_std(row_major_sparse_matrix) ≈ std(flat_dense)
+        @test isapprox(sparse_var(row_major_sparse_matrix), var(flat_dense))
+        @test isapprox(sparse_std(row_major_sparse_matrix), std(flat_dense))
 
         uint64_sparse_matrix = SparseMatrixCSC{Float64, UInt64}(sparse_matrix)
         @test isapprox(sparse_median(uint64_sparse_matrix), median(flat_dense))
@@ -267,24 +269,27 @@ nested_test("sparse_statistics") do
     nested_test("caller-provided result and scratch buffers") do
         sparse_vec = sparse([0, 0, 1, 2, 3])
         scratch_vec = Vector{Float64}(undef, nnz(sparse_vec))
-        @test sparse_quantile(sparse_vec, 0.5; scratch = scratch_vec) ≈ quantile([0, 0, 1, 2, 3], 0.5)
+        @test isapprox(sparse_quantile(sparse_vec, 0.5; scratch = scratch_vec), quantile([0, 0, 1, 2, 3], 0.5))
 
         dense_vec = Float64[1, 2, 3, 4, 5]
         dense_scratch = Vector{Float64}(undef, length(dense_vec))
-        @test sparse_quantile(dense_vec, 0.5; scratch = dense_scratch) ≈ quantile(dense_vec, 0.5)
+        @test isapprox(sparse_quantile(dense_vec, 0.5; scratch = dense_scratch), quantile(dense_vec, 0.5))
 
         sparse_matrix = sparse([0 1 0 4; 2 0 0 5; 0 3 0 6; 0 0 0 7])
         sparse_result = Vector{Float64}(undef, size(sparse_matrix, 2))
         sparse_quantile(sparse_matrix, 0.5; dims = Rows, result = sparse_result)
-        @test sparse_result ≈ [quantile(view(sparse_matrix, :, j), 0.5) for j in 1:size(sparse_matrix, 2)]
+        @test isapprox(sparse_result, [quantile(view(sparse_matrix, :, j), 0.5) for j in 1:size(sparse_matrix, 2)])
 
         dense_matrix = Float64[1 2 3 4; 5 6 7 8; 9 10 11 12]
         dense_result = Vector{Float64}(undef, size(dense_matrix, 2))
         sparse_quantile(dense_matrix, 0.5; dims = Rows, result = dense_result)
-        @test dense_result ≈ [quantile(view(dense_matrix, :, j), 0.5) for j in 1:size(dense_matrix, 2)]
+        @test isapprox(dense_result, [quantile(view(dense_matrix, :, j), 0.5) for j in 1:size(dense_matrix, 2)])
 
         flat_scratch = Vector{Float64}(undef, nnz(sparse_matrix))
-        @test sparse_quantile(sparse_matrix, 0.5; scratch = flat_scratch) ≈ quantile(vec(Matrix(sparse_matrix)), 0.5)
+        @test isapprox(
+            sparse_quantile(sparse_matrix, 0.5; scratch = flat_scratch),
+            quantile(vec(Matrix(sparse_matrix)), 0.5),
+        )
 
         for dims in (Rows, Columns)
             @test_throws "a scratch is only used for a vector or for a whole matrix" sparse_quantile(
@@ -308,27 +313,38 @@ nested_test("sparse_statistics") do
     nested_test("a scratch may hold integers") do
         sparse_vector = sparse(UInt32[0, 0, 1, 2, 3])
         scratch = Vector{UInt32}(undef, nnz(sparse_vector))
-        @test sparse_quantile(sparse_vector, 0.5; scratch) ≈ quantile([0, 0, 1, 2, 3], 0.5)
+        @test isapprox(sparse_quantile(sparse_vector, 0.5; scratch), quantile([0, 0, 1, 2, 3], 0.5))
     end
 
     nested_test("lazy matrices are read one column at a time") do
         values = Float64[(row + column) % 3 == 0 ? row + column / 10 : 0 for row in 1:9, column in 1:6]
         lazy_values = LazyColumnsMatrix(values, Threads.Atomic{Int}(0))
-        @test sparse_var(lazy_values; dims = Rows) ≈ vec(var(values; dims = Rows))
-        @test sparse_std(lazy_values; dims = Rows, corrected = false) ≈ vec(std(values; dims = Rows, corrected = false))
-        @test sparse_quantile(lazy_values, 0.3; dims = Rows) ≈ [quantile(values[:, column], 0.3) for column in 1:6]
-        @test sparse_median(lazy_values; dims = Rows, positive = true) ≈ vec(median(values; dims = Rows))
+        @test isapprox(sparse_var(lazy_values; dims = Rows), vec(var(values; dims = Rows)))
+        @test isapprox(
+            sparse_std(lazy_values; dims = Rows, corrected = false),
+            vec(std(values; dims = Rows, corrected = false)),
+        )
+        @test isapprox(
+            sparse_quantile(lazy_values, 0.3; dims = Rows),
+            [quantile(values[:, column], 0.3) for column in 1:6],
+        )
+        @test isapprox(sparse_median(lazy_values; dims = Rows, positive = true), vec(median(values; dims = Rows)))
         @test lazy_values.n_scratches[] > 0
 
         flipped_lazy_values = flip(LazyColumnsMatrix(Matrix(transpose(values)), Threads.Atomic{Int}(0)))
-        @test sparse_var(flipped_lazy_values; dims = Columns) ≈ vec(var(values; dims = Columns))
-        @test sparse_quantile(flipped_lazy_values, 0.3; dims = Columns) ≈ [quantile(values[row, :], 0.3) for row in 1:9]
+        @test isapprox(sparse_var(flipped_lazy_values; dims = Columns), vec(var(values; dims = Columns)))
+        @test isapprox(
+            sparse_quantile(flipped_lazy_values, 0.3; dims = Columns),
+            [quantile(values[row, :], 0.3) for row in 1:9],
+        )
     end
 
     nested_test("per-column quantile buffers hold the stored values of one column") do
         sparse_matrix = sprand(Random.MersenneTwister(123), 1_000_000, 4, 1e-4)
-        @test sparse_quantile(sparse_matrix, 0.5; dims = Rows) ≈
-              [quantile(Vector(sparse_matrix[:, column]), 0.5) for column in 1:4]
+        @test isapprox(
+            sparse_quantile(sparse_matrix, 0.5; dims = Rows),
+            [quantile(Vector(sparse_matrix[:, column]), 0.5) for column in 1:4],
+        )
         # A buffer of all the rows of a column would take 8 MB per thread.
         @test @allocated(sparse_quantile(sparse_matrix, 0.5; dims = Rows)) < 1_000_000
 
@@ -338,8 +354,10 @@ nested_test("sparse_statistics") do
 
         dense_matrix = Float64[0 1 0; 2 0 3; 0 4 0; 5 0 6; 0 0 7]
         for rows in ([5, 2, 4], [4, 4, 2, 4])
-            @test sparse_quantile(view(sparse(dense_matrix), rows, :), 0.75; dims = Rows) ≈
-                  [quantile(dense_matrix[rows, column], 0.75) for column in 1:3]
+            @test isapprox(
+                sparse_quantile(view(sparse(dense_matrix), rows, :), 0.75; dims = Rows),
+                [quantile(dense_matrix[rows, column], 0.75) for column in 1:3],
+            )
         end
     end
 
@@ -365,9 +383,11 @@ nested_test("sparse_statistics") do
         large_sparse_matrix = sprand(Random.MersenneTwister(123), 200_000, 50, 1e-3)
         TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
         try
-            @test sparse_quantile(sparse_matrix, 0.25; dims = Columns) ≈
-                  [quantile(dense_matrix[row, :], 0.25) for row in 1:4]
-            @test sparse_var(sparse_matrix; dims = Columns) ≈ vec(var(dense_matrix; dims = Columns))
+            @test isapprox(
+                sparse_quantile(sparse_matrix, 0.25; dims = Columns),
+                [quantile(dense_matrix[row, :], 0.25) for row in 1:4],
+            )
+            @test isapprox(sparse_var(sparse_matrix; dims = Columns), vec(var(dense_matrix; dims = Columns)))
             sparse_quantile(large_sparse_matrix, 0.5; dims = Columns)
             # A dense copy would take 80 MB. A relayout takes about 2 MB.
             @test @allocated(sparse_quantile(large_sparse_matrix, 0.5; dims = Columns)) < 10_000_000
@@ -383,10 +403,10 @@ nested_test("sparse_statistics") do
         masked_sparse_matrix = view(sparse_matrix, rows, :)
         masked_values = Matrix(masked_sparse_matrix)
         n_stored = nnz(sparse_matrix[rows, :])
-        @test sparse_var(masked_sparse_matrix) ≈ var(masked_values)
-        @test sparse_std(masked_sparse_matrix; corrected = false) ≈ std(masked_values; corrected = false)
-        @test sparse_quantile(masked_sparse_matrix, 0.95) ≈ quantile(vec(masked_values), 0.95)
-        @test sparse_median(masked_sparse_matrix; positive = true) ≈ median(masked_values)
+        @test isapprox(sparse_var(masked_sparse_matrix), var(masked_values))
+        @test isapprox(sparse_std(masked_sparse_matrix; corrected = false), std(masked_values; corrected = false))
+        @test isapprox(sparse_quantile(masked_sparse_matrix, 0.95), quantile(vec(masked_values), 0.95))
+        @test isapprox(sparse_median(masked_sparse_matrix; positive = true), median(masked_values))
         # A copy of the stored values (and their rows) takes 16 bytes per stored value.
         @test @allocated(sparse_var(masked_sparse_matrix)) < 4 * n_stored
         # The quantile's scratch takes 8 bytes per stored value. A copy would take 16 more.
@@ -396,8 +416,8 @@ nested_test("sparse_statistics") do
         dense_vector = rand(rng, 100_000)
         indices = sort!(Random.randperm(rng, 100_000)[1:50_000])
         masked_dense_vector = view(dense_vector, indices)
-        @test sparse_var(masked_dense_vector) ≈ var(dense_vector[indices])
-        @test sparse_quantile(masked_dense_vector, 0.3) ≈ quantile(dense_vector[indices], 0.3)
+        @test isapprox(sparse_var(masked_dense_vector), var(dense_vector[indices]))
+        @test isapprox(sparse_quantile(masked_dense_vector, 0.3), quantile(dense_vector[indices], 0.3))
         # A copy of the vector takes 8 bytes per value.
         @test @allocated(sparse_var(masked_dense_vector)) < 1_000
         # The quantile's scratch takes 8 bytes per value.
@@ -411,7 +431,7 @@ nested_test("sparse_statistics") do
         dense_vector = Random.shuffle!(rng, vcat(collect(1.0:80.0), collect(-40.0:-1.0)))
         @test length(dense_vector) >= 16
         for p in (0.0, 0.05, 0.25, 0.5, 0.6, 0.75, 0.95, 1.0)
-            @test sparse_quantile(dense_vector, p) ≈ quantile(dense_vector, p)
+            @test isapprox(sparse_quantile(dense_vector, p), quantile(dense_vector, p))
         end
 
         # Sparse matrix variant where each column has > 16 stored values and few implicit zeros,
@@ -423,8 +443,8 @@ nested_test("sparse_statistics") do
         @test nnz(sparse_matrix) >= 16
         for p in (0.0, 0.05, 0.25, 0.5, 0.6, 0.75, 0.95, 1.0)
             expected = quantile(Vector(sparse_matrix[:, 1]), p)
-            @test sparse_quantile(sparse_matrix, p; dims = Rows)[1] ≈ expected
-            @test sparse_quantile(sparse_matrix[:, 1], p) ≈ expected
+            @test isapprox(sparse_quantile(sparse_matrix, p; dims = Rows)[1], expected)
+            @test isapprox(sparse_quantile(sparse_matrix[:, 1], p), expected)
         end
     end
 
@@ -451,7 +471,7 @@ nested_test("sparse_statistics") do
                 category = rand(rng, 1:4, n)
                 categories, aucs = auc_per_category(feature, category)
                 for (group, value) in enumerate(categories)
-                    @test aucs[group] ≈ reference_folded_auc(feature, category .== value)
+                    @test isapprox(aucs[group], reference_folded_auc(feature, category .== value))
                 end
             end
         end
@@ -464,7 +484,7 @@ nested_test("sparse_statistics") do
                 category = rand(rng, 1:5, n)
                 _, dense_aucs = auc_per_category(dense_feature, category)
                 _, sparse_aucs = auc_per_category(sparse(dense_feature), category)
-                @test sparse_aucs ≈ dense_aucs
+                @test isapprox(sparse_aucs, dense_aucs)
             end
         end
 
@@ -485,7 +505,7 @@ nested_test("sparse_statistics") do
                 group_index_per_sample,
                 n_samples_per_group,
             )
-            @test with_flag ≈ without_flag
+            @test isapprox(with_flag, without_flag)
         end
 
         nested_test("excluded samples and undefined groups") do
@@ -497,8 +517,8 @@ nested_test("sparse_statistics") do
                 group_index_per_sample = [1, 1, 2, 0, 0],
                 n_samples_per_group = [2, 1],
             )
-            @test auc[1] ≈ reference_folded_auc(feature[1:3], [true, true, false])
-            @test auc[2] ≈ reference_folded_auc(feature[1:3], [false, false, true])
+            @test isapprox(auc[1], reference_folded_auc(feature[1:3], [true, true, false]))
+            @test isapprox(auc[2], reference_folded_auc(feature[1:3], [false, false, true]))
 
             # A group covering the whole population is undefined, reported as 0.
             one_group = auc_per_group!(;

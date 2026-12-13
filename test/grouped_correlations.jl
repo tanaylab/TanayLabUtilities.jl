@@ -54,7 +54,8 @@ nested_test("grouped_correlations") do
     end
 
     nested_test("correlation_from_sums of a constant series is zero") do
-        # Repeating 0.1 five times leaves a positive rounding residue in `n Σx² - (Σx)²` and in the covariance.
+        # Repeating 0.1 five times leaves a positive rounding residue in `n * sum(x .^ 2) - sum(x)^2` and in the
+        # covariance.
         correlation_from_sums = TanayLabUtilities.GroupedCorrelations.correlation_from_sums
         fixed = fill(0.1, 5)
         variable = [3.3, 1.7, 8.8, 0.2, 4.4]
@@ -73,7 +74,7 @@ nested_test("grouped_correlations") do
         variable = Float32[2 1 4; 1 3 2; 4 2 1; 1 5 3]
         for sizes in ([2, 2], [1, 3], [4], [1, 1, 1, 1])
             grouped = build(fixed, variable, sizes)
-            @test mean_correlation(grouped) ≈ reference_mean(fixed, variable) atol = 1e-6
+            @test isapprox(mean_correlation(grouped), reference_mean(fixed, variable); atol = 1e-6)
         end
     end
 
@@ -89,8 +90,8 @@ nested_test("grouped_correlations") do
         grouped = build(fixed, variable, [2, 2])
         per_series = Vector{Float64}(undef, 2)
         correlation_per_series!(grouped, per_series)
-        @test per_series[1] ≈ zero_cor_between_vectors(fixed[:, 1], variable[:, 1]) atol = 1e-6
-        @test per_series[2] ≈ zero_cor_between_vectors(fixed[:, 2], variable[:, 2]) atol = 1e-6
+        @test isapprox(per_series[1], zero_cor_between_vectors(fixed[:, 1], variable[:, 1]); atol = 1e-6)
+        @test isapprox(per_series[2], zero_cor_between_vectors(fixed[:, 2], variable[:, 2]); atol = 1e-6)
     end
 
     nested_test("what-if is non-mutating and matches a fresh build") do
@@ -103,7 +104,7 @@ nested_test("grouped_correlations") do
         @test mean_correlation(grouped) == baseline
         replaced = copy(variable)
         replaced[1:2, :] .= new_variable
-        @test score ≈ reference_mean(fixed, replaced) atol = 1e-6
+        @test isapprox(score, reference_mean(fixed, replaced); atol = 1e-6)
     end
 
     nested_test("replace_group! commits and matches a fresh build") do
@@ -115,10 +116,10 @@ nested_test("grouped_correlations") do
         replace(grouped, fixed, [2, 2], 1, new_variable)
         @test_throws "the totals are stale" mean_correlation(grouped)
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ what_if_score atol = 1e-7
+        @test isapprox(mean_correlation(grouped), what_if_score; atol = 1e-7)
         replaced = copy(variable)
         replaced[1:2, :] .= new_variable
-        @test mean_correlation(grouped) ≈ reference_mean(fixed, replaced) atol = 1e-6
+        @test isapprox(mean_correlation(grouped), reference_mean(fixed, replaced); atol = 1e-6)
     end
 
     nested_test("multi-group commit matches a fresh build") do
@@ -135,7 +136,7 @@ nested_test("grouped_correlations") do
         replaced = copy(variable)
         replaced[1:4, :] .= new_variable_1
         replaced[9:12, :] .= new_variable_3
-        @test mean_correlation(grouped) ≈ reference_mean(fixed, replaced) atol = 1e-5
+        @test isapprox(mean_correlation(grouped), reference_mean(fixed, replaced); atol = 1e-5)
     end
 
     nested_test("the totals don't depend on the order of the replaced groups") do
@@ -179,19 +180,19 @@ nested_test("grouped_correlations") do
         masked_reference = reference_mean(Float64.(fixed[is_active, :]), Float64.(replaced[is_active, :]))
 
         grouped = build(fixed, variable, sizes)
-        @test mean_correlation(grouped) ≈ reference_mean(Float64.(fixed), Float64.(variable)) atol = 1e-9
-        @test what_if(grouped, fixed, sizes, 1, new_variable) ≈ reference atol = 1e-9
-        @test what_if(grouped, fixed, sizes, 1, new_variable, new_is_active) ≈ masked_reference atol = 1e-9
+        @test isapprox(mean_correlation(grouped), reference_mean(Float64.(fixed), Float64.(variable)); atol = 1e-9)
+        @test isapprox(what_if(grouped, fixed, sizes, 1, new_variable), reference; atol = 1e-9)
+        @test isapprox(what_if(grouped, fixed, sizes, 1, new_variable, new_is_active), masked_reference; atol = 1e-9)
 
         replace(grouped, fixed, sizes, 1, new_variable)
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ reference atol = 1e-9
+        @test isapprox(mean_correlation(grouped), reference; atol = 1e-9)
         replace(grouped, fixed, sizes, 1, new_variable, new_is_active)
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ masked_reference atol = 1e-9
+        @test isapprox(mean_correlation(grouped), masked_reference; atol = 1e-9)
         replace(grouped, fixed, sizes, 1, new_variable)
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ reference atol = 1e-9
+        @test isapprox(mean_correlation(grouped), reference; atol = 1e-9)
     end
 
     nested_test("masks stored in bits are rejected") do
@@ -279,7 +280,7 @@ nested_test("grouped_correlations") do
         grouped = build(fixed, variable, [2, 2]; is_active)
         active_fixed = fixed[is_active, :]
         active_variable = variable[is_active, :]
-        @test mean_correlation(grouped) ≈ reference_mean(active_fixed, active_variable) atol = 1e-6
+        @test isapprox(mean_correlation(grouped), reference_mean(active_fixed, active_variable); atol = 1e-6)
     end
 
     nested_test("mask: replace_group! with new mask updates totals + active count") do
@@ -294,7 +295,7 @@ nested_test("grouped_correlations") do
         replaced_variable[1:2, :] .= new_variable
         is_active_now = Bool[false, true, true, true]
         expected_mean = reference_mean(fixed[is_active_now, :], replaced_variable[is_active_now, :])
-        @test mean_correlation(grouped) ≈ expected_mean atol = 1e-5
+        @test isapprox(mean_correlation(grouped), expected_mean; atol = 1e-5)
         @test grouped.is_active_per_point == is_active_now
         @test grouped.n_active_per_group == [1, 2]
     end
@@ -312,7 +313,7 @@ nested_test("grouped_correlations") do
         @test grouped.is_active_per_point == baseline_mask
         replace(grouped, fixed, [2, 2], 1, new_variable, new_mask)
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ score_what_if atol = 1e-7
+        @test isapprox(mean_correlation(grouped), score_what_if; atol = 1e-7)
     end
 
     nested_test("mask: all points masked off returns 0") do
@@ -331,7 +332,7 @@ nested_test("grouped_correlations") do
         replace(grouped, fixed, [2, 2], 1, variable[1:2, :], Bool[false, true])
         replace(grouped, fixed, [2, 2], 1, variable[1:2, :], Bool[true, true])
         update_totals!(grouped)
-        @test mean_correlation(grouped) ≈ baseline_mean atol = 1e-5
+        @test isapprox(mean_correlation(grouped), baseline_mean; atol = 1e-5)
         @test grouped.n_active_per_group == [2, 2]
     end
 
@@ -369,7 +370,7 @@ nested_test("grouped_correlations") do
             source_index_per_point,
             series_position_per_series,
         )
-        @test wide_what_if ≈ compact_what_if atol = 1e-7
+        @test isapprox(wide_what_if, compact_what_if; atol = 1e-7)
         @test mean_correlation(wide) == mean_correlation(compact)
 
         replace(compact, fixed, [2, 2], 1, compact_new)
@@ -384,7 +385,7 @@ nested_test("grouped_correlations") do
         )
         update_totals!(compact)
         update_totals!(wide)
-        @test mean_correlation(wide) ≈ mean_correlation(compact) atol = 1e-7
+        @test isapprox(mean_correlation(wide), mean_correlation(compact); atol = 1e-7)
         @test wide.is_active_per_point == compact.is_active_per_point
         @test wide.n_active_per_group == compact.n_active_per_group
     end

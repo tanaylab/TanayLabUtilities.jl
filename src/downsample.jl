@@ -200,7 +200,7 @@ the result is either the `floor` or the `ceil` of the original total.
 This allows downsampling fractional counts, by first rounding them and then calling [`downsample`](@ref). Integer
 counts are copied as-is, so for them this is identical to calling [`downsample`](@ref) directly.
 
-This uses the ordered pivotal method (Deville and Tillé, 1998). It takes `O(N)` time and uses one random number per
+This uses the ordered pivotal method (Deville and Till\u00e9, 1998). It takes `O(N)` time and uses one random number per
 fractional entry. For sparse data, it only examines the non-zero entries. If `output` is not specified, it is
 allocated automatically with a `UInt32` element type. A given `output` matrix must not be sparse.
 
