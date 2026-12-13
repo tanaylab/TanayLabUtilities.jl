@@ -11,6 +11,7 @@ using StatsBase
 using TanayLabUtilities
 using Test
 
+import Clustering
 import ConcurrentUtils
 import Random
 

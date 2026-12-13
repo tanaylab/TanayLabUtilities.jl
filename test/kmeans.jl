@@ -27,6 +27,14 @@ nested_test("kmeans") do
             @test sort(collect(result.counts)) == [5, 5]
         end
 
+        nested_test("accessors") do
+            result = kmeans_in_buffers(values_of_points, 2; buffers = make_buffers(), rng = Random.Xoshiro(1))
+            @test Clustering.assignments(result) === result.assignments
+            @test Clustering.counts(result) === result.counts
+            @test Clustering.wcounts(result) === result.wcounts
+            @test Clustering.nclusters(result) == 2
+        end
+
         nested_test("with larger buffers") do
             result = kmeans_in_buffers(values_of_points, 2; buffers = make_buffers(), rng = Random.Xoshiro(1))
             @test is_split_by_cloud(result.assignments)
