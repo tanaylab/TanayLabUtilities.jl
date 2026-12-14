@@ -8,6 +8,7 @@ export chi_squared
 using LoopVectorization
 using SpecialFunctions
 
+using ..CheckedTurbo
 using ..FlameTime
 using ..MatrixLayouts
 using ..Types
@@ -99,12 +100,8 @@ function chi_squared(
         # integers wrongly from 2^31.
         statistics = Vector{Float64}(undef, n_rows)
 
-        @check_turbo_vector(first_values)
-        @check_turbo_vector(second_values)
-        @check_turbo_vector(statistics)
-
         if yates
-            @turbo for row_index in 1:n_rows
+            @checked_turbo for row_index in 1:n_rows
                 first_count = Float64(first_values[row_index])
                 second_count = Float64(second_values[row_index])
                 first_remainder = first_column_sum - first_count
@@ -117,7 +114,7 @@ function chi_squared(
                 statistics[row_index] = ifelse(denominator == 0.0, 0.0, corrected * corrected * n_total / denominator)
             end
         else
-            @turbo for row_index in 1:n_rows
+            @checked_turbo for row_index in 1:n_rows
                 first_count = Float64(first_values[row_index])
                 second_count = Float64(second_values[row_index])
                 first_remainder = first_column_sum - first_count
@@ -144,8 +141,7 @@ function chi_squared(
             sorted_fdr[rank] = result_p_values[order[rank]]
         end
 
-        @check_turbo_vector(sorted_fdr)
-        @turbo for rank in 1:n_rows
+        @checked_turbo for rank in 1:n_rows
             sorted_fdr[rank] = min(sorted_fdr[rank] * n_rows_float / rank, 1.0)
         end
 

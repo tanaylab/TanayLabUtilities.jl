@@ -20,8 +20,8 @@ export replace_group!
 export update_totals!
 
 using Base.Threads
-using LoopVectorization
 
+using ..CheckedTurbo
 using ..MatrixLayouts
 
 import ..ParallelLoops.is_stored_in_bits
@@ -119,19 +119,9 @@ function update_totals!(grouped::GroupedSeriesCorrelations)::Nothing
     fill!(sum_variable_per_series, 0.0)
     fill!(sum_squared_variable_per_series, 0.0)
     fill!(sum_product_per_series, 0.0)
-    @check_turbo_vector(sum_fixed_per_series)
-    @check_turbo_vector(sum_squared_fixed_per_series)
-    @check_turbo_vector(sum_variable_per_series)
-    @check_turbo_vector(sum_squared_variable_per_series)
-    @check_turbo_vector(sum_product_per_series)
-    @check_turbo_matrix(sum_fixed_per_series_per_group)
-    @check_turbo_matrix(sum_squared_fixed_per_series_per_group)
-    @check_turbo_matrix(sum_variable_per_series_per_group)
-    @check_turbo_matrix(sum_squared_variable_per_series_per_group)
-    @check_turbo_matrix(sum_product_per_series_per_group)
     # Each series adds its groups in order; vectorizing across the series doesn't change that order.
     for group_index in 1:grouped.n_groups
-        @turbo for series_index in 1:grouped.n_series
+        @checked_turbo for series_index in 1:grouped.n_series
             sum_fixed_per_series[series_index] += sum_fixed_per_series_per_group[series_index, group_index]
             sum_squared_fixed_per_series[series_index] +=
                 sum_squared_fixed_per_series_per_group[series_index, group_index]
@@ -204,12 +194,7 @@ end
     sum_variable = 0.0
     sum_squared_variable = 0.0
     sum_product = 0.0
-    @check_turbo_matrix(fixed_per_source_per_series)
-    @check_turbo_matrix(variable_per_source_per_series)
-    @check_turbo_vector(source_index_per_point)
-    @check_turbo_vector(is_active_new_per_source)
-    @check_turbo_vector(is_active_old_per_point)
-    @turbo for point_offset in 0:(n_group_points - 1)
+    @checked_turbo for point_offset in 0:(n_group_points - 1)
         was_active = Float64(is_active_old_per_point[active_old_first_point + point_offset])
         source_index = source_index_per_point[source_first_point + point_offset]
         is_active_new = Float64(is_active_new_per_source[source_index])
@@ -323,10 +308,6 @@ function mean_correlation_if_group_replaced(
     group_size = grouped.first_point_index_per_group[group_index + 1] - grouped.first_point_index_per_group[group_index]
     @assert_vector(source_index_per_point, group_size)
     @assert_vector(series_position_per_series, grouped.n_series)
-    @check_turbo_matrix(fixed_per_source_per_series_position)
-    @check_turbo_matrix(variable_per_source_per_series_position)
-    @check_turbo_vector(is_active_per_source)
-    @check_turbo_vector(source_index_per_point)
     @assert !is_stored_in_bits(is_active_per_source) "the gathered is_active_per_source can't be stored in bits"
     assert_totals_are_current(grouped)
     first_point_index = grouped.first_point_index_per_group[group_index]
@@ -404,10 +385,6 @@ function replace_group!(
     group_size = grouped.first_point_index_per_group[group_index + 1] - grouped.first_point_index_per_group[group_index]
     @assert_vector(source_index_per_point, group_size)
     @assert_vector(series_position_per_series, grouped.n_series)
-    @check_turbo_matrix(fixed_per_source_per_series_position)
-    @check_turbo_matrix(variable_per_source_per_series_position)
-    @check_turbo_vector(is_active_per_source)
-    @check_turbo_vector(source_index_per_point)
     @assert !is_stored_in_bits(is_active_per_source) "the gathered is_active_per_source can't be stored in bits"
     first_point_index = grouped.first_point_index_per_group[group_index]
     new_n_active_in_group = 0

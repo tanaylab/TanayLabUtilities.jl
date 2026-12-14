@@ -61,6 +61,9 @@ include("read_only_arrays.jl")
 include("matrix_layouts.jl")
 @reexport using .MatrixLayouts
 
+include("checked_turbo.jl")
+@reexport using .CheckedTurbo
+
 include("cross_validations.jl")
 @reexport using .CrossValidations
 

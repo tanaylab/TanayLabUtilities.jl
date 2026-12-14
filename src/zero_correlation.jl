@@ -15,6 +15,7 @@ using LoopVectorization
 using SparseArrays
 
 using ..Brief
+using ..CheckedTurbo
 using ..FlameTime
 using ..Handlers
 using ..MatrixLayouts
@@ -39,8 +40,7 @@ function mean_and_is_constant(values::AbstractVector{<:Real})::Tuple{Float64, Bo
     first_value = Float64(first(values))
     total = 0.0
     total_distance = 0.0
-    @check_turbo_vector(values)
-    @turbo for index in eachindex(values)
+    @checked_turbo for index in eachindex(values)
         value = Float64(values[index])
         total += value
         total_distance += abs(value - first_value)
@@ -58,9 +58,7 @@ function centered_product_and_squared_norm(
 )::Tuple{Float64, Float64}
     product = 0.0
     squared_norm = 0.0
-    @check_turbo_vector(left_vector)
-    @check_turbo_vector(right_vector)
-    @turbo for index in eachindex(left_vector)
+    @checked_turbo for index in eachindex(left_vector)
         centered_right = Float64(right_vector[index]) - right_mean
         product += (Float64(left_vector[index]) - left_mean) * centered_right
         squared_norm += centered_right * centered_right
@@ -241,9 +239,7 @@ function fill_panel_column_with_statistics!(
     first_value = Float64(parent_matrix[first_row, column])
     total = 0.0
     total_distance = 0.0
-    @check_turbo_matrix(parent_matrix)
-    @check_turbo_matrix(panel)
-    @turbo for index in 1:n_rows
+    @checked_turbo for index in 1:n_rows
         value = Float64(parent_matrix[first_row + index - 1, column])
         panel[index, panel_column] = value
         total += value
@@ -265,10 +261,7 @@ function fill_panel_column_with_statistics!(
     first_value = Float64(parent_matrix[Int(rows[1]), column])
     total = 0.0
     total_distance = 0.0
-    @check_turbo_matrix(parent_matrix)
-    @check_turbo_matrix(panel)
-    @check_turbo_vector(rows)
-    @turbo for index in eachindex(rows)
+    @checked_turbo for index in eachindex(rows)
         value = Float64(parent_matrix[Int(rows[index]), column])
         panel[index, panel_column] = value
         total += value
@@ -289,8 +282,7 @@ function fill_panel_column_with_statistics!(
     first_value = panel[1, panel_column]
     total = 0.0
     total_distance = 0.0
-    @check_turbo_matrix(panel)
-    @turbo for index in 1:n_rows
+    @checked_turbo for index in 1:n_rows
         value = panel[index, panel_column]
         total += value
         total_distance += abs(value - first_value)
@@ -324,8 +316,7 @@ function panel_column_mean_and_scale(
         return (column_mean, 0.0)
     end
     squared_norm = 0.0
-    @check_turbo_matrix(panel)
-    @turbo for index in 1:n_rows
+    @checked_turbo for index in 1:n_rows
         centered_value = panel[index, panel_column] - column_mean
         squared_norm += centered_value * centered_value
     end
@@ -343,11 +334,10 @@ function fill_normalized_panel!(
 )::Nothing
     n_rows = size(panel, 1) - 1
     @views values_panel = panel[1:n_rows, :]
-    @check_turbo_matrix(values_panel)
     for (panel_column, position) in enumerate(positions)
         column_mean, column_scale =
             fill_panel_column_with_statistics!(values_panel, panel_column, source, worker_id, position)
-        @turbo for index in 1:n_rows
+        @checked_turbo for index in 1:n_rows
             values_panel[index, panel_column] = (values_panel[index, panel_column] - column_mean) * column_scale
         end
         panel[n_rows + 1, panel_column] = column_scale == 0.0 ? 1.0 : 0.0
@@ -369,13 +359,11 @@ function fill_normalized_panel!(
     parent_matrix = source.parent
     first_row = first(source.rows)
     n_rows = length(source.rows)
-    @check_turbo_matrix(parent_matrix)
-    @check_turbo_matrix(panel)
     for (panel_column, position) in enumerate(positions)
         column = Int(source.columns[position])
         column_mean = mean_per_column[position]
         column_scale = scale_per_column[position]
-        @turbo for index in 1:n_rows
+        @checked_turbo for index in 1:n_rows
             panel[index, panel_column] =
                 (Float64(parent_matrix[first_row + index - 1, column]) - column_mean) * column_scale
         end
@@ -394,14 +382,11 @@ function fill_normalized_panel!(
 )::Nothing
     parent_matrix = source.parent
     rows = source.rows
-    @check_turbo_matrix(parent_matrix)
-    @check_turbo_matrix(panel)
-    @check_turbo_vector(rows)
     for (panel_column, position) in enumerate(positions)
         column = Int(source.columns[position])
         column_mean = mean_per_column[position]
         column_scale = scale_per_column[position]
-        @turbo for index in eachindex(rows)
+        @checked_turbo for index in eachindex(rows)
             panel[index, panel_column] = (Float64(parent_matrix[Int(rows[index]), column]) - column_mean) * column_scale
         end
         panel[length(rows) + 1, panel_column] = column_scale == 0.0 ? 1.0 : 0.0

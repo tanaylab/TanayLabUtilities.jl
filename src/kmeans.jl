@@ -15,11 +15,11 @@ import Clustering.counts
 import Clustering.nclusters
 import Clustering.wcounts
 using Distances
-using LoopVectorization
 using Random
 using SparseArrays
 using StatsBase
 
+using ..CheckedTurbo
 using ..Documentation
 using ..FlameTime
 using ..MatrixFormats
@@ -37,10 +37,7 @@ function _sq_euclidean_colwise!(
 )::Nothing
     d = length(v)
     n = size(X, 2)
-    @check_turbo_vector(ds)
-    @check_turbo_matrix(X)
-    @check_turbo_vector(v)
-    @turbo for j in 1:n
+    @checked_turbo for j in 1:n
         s = 0.0
         for l in 1:d
             diff = Float64(X[l, j] - v[l])
@@ -457,11 +454,8 @@ function _fold_seed_block!(
     n_points, n_dims = size(flipped_points)
     first_point = (block_index - 1) * SEEDING_BLOCK_SIZE + 1
     last_point = min(first_point + SEEDING_BLOCK_SIZE - 1, n_points)
-    @check_turbo_vector(min_cost_per_point)
-    @check_turbo_matrix(flipped_points)
-    @check_turbo_matrix(centers)
     block_total = 0.0
-    @turbo for point_index in first_point:last_point
+    @checked_turbo for point_index in first_point:last_point
         squared_distance = 0.0
         for dimension_index in 1:n_dims
             difference = Float64(flipped_points[point_index, dimension_index] - centers[dimension_index, center_index])
@@ -670,12 +664,8 @@ function _assign_tile!(
     n, d = size(flipped_points)
     first_point = (tile_index - 1) * ASSIGNMENT_TILE_SIZE + 1
     last_point = min(first_point + ASSIGNMENT_TILE_SIZE - 1, n)
-    @check_turbo_matrix(centers)
-    @check_turbo_matrix(flipped_points)
-    @check_turbo_vector(nearest_centers)
-    @check_turbo_vector(nearest_distances)
     for i in axes(centers, 2)
-        @turbo for j in first_point:last_point
+        @checked_turbo for j in first_point:last_point
             s = 0.0
             for l in 1:d
                 diff = Float64(flipped_points[j, l] - centers[l, i])
@@ -861,14 +851,12 @@ function _repick_unused_centers!(
     n = size(X, 2)
     copyto!(sampling_weights, costs)
 
-    @check_turbo_vector(sampling_weights)
-    @check_turbo_vector(ds)
     for i in unused
         j = wsample(rng, 1:n, sampling_weights)
         centers[:, i] .= view(X, :, j)
         _sq_euclidean_colwise!(ds, X, view(centers, :, i))
         ds[j] = 0
-        @turbo for l in eachindex(sampling_weights)
+        @checked_turbo for l in eachindex(sampling_weights)
             sampling_weights[l] = min(sampling_weights[l], ds[l])
         end
     end
@@ -887,12 +875,7 @@ function _run_own_pass!(
     rows::UnitRange{Int},
 )::Nothing
     n_dims = size(row_points, 2)
-    @check_turbo_vector(own_squared_per_row)
-    @check_turbo_vector(best_squared_per_row)
-    @check_turbo_vector(best_center_per_row)
-    @check_turbo_matrix(row_points)
-    @check_turbo_matrix(centers)
-    @turbo for row in rows
+    @checked_turbo for row in rows
         squared_distance = 0.0
         for dimension_index in 1:n_dims
             difference = Float64(row_points[row, dimension_index] - centers[dimension_index, center_index])
@@ -916,13 +899,7 @@ function _gathered_own_pass!(
     rows::UnitRange{Int},
 )::Nothing
     n_dims = size(row_points, 2)
-    @check_turbo_vector(own_squared_per_row)
-    @check_turbo_vector(best_squared_per_row)
-    @check_turbo_vector(best_center_per_row)
-    @check_turbo_vector(assigned_center_per_row)
-    @check_turbo_matrix(row_points)
-    @check_turbo_matrix(centers)
-    @turbo for row in rows
+    @checked_turbo for row in rows
         center_index = assigned_center_per_row[row]
         squared_distance = 0.0
         for dimension_index in 1:n_dims
@@ -943,11 +920,8 @@ function _count_needing_rows(
     lower_per_row::AbstractVector{Float64},
     rows::UnitRange{Int},
 )::Int
-    @check_turbo_vector(point_per_row)
-    @check_turbo_vector(own_squared_per_row)
-    @check_turbo_vector(lower_per_row)
     n_needed = 0
-    @turbo for row in rows
+    @checked_turbo for row in rows
         lower = lower_per_row[row] * (1 - BOUND_MARGIN)
         is_skipped = (point_per_row[row] == 0) | ((lower > 0) & (own_squared_per_row[row] < lower * lower))
         n_needed += ifelse(is_skipped, 0, 1)
@@ -971,10 +945,7 @@ function _fill_distance_block!(
 )::Nothing
     n_dims = size(row_points, 2)
     n_group_centers = size(group_centers, 1)
-    @check_turbo_matrix(squared_per_row_per_center)
-    @check_turbo_matrix(row_points)
-    @check_turbo_matrix(group_centers)
-    @turbo for center_position in 1:n_group_centers, row in 1:n_rows
+    @checked_turbo for center_position in 1:n_group_centers, row in 1:n_rows
         squared_distance = 0.0
         for dimension_index in 1:n_dims
             difference = Float64(row_points[row, dimension_index] - group_centers[center_position, dimension_index])
@@ -998,13 +969,7 @@ function _merge_center_column!(
     argmin1_per_row::AbstractVector{Int},
     min2_per_row::AbstractVector{Float64},
 )::Nothing
-    @check_turbo_matrix(squared_per_row_per_center)
-    @check_turbo_vector(best_squared_per_row)
-    @check_turbo_vector(best_center_per_row)
-    @check_turbo_vector(min1_per_row)
-    @check_turbo_vector(argmin1_per_row)
-    @check_turbo_vector(min2_per_row)
-    @turbo for row in 1:n_rows
+    @checked_turbo for row in 1:n_rows
         squared_distance = squared_per_row_per_center[row, center_position]
         is_closer =
             (squared_distance < best_squared_per_row[row]) |
@@ -1071,13 +1036,7 @@ function _update_dense_lower_bounds!(
     min2_per_row::AbstractVector{Float64},
     rows::UnitRange{Int},
 )::Nothing
-    @check_turbo_vector(lower_per_row)
-    @check_turbo_vector(point_per_row)
-    @check_turbo_vector(best_center_per_row)
-    @check_turbo_vector(min1_per_row)
-    @check_turbo_vector(argmin1_per_row)
-    @check_turbo_vector(min2_per_row)
-    @turbo for row in rows
+    @checked_turbo for row in rows
         lower_squared = ifelse(argmin1_per_row[row] == best_center_per_row[row], min2_per_row[row], min1_per_row[row])
         lower_per_row[row] = ifelse(point_per_row[row] == 0, lower_per_row[row], sqrt(lower_squared))
     end
@@ -1531,10 +1490,9 @@ function _pruned_kmeans!(
             group_index = pruning.group_per_center[center_index]
             max_movement_per_group[group_index] = max(max_movement_per_group[group_index], sqrt(squared_movement))
         end
-        @check_turbo_matrix(lower_per_slot_per_group)
         for group_index in 1:n_groups
             movement = max_movement_per_group[group_index]
-            @turbo for slot in 1:n_points
+            @checked_turbo for slot in 1:n_points
                 lower_per_slot_per_group[slot, group_index] -= movement
             end
         end

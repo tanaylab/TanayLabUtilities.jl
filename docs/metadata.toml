@@ -20,6 +20,7 @@ pages = [
     "handlers.md",
     "read_only_arrays.md",
     "matrix_layouts.md",
+    "checked_turbo.md",
     "matrix_formats.md",
     "downsample.md",
     "zero_correlation.md",
