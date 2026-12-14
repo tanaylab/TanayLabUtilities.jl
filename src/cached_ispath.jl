@@ -87,9 +87,9 @@ function resolve_realpath(path::AbstractString)::String
             if current === path
                 return resolved
             end
-            return resolved * SubString(path, ncodeunits(current) + 1)  # UNTESTED
+            return resolved * SubString(path, ncodeunits(current) + 1)
         catch
-            current = dirname(current)  # UNTESTED
+            current = dirname(current)
         end
     end
 end
@@ -261,7 +261,16 @@ function is_cached_directory_entry(directory::AbstractString, name::AbstractStri
         fetched_at = now()
         reports_count = REPORTS_COUNT[]
         real_directory = resolve_realpath(readdir_target)
-        file_names = Set(readdir(real_directory))
+        file_names = try
+            Set(readdir(real_directory))
+        catch exception
+            if exception isa Base.IOError && exception.code in (Base.UV_ENOENT, Base.UV_ENOTDIR)
+                # As in `ispath`, nothing is under a missing directory or under a file. This isn't cached.
+                return false
+            else
+                rethrow()  # UNTESTED
+            end
+        end
         is_listed = name in file_names
 
         lock(IS_PATH_CACHE_LOCK) do

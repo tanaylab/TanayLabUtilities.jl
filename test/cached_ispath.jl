@@ -159,4 +159,22 @@ nested_test("cached_ispath") do
             @test cached_ispath("/")
         end
     end
+
+    nested_test("no directory") do
+        nested_test("missing") do
+            @test !cached_ispath(joinpath(base, "missing", "new.txt"))
+        end
+
+        nested_test("file") do
+            @test !cached_ispath(joinpath(target_real, "new.txt"))
+        end
+
+        nested_test("created later") do
+            directory = joinpath(base, "later")
+            @test !cached_ispath(joinpath(directory, "new.txt"))
+            mkdir(directory)
+            write(joinpath(directory, "new.txt"), "hi")
+            @test cached_ispath(joinpath(directory, "new.txt"))
+        end
+    end
 end
