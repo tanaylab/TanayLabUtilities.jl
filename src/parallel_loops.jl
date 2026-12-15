@@ -316,7 +316,9 @@ end
 """
     is_in_parallel_loop()::Bool
 
-Return whether we are inside a [`parallel_loop_wo_rng`](@ref) or [`parallel_loop_with_rng`](@ref).
+Return whether we are inside a [`parallel_loop_wo_rng`](@ref) or [`parallel_loop_with_rng`](@ref). This is also true
+with a single thread, where every loop is serial. In a session with more threads, a loop of several positions with the
+`:serial` policy doesn't count, so the loops inside it still run on threads.
 """
 function is_in_parallel_loop()::Bool
     base_private_storage = task_local_storage()
@@ -836,6 +838,11 @@ function parallel_loop_wo_rng(
         length(indices) <= 1 &&
         (isempty(indices) || ccall(:jl_generating_output, Cint, ()) != 1)
 
+    # A serial loop in the caller's task marks the code inside it as inside a parallel loop, unless an outer loop did.
+    # It does so when it runs in the caller, and whenever loops aren't threaded (with one thread), where every loop is
+    # serial.
+    is_marked_here = (is_run_in_caller || !are_loops_threaded()) && !haskey(base_private_storage, :is_in_parallel_loop)
+
     # When `:greedy_sticky` would have at most one iteration per thread, the atomic counter buys nothing - degrade to
     # `:static` (which gives each iteration its own thread directly).
     # Inside a threaded loop of the caller (e.g. its own `@threads`), Julia doesn't allow a `:static` loop, and the
@@ -913,7 +920,7 @@ function parallel_loop_wo_rng(
             end
 
             if loop_policy == :serial
-                if is_run_in_caller
+                if is_marked_here
                     base_private_storage[:is_in_parallel_loop] = true
                 end
                 try
@@ -924,7 +931,7 @@ function parallel_loop_wo_rng(
                         end
                     end
                 finally
-                    if is_run_in_caller
+                    if is_marked_here
                         delete!(base_private_storage, :is_in_parallel_loop)
                     end
                 end

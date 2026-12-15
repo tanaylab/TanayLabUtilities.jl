@@ -62,7 +62,7 @@ nested_test("parallel_loops") do
         @test results == collect(1:n_items)
     end
 
-    nested_test("is_in_parallel_loop is true only inside a threaded loop") do
+    nested_test("is_in_parallel_loop is true inside a loop") do
         @test !is_in_parallel_loop()
         n_items = 2 * Threads.nthreads()
         is_in_loop_per_item = fill(false, n_items)
@@ -70,7 +70,16 @@ nested_test("parallel_loops") do
             is_in_loop_per_item[index] = is_in_parallel_loop()
             return nothing
         end
-        @test all(is_in_loop_per_item) == (Threads.nthreads() > 1)
+        @test all(is_in_loop_per_item)
+        @test !is_in_parallel_loop()
+
+        # With more threads, a loop with the `:serial` policy leaves the loops inside it on threads.
+        is_in_serial_loop_per_item = fill(false, n_items)
+        parallel_loop_wo_rng(1:n_items; policy = :serial) do index
+            is_in_serial_loop_per_item[index] = is_in_parallel_loop()
+            return nothing
+        end
+        @test is_in_serial_loop_per_item == fill(Threads.nthreads() == 1, n_items)
         @test !is_in_parallel_loop()
     end
 
@@ -153,7 +162,8 @@ nested_test("parallel_loops") do
             worker_id_per_position[position] = worker_id
             return nothing
         end
-        @test worker_id_per_position == 1:2
+        # A serial loop (with one thread) runs all its positions as the single worker.
+        @test worker_id_per_position == (Threads.nthreads() > 1 ? (1:2) : [1, 1])
     end
 
     nested_test("a worker id is held by one task while its body yields") do
@@ -886,7 +896,7 @@ nested_test("parallel_loops") do
                 return nothing
             end
             @test all(sums == expected_sums for sums in sums_per_outer)
-            @test all(is_reported_per_outer) == (Threads.nthreads() > 1)
+            @test all(is_reported_per_outer)
         end
 
         nested_test("nested loops reuse readers created before the outer loop") do
@@ -907,7 +917,7 @@ nested_test("parallel_loops") do
             end
             @test all(sums == expected_sums for sums in sums_per_outer)
             @test lazy_values.n_scratches[] == n_scratches
-            @test all(is_reported_per_outer) == (Threads.nthreads() > 1)
+            @test all(is_reported_per_outer)
         end
 
         nested_test("nothing is allocated per parallel position") do

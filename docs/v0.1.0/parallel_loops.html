@@ -1814,7 +1814,9 @@ copy_columns!(colptr, rowval, nzval, source)
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_with_rng">
 <code>parallel_loop_with_rng
 </code>
-</a>.
+</a>. This is also true with a single thread, where every loop is serial. In a session with more threads, a loop of several positions with the 
+<code>:serial
+</code> policy doesn&#39;t count, so the loops inside it still run on threads.
 </p>
 </div>
 </section>
