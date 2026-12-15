@@ -96,8 +96,8 @@ function chi_squared(
         @views result_p_values = result[:, 2]
         @views result_fdr = result[:, 3]
 
-        # The statistics are computed into a `Float64` vector. A `@turbo` loop which stores `Float32` converts 64-bit
-        # integers wrongly from 2^31.
+        # The statistics are computed into a `Float64` vector. With a `Float32` vector, a loop over 64-bit integer
+        # counts would not be vectorized.
         statistics = Vector{Float64}(undef, n_rows)
 
         if yates

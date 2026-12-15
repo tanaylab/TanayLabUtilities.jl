@@ -253,21 +253,6 @@ nested_test("grouped_correlations") do
         @test_throws ErrorException replace_group!(grouped, 1, fixed, variable, is_active, [1, 2, 3], [1, 2])
     end
 
-    nested_test("check_turbo macros reject non-turbo arrays") do
-        @test_throws ErrorException @check_turbo_vector(["a", "b"])
-        @test_throws ErrorException @check_turbo_matrix(["a" "b"; "c" "d"])
-    end
-
-    nested_test("check_turbo_vector rejects non-vector values") do
-        @test_throws ErrorException @check_turbo_vector(Float32[1 2; 3 4])
-        @test_throws ErrorException @check_turbo_vector(42)
-    end
-
-    nested_test("check_turbo_matrix rejects non-matrix values") do
-        @test_throws ErrorException @check_turbo_matrix(Float32[1, 2, 3])
-        @test_throws ErrorException @check_turbo_matrix(42)
-    end
-
     nested_test("assert_matrix rejects non-matrix values") do
         @test_throws ErrorException @assert_matrix(Float32[1, 2, 3])
         @test_throws ErrorException @assert_matrix(42)

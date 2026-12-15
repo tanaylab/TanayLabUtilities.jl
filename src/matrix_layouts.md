@@ -20,8 +20,6 @@ TanayLabUtilities.MatrixLayouts.relayout!
 TanayLabUtilities.MatrixLayouts.relayout
 TanayLabUtilities.MatrixLayouts.@assert_vector
 TanayLabUtilities.MatrixLayouts.@assert_matrix
-TanayLabUtilities.MatrixLayouts.@check_turbo_vector
-TanayLabUtilities.MatrixLayouts.@check_turbo_matrix
 TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER
 TanayLabUtilities.MatrixLayouts.RELAYOUT_BUDGET_KB
 TanayLabUtilities.MatrixLayouts.RELAYOUT_MIN_WRITE_KB

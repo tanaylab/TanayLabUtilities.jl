@@ -26,8 +26,6 @@ module MatrixLayouts
 
 export @assert_matrix
 export @assert_vector
-export @check_turbo_matrix
-export @check_turbo_vector
 export Columns
 export Rows
 export axis_name
@@ -59,7 +57,6 @@ using Base.Threads
 using DiskArrays
 using Distributed
 using LinearAlgebra
-using LoopVectorization
 using NamedArrays
 using SparseArrays
 
@@ -624,109 +621,6 @@ macro assert_matrix(matrix, n_rows, n_columns, axis)
             $(string(matrix)),
             $matrix,
             $axis,
-        )),
-    )
-end
-
-# Assert that `value` is an `AbstractVector` and can be used in a `LoopVectorization` `@turbo` loop, with a friendly
-# error message (naming the value and briefly describing it) if either check fails.
-function check_turbo_vector_compatible(
-    source_file::AbstractString,
-    source_line::Integer,
-    value_name::AbstractString,
-    value::Any,
-)::Nothing
-    if !(value isa AbstractVector)
-        error("non-vector " * value_name * ": " * brief(value) * "\nin: " * source_file * ":" * string(source_line))
-    end
-    if !LoopVectorization.check_args(value)
-        error(
-            "not @turbo compatible: " *
-            value_name *
-            ": " *
-            brief(value) *
-            "\nin: " *
-            source_file *
-            ":" *
-            string(source_line),
-        )
-    end
-    return nothing
-end
-
-# As above for `AbstractMatrix`.
-function check_turbo_matrix_compatible(
-    source_file::AbstractString,
-    source_line::Integer,
-    value_name::AbstractString,
-    value::Any,
-)::Nothing
-    if !(value isa AbstractMatrix)
-        error("non-matrix " * value_name * ": " * brief(value) * "\nin: " * source_file * ":" * string(source_line))
-    end
-    if !LoopVectorization.check_args(value)
-        error(
-            "not @turbo compatible: " *
-            value_name *
-            ": " *
-            brief(value) *
-            "\nin: " *
-            source_file *
-            ":" *
-            string(source_line),
-        )
-    end
-    return nothing
-end
-
-"""
-    @check_turbo_vector(vector::Any)
-
-Assert that `vector` is an `AbstractVector` that can be used in a `LoopVectorization` `@turbo` loop (a strided array of
-a supported element type), with a friendly error message if not. Use this just before a `@turbo` loop instead of a
-verbose manual `LoopVectorization.check_args` assertion.
-
-```jldoctest
-vector = [1.0, 2.0, 3.0]
-@check_turbo_vector(vector)
-
-# output
-
-```
-"""
-macro check_turbo_vector(vector)
-    return esc(
-        :($(@__MODULE__).check_turbo_vector_compatible(
-            $(string(__source__.file)),
-            $(__source__.line),
-            $(string(vector)),
-            $vector,
-        )),
-    )
-end
-
-"""
-    @check_turbo_matrix(matrix::Any)
-
-Assert that `matrix` is an `AbstractMatrix` that can be used in a `LoopVectorization` `@turbo` loop, with a friendly
-error message if not. Use this just before a `@turbo` loop instead of a verbose manual `LoopVectorization.check_args`
-assertion.
-
-```jldoctest
-matrix = [1.0 2.0; 3.0 4.0]
-@check_turbo_matrix(matrix)
-
-# output
-
-```
-"""
-macro check_turbo_matrix(matrix)
-    return esc(
-        :($(@__MODULE__).check_turbo_matrix_compatible(
-            $(string(__source__.file)),
-            $(__source__.line),
-            $(string(matrix)),
-            $matrix,
         )),
     )
 end
