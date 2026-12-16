@@ -1765,34 +1765,53 @@ function dense_array_storage(array::AbstractArray; eltype::Type)::Int64
     return length(array) * sizeof(eltype)
 end
 
-# Why do we have to define these ourselves... Sigh.
-#
-# Each is defined only if missing, because overwriting an existing method fails precompilation.
+# Some arrays which wrap a sparse array have no `indtype` or `nnz`. Each method below is defined only while it is
+# missing, because overwriting an existing method fails precompilation.
 
+# SparseArrays 1.12.0 has no `indtype` of its `ReadOnly`.
 @static if !hasmethod(SparseArrays.indtype, Tuple{ReadOnlyArray})
     function SparseArrays.indtype(read_only::ReadOnlyArray)::Type
         return SparseArrays.indtype(parent(read_only))
     end
 end
 
+# SparseArrays 1.12.0 has an `indtype` only of a `SubArray` of a column of a sparse matrix, or of a range of a sparse
+# vector.
 @static if !hasmethod(SparseArrays.indtype, Tuple{SubArray})
     function SparseArrays.indtype(sub_array::SubArray)::Type
         return SparseArrays.indtype(parent(sub_array))
     end
 end
 
+# SparseArrays 1.12.0 has no `indtype` of a `Transpose`.
 @static if !hasmethod(SparseArrays.indtype, Tuple{Transpose})
-    function SparseArrays.indtype(flipped::Union{Transpose, Adjoint, PermutedDimsArray})::Type
-        return SparseArrays.indtype(parent(flipped))
+    function SparseArrays.indtype(transposed::Transpose)::Type
+        return SparseArrays.indtype(parent(transposed))
     end
 end
 
+# SparseArrays 1.12.0 has no `indtype` of an `Adjoint`.
+@static if !hasmethod(SparseArrays.indtype, Tuple{Adjoint})
+    function SparseArrays.indtype(adjointed::Adjoint)::Type
+        return SparseArrays.indtype(parent(adjointed))
+    end
+end
+
+# SparseArrays 1.12.0 has no `indtype` of a `PermutedDimsArray`.
+@static if !hasmethod(SparseArrays.indtype, Tuple{PermutedDimsArray})
+    function SparseArrays.indtype(permuted::PermutedDimsArray)::Type
+        return SparseArrays.indtype(parent(permuted))
+    end
+end
+
+# SparseArrays 1.12.0 has no `nnz` of its `ReadOnly`.
 @static if !hasmethod(SparseArrays.nnz, Tuple{ReadOnlyArray})
     function SparseArrays.nnz(read_only::ReadOnlyArray)::Integer
         return SparseArrays.nnz(parent(read_only))
     end
 end
 
+# SparseArrays 1.12.0 has no `nnz` of a `SubArray` of its `ReadOnly`.
 @static if !hasmethod(SparseArrays.nnz, Tuple{SubArray{T, N, ReadOnlyArray{T, N, R}, I, L} where {T, N, R, I, L}})
     function SparseArrays.nnz(
         sub_read_only::SubArray{T, N, ReadOnlyArray{T, N, R}, I, L},
@@ -1808,14 +1827,14 @@ end
     end
 end
 
-# These we can excuse...
-
+# NamedArrays 0.10.5 has no `indtype` of a `NamedArray`.
 @static if !hasmethod(SparseArrays.indtype, Tuple{NamedArray})
     function SparseArrays.indtype(named::NamedArray)::Type
         return SparseArrays.indtype(named.array)
     end
 end
 
+# NamedArrays 0.10.5 has no `nnz` of a `NamedArray`.
 @static if !hasmethod(SparseArrays.nnz, Tuple{NamedArray})
     function SparseArrays.nnz(named::NamedArray)::Integer
         return SparseArrays.nnz(named.array)
