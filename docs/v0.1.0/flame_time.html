@@ -445,6 +445,34 @@
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.FlameTime.warn_about_expensive_operation_in_parallel">
+<a class="docstring-binding" href="#TanayLabUtilities.FlameTime.warn_about_expensive_operation_in_parallel">
+<code>TanayLabUtilities.FlameTime.warn_about_expensive_operation_in_parallel
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothing
+</code>
+</pre>
+<p>Warn that the expensive operation 
+<code>name
+</code> runs inside a parallel loop (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops">
+<code>TanayLabUtilities.ParallelLoops
+</code>
+</a>). This does nothing outside a parallel loop. It warns only once for each operation and flame stack.
+</p>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -469,6 +497,12 @@
 <li>
 <a href="flame_time.html#TanayLabUtilities.FlameTime.flame_timed">
 <code>TanayLabUtilities.FlameTime.flame_timed
+</code>
+</a>
+</li>
+<li>
+<a href="flame_time.html#TanayLabUtilities.FlameTime.warn_about_expensive_operation_in_parallel">
+<code>TanayLabUtilities.FlameTime.warn_about_expensive_operation_in_parallel
 </code>
 </a>
 </li>

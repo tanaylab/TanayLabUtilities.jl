@@ -52,6 +52,13 @@ nested_test("flame_time") do
         end
     end
 
+    nested_test("an expensive operation in a parallel loop warns once") do
+        @test_logs (:warn, r"^Expensive operation: probe called by: ") parallel_loop_wo_rng(1:4; name = "loop") do _
+            warn_about_expensive_operation_in_parallel("probe")
+            return nothing
+        end
+    end
+
     nested_test("a file without nested measurements finalizes") do
         mktempdir() do directory
             measurements_path = joinpath(directory, "measurements.txt")

@@ -743,9 +743,16 @@ end
 
 const DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_IN_PARALLEL = Set{Tuple{AbstractString, AbstractString}}()
 
-function warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothing  # NOT COMPILED
+"""
+    warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothing
+
+Warn that the expensive operation `name` runs inside a parallel loop (see
+[`TanayLabUtilities.ParallelLoops`](@ref)). This does nothing outside a parallel loop. It warns only once for each
+operation and flame stack.
+"""
+function warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothing
     private_storage = task_local_storage()
-    is_in_parallel = get(private_storage, :is_in_parallel, false)
+    is_in_parallel = get(private_storage, :is_in_parallel_loop, false)
     if is_in_parallel
         stack_names = get(private_storage, :flame_stack, nothing)
         flame_stack = stack_names === nothing ? "Main" : join(stack_names, ";")
