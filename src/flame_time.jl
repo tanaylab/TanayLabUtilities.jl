@@ -142,11 +142,12 @@ function __end__()::Nothing
     return nothing
 end
 
-@inline function get_flame_stack(private_storage)  # UNTESTED
+# The flame stack of the task whose `private_storage` is given, or `nothing` if flame timing is off.
+@inline function get_flame_stack(private_storage::AbstractDict)::Maybe{Vector{AbstractString}}  # UNTESTED
     if FLAME_MEASUREMENTS_DICT === nothing
         return nothing
     else
-        flame_stack = get(private_storage, :flame_stack, nothing)
+        flame_stack = get(private_storage, :flame_stack, nothing)::Maybe{Vector{AbstractString}}
         if flame_stack === nothing
             flame_stack = AbstractString[FLAME_PREFIX]
             private_storage[:flame_stack] = flame_stack
@@ -281,6 +282,29 @@ function flame_timed(body::Function, name::AbstractString; iterations::Integer =
         return body()
     end
 
+    start_state = enter_flame_timed(name, iterations)
+    try
+        return body()
+    finally
+        exit_flame_timed(start_state)
+    end
+end
+
+# What `enter_flame_timed` measured at the start of a `flame_timed` call, for `exit_flame_timed`.
+struct FlameTimedState
+    name::AbstractString
+    iterations::Int64
+    is_in_parallel::Bool
+    flame_stack::Vector{AbstractString}
+    flame_path::String
+    kind::Symbol
+    start_elapsed_ns::UInt64
+    start_gc_num::Maybe{Base.GC_Num}
+    start_rusage::Maybe{RUsage}
+end
+
+# The start of a measured `flame_timed` call. It is compiled once, not for each `body` of `flame_timed`.
+@noinline function enter_flame_timed(name::AbstractString, iterations::Integer)::FlameTimedState
     start_private_storage = task_local_storage()
     start_is_in_parallel = get(start_private_storage, :is_in_parallel_loop, false)
     start_flame_stack = get_flame_stack(start_private_storage)
@@ -304,60 +328,77 @@ function flame_timed(body::Function, name::AbstractString; iterations::Integer =
         :parallel
     end
     push!(start_flame_stack, name)
-    key = (join(start_flame_stack, ";"), kind)
+    flame_path = join(start_flame_stack, ";")
 
-    try
-        return body()
+    return FlameTimedState(
+        name,
+        iterations,
+        start_is_in_parallel,
+        start_flame_stack,
+        flame_path,
+        kind,
+        start_elapsed_ns,
+        start_gc_num,
+        start_rusage,
+    )
+end
 
-    finally
-        elapsed_ns = time_ns() - start_elapsed_ns
-        new_measurement = if start_is_in_parallel
-            ParallelMeasurement(1, iterations, elapsed_ns, 0)
-        else
-            @assert start_gc_num !== nothing
-            @assert start_rusage !== nothing
-            end_gc_num = Base.gc_num()
-            end_rusage = get_rusage()
-            gc_ns = end_gc_num.total_time - start_gc_num.total_time
-            gc_full_sweeps = end_gc_num.full_sweep - start_gc_num.full_sweep
-            gc_pauses = end_gc_num.pause - start_gc_num.pause
-            system_cpu_us = microseconds(end_rusage.ru_stime) - microseconds(start_rusage.ru_stime)
-            user_cpu_us = microseconds(end_rusage.ru_utime) - microseconds(start_rusage.ru_utime)
-            soft_page_faults = end_rusage.ru_minflt - start_rusage.ru_minflt
-            hard_page_faults = end_rusage.ru_majflt - start_rusage.ru_majflt
-            read_blocks = end_rusage.ru_inblock - start_rusage.ru_inblock
-            write_blocks = end_rusage.ru_oublock - start_rusage.ru_oublock
-            voluntary_context_switches = end_rusage.ru_nvcsw - start_rusage.ru_nvcsw
-            involuntary_context_switches = end_rusage.ru_nivcsw - start_rusage.ru_nivcsw
-            SerialMeasurement(
-                1,
-                iterations,
-                elapsed_ns,
-                gc_ns,
-                gc_full_sweeps,
-                gc_pauses,
-                user_cpu_us,
-                system_cpu_us,
-                soft_page_faults,
-                hard_page_faults,
-                read_blocks,
-                write_blocks,
-                voluntary_context_switches,
-                involuntary_context_switches,
-            )
-        end
+# The end of a measured `flame_timed` call. It is compiled once, not for each `body` of `flame_timed`.
+@noinline function exit_flame_timed(start_state::FlameTimedState)::Nothing
+    iterations = start_state.iterations
+    start_gc_num = start_state.start_gc_num
+    start_rusage = start_state.start_rusage
 
-        lock(FLAME_MEASUREMENTS_LOCK) do
-            update!(
-                FLAME_MEASUREMENTS_DICT,
-                key,
-                old_measurement -> combine_measurements(old_measurement, new_measurement),
-                new_measurement,
-            )
-            return nothing
-        end
-        @assert pop!(start_flame_stack) == name
+    elapsed_ns = time_ns() - start_state.start_elapsed_ns
+    new_measurement = if start_state.is_in_parallel
+        ParallelMeasurement(1, iterations, elapsed_ns, 0)
+    else
+        @assert start_gc_num !== nothing
+        @assert start_rusage !== nothing
+        end_gc_num = Base.gc_num()
+        end_rusage = get_rusage()
+        gc_ns = end_gc_num.total_time - start_gc_num.total_time
+        gc_full_sweeps = end_gc_num.full_sweep - start_gc_num.full_sweep
+        gc_pauses = end_gc_num.pause - start_gc_num.pause
+        system_cpu_us = microseconds(end_rusage.ru_stime) - microseconds(start_rusage.ru_stime)
+        user_cpu_us = microseconds(end_rusage.ru_utime) - microseconds(start_rusage.ru_utime)
+        soft_page_faults = end_rusage.ru_minflt - start_rusage.ru_minflt
+        hard_page_faults = end_rusage.ru_majflt - start_rusage.ru_majflt
+        read_blocks = end_rusage.ru_inblock - start_rusage.ru_inblock
+        write_blocks = end_rusage.ru_oublock - start_rusage.ru_oublock
+        voluntary_context_switches = end_rusage.ru_nvcsw - start_rusage.ru_nvcsw
+        involuntary_context_switches = end_rusage.ru_nivcsw - start_rusage.ru_nivcsw
+        SerialMeasurement(
+            1,
+            iterations,
+            elapsed_ns,
+            gc_ns,
+            gc_full_sweeps,
+            gc_pauses,
+            user_cpu_us,
+            system_cpu_us,
+            soft_page_faults,
+            hard_page_faults,
+            read_blocks,
+            write_blocks,
+            voluntary_context_switches,
+            involuntary_context_switches,
+        )
     end
+
+    measurements_dict = FLAME_MEASUREMENTS_DICT
+    @assert measurements_dict !== nothing
+    lock(FLAME_MEASUREMENTS_LOCK) do
+        update!(
+            measurements_dict,
+            (start_state.flame_path, start_state.kind),
+            old_measurement -> combine_measurements(old_measurement, new_measurement),
+            new_measurement,
+        )
+        return nothing
+    end
+    @assert pop!(start_state.flame_stack) == start_state.name
+    return nothing
 end
 
 """
@@ -754,7 +795,7 @@ function warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothi
     private_storage = task_local_storage()
     is_in_parallel = get(private_storage, :is_in_parallel_loop, false)
     if is_in_parallel
-        stack_names = get(private_storage, :flame_stack, nothing)
+        stack_names = get(private_storage, :flame_stack, nothing)::Maybe{Vector{AbstractString}}
         flame_stack = stack_names === nothing ? "Main" : join(stack_names, ";")
 
         key = (flame_stack, name)

@@ -944,13 +944,15 @@ function parallel_loop_wo_rng(
                     index_private_storage[:is_in_parallel_loop] = true
                     index_private_storage[:is_nesting_loop] = nesting
                     # The task keeps its flame stack between positions, since `flame_timed` pops what it pushes.
-                    index_flame_stack = get(index_private_storage, :flame_stack, nothing)
-                    if !(
-                        index_flame_stack isa Vector{Maybe{AbstractString}} &&
-                        length(index_flame_stack) == 1 &&
-                        index_flame_stack[1] === base_flame_stack
-                    )
-                        index_private_storage[:flame_stack] = Maybe{AbstractString}[base_flame_stack]
+                    if base_flame_stack !== nothing
+                        index_flame_stack = get(index_private_storage, :flame_stack, nothing)
+                        if !(
+                            index_flame_stack isa Vector{AbstractString} &&
+                            length(index_flame_stack) == 1 &&
+                            index_flame_stack[1] === base_flame_stack
+                        )
+                            index_private_storage[:flame_stack] = AbstractString[base_flame_stack]
+                        end
                     end
 
                     with_worker_ids(index_private_storage, owner_per_worker_id) do
@@ -967,9 +969,11 @@ function parallel_loop_wo_rng(
                 if is_helped_nested_loop
                     # The caller runs positions in its own task. It keeps its own flame stack.
                     @inline function caller_iteration_body(position::Integer)::Nothing
-                        saved_flame_stack = base_private_storage[:flame_stack]
+                        saved_flame_stack = get(base_private_storage, :flame_stack, nothing)
                         try
-                            base_private_storage[:flame_stack] = [base_flame_stack]
+                            if base_flame_stack !== nothing
+                                base_private_storage[:flame_stack] = AbstractString[base_flame_stack]
+                            end
                             with_worker_ids(base_private_storage, owner_per_worker_id) do
                                 flame_timed(loop_name) do
                                     checked_body(iteration_indices[position])
@@ -978,7 +982,9 @@ function parallel_loop_wo_rng(
                                 end
                             end
                         finally
-                            base_private_storage[:flame_stack] = saved_flame_stack
+                            if saved_flame_stack !== nothing
+                                base_private_storage[:flame_stack] = saved_flame_stack
+                            end
                         end
                         return nothing
                     end
