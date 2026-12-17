@@ -134,8 +134,8 @@ end
 
 # The names of the `n_entries` of an axis, each the `prefix` and its index, by their indices, as `DataAxesFormats`
 # builds them.
-function names_dictionary(prefix::AbstractString, n_entries::Integer)::OrderedDict{AbstractString, UInt32}
-    return OrderedDict{AbstractString, UInt32}("$(prefix)$(index)" => index for index in 1:n_entries)
+function names_dictionary(prefix::AbstractString, n_entries::Integer)::OrderedDict{String, UInt32}
+    return OrderedDict{String, UInt32}("$(prefix)$(index)" => index for index in 1:n_entries)
 end
 
 # The name of the `variant`: its element type, its index type or `dense`, and its wrapper, joined by `.`.
