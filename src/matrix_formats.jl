@@ -1283,8 +1283,13 @@ function sparse_vector(
     # The constructor reads a wrapped or lazy vector element by element, so it gets plain storage.
     vector = plain_array(vector)
     if eltype != Base.eltype(vector)
-        vector = SparseVector{Base.eltype(vector), indtype}(vector)
-        return SparseVector{eltype, indtype}(length(vector), vector.nzind, eltype.(vector.nzval))
+        if vector isa SparseVector
+            nzind = Vector{indtype}(vector.nzind)
+        else
+            vector = SparseVector{Base.eltype(vector), indtype}(vector)
+            nzind = vector.nzind
+        end
+        return SparseVector{eltype, indtype}(length(vector), nzind, Vector{eltype}(vector.nzval))
     else
         return SparseVector{eltype, indtype}(vector)
     end

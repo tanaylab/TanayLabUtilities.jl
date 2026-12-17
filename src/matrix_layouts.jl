@@ -1278,7 +1278,13 @@ end
 # A copy of the values of the `array` in plain storage.
 function plain_copy(array::AbstractArray)::AbstractArray
     if issparse(array)
-        return ndims(array) == 1 ? SparseVector(array) : SparseMatrixCSC(array)  # NOJET
+        element_type = eltype(array)
+        index_type = SparseArrays.indtype(array)
+        if ndims(array) == 1
+            return SparseVector{element_type, index_type}(array)  # NOJET
+        else
+            return SparseMatrixCSC{element_type, index_type}(array)
+        end
     else
         return Array(array)
     end

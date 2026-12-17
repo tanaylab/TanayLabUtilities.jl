@@ -115,6 +115,10 @@ function brief(::UndefInitializer)::AbstractString
     return "undef"
 end
 
+function brief(value::AbstractSet)::AbstractString
+    return "$(length(value)) x $(brief(eltype(value))) ($(brief(typeof(value))))"
+end
+
 function brief(value::AbstractDict)::AbstractString
     return "$(length(value)) x $(brief(keytype(value))) => $(brief(valtype(value))) ($(brief(typeof(value))))"
 end

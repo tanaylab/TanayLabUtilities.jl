@@ -141,6 +141,17 @@ nested_test("matrix_formats") do
         @test SparseArrays.indtype(copied) == Int32
     end
 
+    nested_test("sparse_vector of a sparse vector to another element type copies its storage once") do
+        sparse = sparsevec(Int32.(1:2:20_000), Float32.(1:10_000), 20_000)
+        sparse_vector(sparse; eltype = Float64)
+        allocated = @allocated converted = sparse_vector(sparse; eltype = Float64)
+        @test converted == sparse
+        @test eltype(converted) == Float64
+        @test SparseArrays.indtype(converted) == Int32
+        @test converted.nzind !== sparse.nzind
+        @test allocated < sizeof(converted.nzind) + sizeof(converted.nzval) + 4096
+    end
+
     nested_test("sparse_vector of a wrapped vector doesn't read it element by element") do
         counting = CountingVector(sparsevec(Int32[1, 10], [1.0, 2.0], 10), Ref(0))
         @test sparse_vector(NamedArray(read_only_array(counting))) == counting.values
