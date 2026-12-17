@@ -21,6 +21,7 @@ using ..ParallelLoops
 using ..Types
 using ProgressMeter
 
+import ..ParallelLoops.advance_meter!
 import ..ParallelLoops.is_stored_in_bits
 import ProgressMeter.AbstractProgress
 using SparseArrays
@@ -63,7 +64,7 @@ function permute_vector!(;
         destination[destination_index] = source[permutation[destination_index]]
     end
     if progress !== nothing
-        next!(progress; step = Int(source_length))
+        advance_meter!(progress, source_length)
     end
     return nothing
 end
@@ -168,7 +169,7 @@ function permute_sparse_vector_buffers!(;
     end
 
     if progress !== nothing
-        next!(progress; step = Int(source_length))
+        advance_meter!(progress, source_length)
     end
     return nothing
 end

@@ -35,6 +35,7 @@ export undef_vectors_per_worker
 export with_global_rng
 export write_in_turn
 
+using ..Barriers
 using ..Brief
 using ..Types
 using ..FlameTime
@@ -603,6 +604,23 @@ function run_top_level_loop(run_position::Function, n_positions::Integer, policy
     return nothing
 end
 
+# Show the progress `meter` at zero. ProgressMeter is called through a barrier, so the compiled code of a loop has no
+# edges into it. A method that another package adds then can't invalidate every loop.
+function show_meter!(meter::AbstractProgress)::Nothing
+    @barrier begin
+        update!(meter, 0; force = true)
+    end
+    return nothing
+end
+
+# Advance the progress `meter` by `n_steps`, through a barrier as in `show_meter!`.
+function advance_meter!(meter::AbstractProgress, n_steps::Integer)::Nothing
+    @barrier begin
+        next!(meter; step = Int(n_steps))
+    end
+    return nothing
+end
+
 """
     start_hang_watchdog(; idle_seconds::Real = 60, check_seconds::Real = 5)::Timer
 
@@ -799,11 +817,15 @@ function parallel_loop_wo_rng(
 
     base_private_storage = task_local_storage()
     flame_stack_names = FlameTime.get_flame_stack(base_private_storage)
+    name_string = String(name)
     loop_name, base_flame_stack = if flame_stack_names === nothing
-        (startswith(name, ".") ? name[2:end] : name, nothing)
+        (startswith(name_string, ".") ? name_string[2:end] : name_string, nothing)
     else
-        @assert !startswith(name, ".") || length(flame_stack_names) > 0
-        (startswith(name, ".") ? flame_stack_names[end] * name : name, join(flame_stack_names, ";"))
+        @assert !startswith(name_string, ".") || length(flame_stack_names) > 0
+        (
+            startswith(name_string, ".") ? flame_stack_names[end] * name_string : name_string,
+            join(flame_stack_names, ";"),
+        )
     end
 
     caller_rng_state = global_rng_state()
@@ -891,7 +913,7 @@ function parallel_loop_wo_rng(
             if started_progress !== nothing
                 disable_logging(Logging.Debug)
                 if started_progress.counter == 0
-                    update!(started_progress, 0; force = true)  # NOJET
+                    show_meter!(started_progress)
                 end
             end
 
@@ -905,7 +927,7 @@ function parallel_loop_wo_rng(
                 end
                 if progress_chunk !== nothing
                     if position % progress_chunk == 0
-                        next!(advanced_progress; step = Int(progress_chunk))
+                        advance_meter!(advanced_progress, progress_chunk)
                     end
                     return nothing
                 end
@@ -913,7 +935,7 @@ function parallel_loop_wo_rng(
                 if atomic_add!(pending_progress, step) + step >= min_progress_step
                     taken_progress = atomic_xchg!(pending_progress, 0)
                     if taken_progress > 0
-                        next!(advanced_progress; step = taken_progress)
+                        advance_meter!(advanced_progress, taken_progress)
                     end
                 end
                 return nothing
@@ -947,11 +969,11 @@ function parallel_loop_wo_rng(
                     if base_flame_stack !== nothing
                         index_flame_stack = get(index_private_storage, :flame_stack, nothing)
                         if !(
-                            index_flame_stack isa Vector{AbstractString} &&
+                            index_flame_stack isa Vector{String} &&
                             length(index_flame_stack) == 1 &&
                             index_flame_stack[1] === base_flame_stack
                         )
-                            index_private_storage[:flame_stack] = AbstractString[base_flame_stack]
+                            index_private_storage[:flame_stack] = String[base_flame_stack]
                         end
                     end
 
@@ -972,7 +994,7 @@ function parallel_loop_wo_rng(
                         saved_flame_stack = get(base_private_storage, :flame_stack, nothing)
                         try
                             if base_flame_stack !== nothing
-                                base_private_storage[:flame_stack] = AbstractString[base_flame_stack]
+                                base_private_storage[:flame_stack] = String[base_flame_stack]
                             end
                             with_worker_ids(base_private_storage, owner_per_worker_id) do
                                 flame_timed(loop_name) do
@@ -1011,12 +1033,12 @@ function parallel_loop_wo_rng(
     if loop_progress !== nothing
         if progress_chunk !== nothing
             if n_indices % progress_chunk > 0
-                next!(loop_progress; step = Int(n_indices % progress_chunk))
+                advance_meter!(loop_progress, n_indices % progress_chunk)
             end
         else
             remaining_progress = atomic_xchg!(pending_progress, 0)
             if remaining_progress > 0
-                next!(loop_progress; step = remaining_progress)
+                advance_meter!(loop_progress, remaining_progress)
             end
         end
     end
@@ -1930,7 +1952,7 @@ function reduce_leaves!(
         end
         leaf_states[batch_position] = state
         if progress !== nothing
-            next!(progress; step = last_position - first_position + 1)
+            advance_meter!(progress, last_position - first_position + 1)
         end
         return nothing
     end

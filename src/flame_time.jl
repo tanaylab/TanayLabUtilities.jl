@@ -82,7 +82,7 @@ FLAME_MEASUREMENTS_DICT::Maybe{Dict{Tuple{AbstractString, Symbol}, Union{SerialM
 # and `true`, so a file without nested measurements is just a file of Booleans.
 const TEXT_PER_KIND = Dict(:serial => "false", :parallel => "true", :nested => "nested")
 const KIND_PER_TEXT = Dict(text => kind for (kind, text) in TEXT_PER_KIND)
-FLAME_PREFIX::AbstractString = "Main"
+FLAME_PREFIX::String = "Main"
 const FLAME_MEASUREMENTS_LOCK = SpinLock()
 
 function __init__()::Nothing
@@ -143,13 +143,13 @@ function __end__()::Nothing
 end
 
 # The flame stack of the task whose `private_storage` is given, or `nothing` if flame timing is off.
-@inline function get_flame_stack(private_storage::AbstractDict)::Maybe{Vector{AbstractString}}  # UNTESTED
+@inline function get_flame_stack(private_storage::AbstractDict)::Maybe{Vector{String}}  # UNTESTED
     if FLAME_MEASUREMENTS_DICT === nothing
         return nothing
     else
-        flame_stack = get(private_storage, :flame_stack, nothing)::Maybe{Vector{AbstractString}}
+        flame_stack = get(private_storage, :flame_stack, nothing)::Maybe{Vector{String}}
         if flame_stack === nothing
-            flame_stack = AbstractString[FLAME_PREFIX]
+            flame_stack = String[FLAME_PREFIX]
             private_storage[:flame_stack] = flame_stack
         end
         return flame_stack
@@ -292,10 +292,10 @@ end
 
 # What `enter_flame_timed` measured at the start of a `flame_timed` call, for `exit_flame_timed`.
 struct FlameTimedState
-    name::AbstractString
+    name::String
     iterations::Int64
     is_in_parallel::Bool
-    flame_stack::Vector{AbstractString}
+    flame_stack::Vector{String}
     flame_path::String
     kind::Symbol
     start_elapsed_ns::UInt64
@@ -310,9 +310,10 @@ end
     start_flame_stack = get_flame_stack(start_private_storage)
     @assert start_flame_stack !== nothing
 
-    if startswith(name, ".")
+    flame_name = String(name)
+    if startswith(flame_name, ".")
         @assert length(start_flame_stack) > 0  # UNTESTED
-        name = start_flame_stack[end] * name  # UNTESTED
+        flame_name = start_flame_stack[end] * flame_name  # UNTESTED
     end
 
     start_elapsed_ns = time_ns()
@@ -327,11 +328,11 @@ end
     else
         :parallel
     end
-    push!(start_flame_stack, name)
+    push!(start_flame_stack, flame_name)
     flame_path = join(start_flame_stack, ";")
 
     return FlameTimedState(
-        name,
+        flame_name,
         iterations,
         start_is_in_parallel,
         start_flame_stack,
@@ -795,7 +796,7 @@ function warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothi
     private_storage = task_local_storage()
     is_in_parallel = get(private_storage, :is_in_parallel_loop, false)
     if is_in_parallel
-        stack_names = get(private_storage, :flame_stack, nothing)::Maybe{Vector{AbstractString}}
+        stack_names = get(private_storage, :flame_stack, nothing)::Maybe{Vector{String}}
         flame_stack = stack_names === nothing ? "Main" : join(stack_names, ";")
 
         key = (flame_stack, name)
