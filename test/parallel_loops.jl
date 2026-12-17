@@ -969,8 +969,13 @@ nested_test("parallel_loops") do
                 close(io)
                 return read(path, String)
             end
-            @test contains(report, "Open nested loops: 1")
-            @test contains(report, "Open nested loop 1: ")
+            if Threads.nthreads() > 1
+                @test contains(report, "Open nested loops: 1")
+                @test contains(report, "Open nested loop 1: ")
+            else
+                # With one thread, the loops run serially, so none is open.
+                @test contains(report, "Open nested loops: 0")
+            end
         end
 
         nested_test("nothing is allocated per column") do
