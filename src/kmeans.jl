@@ -245,22 +245,32 @@ function KMeansBuffers(
     n_points::Integer,
 ) where {T <: AbstractFloat}
     return KMeansBuffers{T}(
-        @view(buffers.centers[1:n_dims, 1:k]),                # centers
-        @view(buffers.flipped_points[1:n_points, 1:n_dims]),  # flipped_points
-        @view(buffers.center_sums[1:n_dims, 1:k]),            # center_sums
-        @view(buffers.assignments[1:n_points]),               # assignments
-        @view(buffers.previous_assignments[1:n_points]),      # previous_assignments
-        @view(buffers.nearest_centers[1:n_points]),           # nearest_centers
-        @view(buffers.costs[1:n_points]),               # costs
-        @view(buffers.counts[1:k]),                     # counts
-        @view(buffers.wcounts[1:k]),                    # wcounts
-        @view(buffers.to_update[1:k]),                  # to_update
-        buffers.unused,                                 # unused (shared)
-        @view(buffers.ds[1:n_points]),                  # ds
-        @view(buffers.tcosts[1:n_points]),              # tcosts
-        @view(buffers.seed_indices[1:k]),               # seed_indices
-        buffers.pruning,                                # pruning (shared)
+        _leading_view(buffers.centers, n_dims, k),                # centers
+        _leading_view(buffers.flipped_points, n_points, n_dims),  # flipped_points
+        _leading_view(buffers.center_sums, n_dims, k),            # center_sums
+        _leading_view(buffers.assignments, n_points),             # assignments
+        _leading_view(buffers.previous_assignments, n_points),    # previous_assignments
+        _leading_view(buffers.nearest_centers, n_points),         # nearest_centers
+        _leading_view(buffers.costs, n_points),                   # costs
+        _leading_view(buffers.counts, k),                         # counts
+        _leading_view(buffers.wcounts, k),                        # wcounts
+        _leading_view(buffers.to_update, k),                      # to_update
+        buffers.unused,                                           # unused (shared)
+        _leading_view(buffers.ds, n_points),                      # ds
+        _leading_view(buffers.tcosts, n_points),                  # tcosts
+        _leading_view(buffers.seed_indices, k),                   # seed_indices
+        buffers.pruning,                                          # pruning (shared)
     )
+end
+
+# A view of the first `n_entries` entries of the `vector`.
+function _leading_view(vector::AbstractVector, n_entries::Integer)::AbstractVector
+    return @view(vector[1:n_entries])
+end
+
+# A view of the first `n_rows` rows and `n_columns` columns of the `matrix`.
+function _leading_view(matrix::AbstractMatrix, n_rows::Integer, n_columns::Integer)::AbstractMatrix
+    return @view(matrix[1:n_rows, 1:n_columns])
 end
 
 """
@@ -335,6 +345,20 @@ part of them that fits these sizes is used. With `buffers`, `X` must be dense an
     return _kmeans_in_sized_buffers!(X, centers, buffers, Int(maxiter), Float64(tol), rng, false)
 end
 
+# Make each point the only point of its own center, at no cost.
+function _assign_each_point_to_own_center!(
+    assignments::AbstractVector{Int},
+    costs::AbstractVector{<:AbstractFloat},
+    counts::AbstractVector{Int},
+    wcounts::AbstractVector{Int},
+)::Nothing
+    assignments .= 1:length(assignments)
+    fill!(costs, 0)
+    fill!(counts, 1)
+    fill!(wcounts, 1)
+    return nothing
+end
+
 # Run k-means from the `centers` in `buffers` of exactly the sizes of the input. If `is_flipped`, the buffers' flipped
 # points already hold the points.
 function _kmeans_in_sized_buffers!(
@@ -350,10 +374,7 @@ function _kmeans_in_sized_buffers!(
     k = size(centers, 2)
     if k == n
         copyto!(centers, X)
-        buffers.assignments .= 1:k
-        fill!(buffers.costs, 0)
-        fill!(buffers.counts, 1)
-        fill!(buffers.wcounts, 1)
+        _assign_each_point_to_own_center!(buffers.assignments, buffers.costs, buffers.counts, buffers.wcounts)
         return KmeansResultView(
             centers,
             buffers.assignments,
@@ -411,7 +432,7 @@ that fits these sizes is used. With `buffers`, `X` must be dense and column-majo
     buffers = _sized_buffers(buffers; n_dims = d, k, n_points = n)
 
     relayout!(flip(buffers.flipped_points), X)
-    centers = @view(buffers.centers[:, 1:k])
+    centers = _leading_view(buffers.centers, d, k)
     _kmpp_seed!(centers, buffers.flipped_points, buffers.seed_indices, buffers.ds, buffers.tcosts, rng)
 
     return _kmeans_in_sized_buffers!(X, centers, buffers, Int(maxiter), Float64(tol), rng, true)
