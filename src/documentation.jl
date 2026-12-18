@@ -29,7 +29,7 @@ function set_metadata_of_function(
     function_metadata::FunctionMetadata,
 )::Nothing
     if !isdefined(function_module, :__TLU_FUNCTION_METADATA__)
-        @eval function_module __TLU_FUNCTION_METADATA__ = Dict{Symbol, Any}()
+        @eval function_module const __TLU_FUNCTION_METADATA__ = Dict{Symbol, $(FunctionMetadata)}()  # NOLINT
     end
 
     Core.invokelatest() do
@@ -235,7 +235,8 @@ end
 function function_metadata(func::Function)::Tuple{Module, Symbol, FunctionMetadata}
     method = methods(func)[1]
     try
-        return method.module, method.name, method.module.__TLU_FUNCTION_METADATA__[method.name]
+        metadata_of_functions = method.module.__TLU_FUNCTION_METADATA__::Dict{Symbol, FunctionMetadata}
+        return method.module, method.name, metadata_of_functions[method.name]
     catch
         error("not a @documented function: $(method.module).$(method.name)")
     end
