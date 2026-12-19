@@ -225,7 +225,7 @@ end
 
 const NEXT_TASK_ID = Atomic{Int}(1)
 
-function metafmt(
+Base.@nospecializeinfer function metafmt(
     level::LogLevel,
     _module,
     ::Any,

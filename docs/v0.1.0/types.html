@@ -367,6 +367,38 @@
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.Types.is_unspecialized_type">
+<a class="docstring-binding" href="#TanayLabUtilities.Types.is_unspecialized_type">
+<code>TanayLabUtilities.Types.is_unspecialized_type
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">is_unspecialized_type(type::Type)::Bool
+</code>
+</pre>
+<p>Whether functions are compiled once for all the subtypes of the 
+<code>type
+</code>, rather than once for each. Every parameter of such a type is 
+<code>@nospecialize
+</code>, and its method is 
+<code>@nospecializeinfer
+</code>. This fits a type whose methods do enough work per call that the cost of a dynamic dispatch is negligible. By default this is 
+<code>false
+</code>. A package marks its own type by defining a method which returns 
+<code>true
+</code> for it and its subtypes.
+</p>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -391,6 +423,12 @@
 <li>
 <a href="types.html#TanayLabUtilities.Types.Unsure">
 <code>TanayLabUtilities.Types.Unsure
+</code>
+</a>
+</li>
+<li>
+<a href="types.html#TanayLabUtilities.Types.is_unspecialized_type">
+<code>TanayLabUtilities.Types.is_unspecialized_type
 </code>
 </a>
 </li>

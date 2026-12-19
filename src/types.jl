@@ -25,6 +25,7 @@ module Types
 
 export Maybe
 export Unsure
+export is_unspecialized_type
 
 """
     Maybe{T} = Union{T, Nothing}
@@ -42,5 +43,17 @@ writing the explicit `Union` with `Missing` but is shorter and more readable. Th
 statistics to represent missing (that is, unknown) data. It is only provided here for completeness.
 """
 const Unsure = Union{T, Missing} where {T}
+
+"""
+    is_unspecialized_type(type::Type)::Bool
+
+Whether functions are compiled once for all the subtypes of the `type`, rather than once for each. Every parameter of
+such a type is `@nospecialize`, and its method is `@nospecializeinfer`. This fits a type whose methods do enough work
+per call that the cost of a dynamic dispatch is negligible. By default this is `false`. A package marks its own type by
+defining a method which returns `true` for it and its subtypes.
+"""
+function is_unspecialized_type(::Type)::Bool
+    return false
+end
 
 end  # module
