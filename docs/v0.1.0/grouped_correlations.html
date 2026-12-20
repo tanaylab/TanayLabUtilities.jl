@@ -259,17 +259,25 @@
 </summary>
 <section>
 <div>
-<p>Incremental Pearson correlations, one per series, between a fixed set of per-point values and a mutable set of per-point values, where the points are partitioned into consecutive groups. Replacing the variable values of some groups, then updating the totals, cheaply updates every per-series correlation. A per-point 
+<p>Incremental Pearson correlations, one per series, between a fixed set of per-point values and a mutable set of per-point values, where the points are partitioned into groups. Replacing the variable values of some groups, then updating the totals, cheaply updates every per-series correlation. A per-point 
 <code>is_active
-</code> mask filters which points contribute to the correlations - inactive points are excluded from every sum (both the fixed totals and the variable/product sums) and from the effective 
+</code> mask filters which points contribute to the correlations - inactive points are excluded from every sum and from the effective 
 <code>n
-</code> used in the correlation. A new mask for a single group is passed on each 
-<code>replace_group!
-</code> / 
-<code>mean_correlation_if_group_replaced
-</code> call.
+</code> used in the correlation.
 </p>
-<p>The values aren&#39;t stored here. Each call reads a group&#39;s fixed and variable values from caller-owned &quot;source&quot; matrices, through a row per point and a column per series. Several groups (of one or more correlations) may share the same source matrices, so each value is stored once.
+<p>Only the sums of each group are stored here. The caller computes a group&#39;s sums from its points, for example by 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.fill_group_sums!">
+<code>fill_group_sums!
+</code>
+</a>, and passes them to 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.replace_group!">
+<code>replace_group!
+</code>
+</a> or 
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.mean_correlation_if_group_replaced">
+<code>mean_correlation_if_group_replaced
+</code>
+</a>. A caller whose groups share points can compute the sums of the shared parts once, and add them up per group.
 </p>
 </div>
 </section>
@@ -289,11 +297,7 @@
 <div>
 <p>Incremental Pearson correlations between a fixed and a variable value per point, for each of several series, where the points are partitioned into 
 <code>n_groups
-</code> consecutive groups. A per-point 
-<code>is_active
-</code> mask filters which points contribute. Inactive points are excluded from every sum and from the effective 
-<code>n
-</code> used in the correlation. The sums are kept per group, and the per-series totals add the groups in order, so they don&#39;t depend on the order in which groups were replaced.
+</code> groups. Each group holds the sums of its active points and their number. The per-series totals add the groups in order, so they don&#39;t depend on the order in which groups were replaced.
 </p>
 </div>
 </section>
@@ -321,6 +325,59 @@
 <p>Fill 
 <code>correlation_per_series
 </code> with the current per-series Pearson correlation between the fixed and variable values (over the active points), and return it. Undefined cases (zero variance, or fewer than 2 active points) get 0.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.GroupedCorrelations.fill_group_sums!">
+<a class="docstring-binding" href="#TanayLabUtilities.GroupedCorrelations.fill_group_sums!">
+<code>TanayLabUtilities.GroupedCorrelations.fill_group_sums!
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">fill_group_sums!(;
+    sum_fixed_per_series::AbstractVector{Float64},
+    sum_squared_fixed_per_series::AbstractVector{Float64},
+    sum_variable_per_series::AbstractVector{Float64},
+    sum_squared_variable_per_series::AbstractVector{Float64},
+    sum_product_per_series::AbstractVector{Float64},
+    fixed_per_source_per_series_position::AbstractMatrix{&lt;:Real},
+    variable_per_source_per_series_position::AbstractMatrix{&lt;:Real},
+    is_active_per_source::AbstractVector{Bool},
+    source_index_per_point::AbstractVector{&lt;:Integer},
+    series_position_per_series::AbstractVector{&lt;:Integer},
+)::Int
+</code>
+</pre>
+<p>Fill the sums of a group&#39;s active points for each series, and return the number of its active points. The fixed and variable values and the mask are read from 
+<code>fixed_per_source_per_series_position
+</code>, 
+<code>variable_per_source_per_series_position
+</code> and 
+<code>is_active_per_source
+</code>, which are indexed by a &quot;source&quot; axis (e.g. the cells of a block). 
+<code>source_index_per_point[p]
+</code> gives the source index of the group&#39;s point 
+<code>p
+</code>, and 
+<code>series_position_per_series[s]
+</code> gives the source column of series 
+<code>s
+</code>. The gather happens inside 
+<code>@turbo
+</code>, so 
+<code>is_active_per_source
+</code> can&#39;t be stored in bits (e.g. a 
+<code>BitVector
+</code>). Allocation-free.
 </p>
 </div>
 </section>
@@ -363,38 +420,19 @@
 <pre>
 <code class="language-julia hljs">mean_correlation_if_group_replaced(
     grouped::GroupedSeriesCorrelations,
-    group_index::Integer,
-    fixed_per_source_per_series_position::AbstractMatrix{&lt;:Real},
-    variable_per_source_per_series_position::AbstractMatrix{&lt;:Real},
-    is_active_per_source::AbstractVector{Bool},
-    source_index_per_point::AbstractVector{&lt;:Integer},
-    series_position_per_series::AbstractVector{&lt;:Integer},
+    group_index::Integer;
+    sum_fixed_per_series::AbstractVector{Float64},
+    sum_squared_fixed_per_series::AbstractVector{Float64},
+    sum_variable_per_series::AbstractVector{Float64},
+    sum_squared_variable_per_series::AbstractVector{Float64},
+    sum_product_per_series::AbstractVector{Float64},
+    n_active::Integer,
 )::Float64
 </code>
 </pre>
 <p>The mean per-series correlation that would result if group 
 <code>group_index
-</code>&#39;s variable values and mask were replaced, without committing the change. The group&#39;s fixed values, its new variable values and its new mask are read from 
-<code>fixed_per_source_per_series_position
-</code>, 
-<code>variable_per_source_per_series_position
-</code> and 
-<code>is_active_per_source
-</code>, which are indexed by a &quot;source&quot; axis (e.g. the cells of a block). 
-<code>source_index_per_point[p]
-</code> gives the source index of the group&#39;s point 
-<code>p
-</code>, and 
-<code>series_position_per_series[s]
-</code> gives the source column of series 
-<code>s
-</code>. The fixed values must be the ones the group was filled with. The gather happens inside 
-<code>@turbo
-</code>, so 
-<code>is_active_per_source
-</code> can&#39;t be stored in bits (e.g. a 
-<code>BitVector
-</code>). Allocation-free and side-effect-free, so it is safe to call concurrently on a shared 
+</code>&#39;s sums and number of active points were replaced by the given ones, without committing the change. The fixed values of the group&#39;s active points must be the ones it was filled with. Allocation-free and side-effect-free, so it is safe to call concurrently on a shared 
 <code>grouped
 </code>.
 </p>
@@ -417,22 +455,19 @@
 <pre>
 <code class="language-julia hljs">replace_group!(
     grouped::GroupedSeriesCorrelations,
-    group_index::Integer,
-    fixed_per_source_per_series_position::AbstractMatrix{&lt;:Real},
-    variable_per_source_per_series_position::AbstractMatrix{&lt;:Real},
-    is_active_per_source::AbstractVector{Bool},
-    source_index_per_point::AbstractVector{&lt;:Integer},
-    series_position_per_series::AbstractVector{&lt;:Integer},
+    group_index::Integer;
+    sum_fixed_per_series::AbstractVector{Float64},
+    sum_squared_fixed_per_series::AbstractVector{Float64},
+    sum_variable_per_series::AbstractVector{Float64},
+    sum_squared_variable_per_series::AbstractVector{Float64},
+    sum_product_per_series::AbstractVector{Float64},
+    n_active::Integer,
 )::Nothing
 </code>
 </pre>
-<p>Commit new variable values and a new mask for group 
+<p>Commit new sums and a new number of active points for group 
 <code>group_index
-</code>, updating the group&#39;s sums in place. The values and the mask are read from the source matrices and vector as in 
-<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.mean_correlation_if_group_replaced">
-<code>mean_correlation_if_group_replaced
-</code>
-</a>. The fixed-side sums are adjusted for the points whose activity flipped, so the first call for a group (whose points are all inactive) fills it. Later calls must pass the same fixed values. This doesn&#39;t update the totals: call 
+</code>. This doesn&#39;t update the totals: call 
 <a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.update_totals!">
 <code>update_totals!
 </code>
@@ -494,6 +529,12 @@
 <li>
 <a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.correlation_per_series!">
 <code>TanayLabUtilities.GroupedCorrelations.correlation_per_series!
+</code>
+</a>
+</li>
+<li>
+<a href="grouped_correlations.html#TanayLabUtilities.GroupedCorrelations.fill_group_sums!">
+<code>TanayLabUtilities.GroupedCorrelations.fill_group_sums!
 </code>
 </a>
 </li>

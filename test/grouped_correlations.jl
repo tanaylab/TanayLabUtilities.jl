@@ -12,39 +12,55 @@ nested_test("grouped_correlations") do
         return first_row:(first_row + sizes[group_index] - 1)
     end
 
-    # Query the correlations if the group's variable values and mask were replaced, with the group's own rows of `fixed`
-    # as its fixed source.
-    function what_if(grouped, fixed, sizes, group_index, new_variable, new_is_active = fill(true, sizes[group_index]))
-        group_size = sizes[group_index]
-        return mean_correlation_if_group_replaced(
-            grouped,
-            group_index,
+    # The sums of a group's active points per series, and their number, by `fill_group_sums!`.
+    function group_sums(fixed, variable, is_active, source_index_per_point, series_position_per_series)
+        n_series = length(series_position_per_series)
+        sums = (
+            sum_fixed_per_series = zeros(n_series),
+            sum_squared_fixed_per_series = zeros(n_series),
+            sum_variable_per_series = zeros(n_series),
+            sum_squared_variable_per_series = zeros(n_series),
+            sum_product_per_series = zeros(n_series),
+        )
+        n_active = fill_group_sums!(;
+            sums...,
+            fixed_per_source_per_series_position = fixed,
+            variable_per_source_per_series_position = variable,
+            is_active_per_source = is_active,
+            source_index_per_point,
+            series_position_per_series,
+        )
+        return (; sums..., n_active)
+    end
+
+    # The sums of a group's new variable values and mask, with the group's own rows of `fixed` as its fixed values.
+    function own_rows_sums(fixed, sizes, group_index, new_variable, new_is_active)
+        return group_sums(
             fixed[group_rows(sizes, group_index), :],
             new_variable,
             new_is_active,
-            collect(1:group_size),
+            collect(1:sizes[group_index]),
             collect(1:size(fixed, 2)),
         )
     end
 
-    # Commit the group's variable values and mask, with the group's own rows of `fixed` as its fixed source.
+    # Query the correlations if the group's variable values and mask were replaced, with the group's own rows of `fixed`
+    # as its fixed values.
+    function what_if(grouped, fixed, sizes, group_index, new_variable, new_is_active = fill(true, sizes[group_index]))
+        sums = own_rows_sums(fixed, sizes, group_index, new_variable, new_is_active)
+        return mean_correlation_if_group_replaced(grouped, group_index; sums...)
+    end
+
+    # Commit the group's variable values and mask, with the group's own rows of `fixed` as its fixed values.
     function replace(grouped, fixed, sizes, group_index, new_variable, new_is_active = fill(true, sizes[group_index]))
-        group_size = sizes[group_index]
-        return replace_group!(
-            grouped,
-            group_index,
-            fixed[group_rows(sizes, group_index), :],
-            new_variable,
-            new_is_active,
-            collect(1:group_size),
-            collect(1:size(fixed, 2)),
-        )
+        sums = own_rows_sums(fixed, sizes, group_index, new_variable, new_is_active)
+        return replace_group!(grouped, group_index; sums...)
     end
 
     # Build the correlations of per-point values whose groups are laid out in consecutive rows, filling each group from
     # its own rows.
     function build(fixed, variable, sizes; is_active = fill(true, size(fixed, 1)))
-        grouped = GroupedSeriesCorrelations(sizes, size(fixed, 2))
+        grouped = GroupedSeriesCorrelations(length(sizes), size(fixed, 2))
         for group_index in eachindex(sizes)
             rows = group_rows(sizes, group_index)
             replace(grouped, fixed, sizes, group_index, variable[rows, :], is_active[rows])
@@ -79,8 +95,8 @@ nested_test("grouped_correlations") do
     end
 
     nested_test("the totals of a new correlation are stale until it is filled") do
-        grouped = GroupedSeriesCorrelations([2, 2], 2)
-        @test grouped.is_active_per_point == fill(false, 4)
+        grouped = GroupedSeriesCorrelations(2, 2)
+        @test grouped.n_active_per_group == [0, 0]
         @test_throws "the totals are stale" mean_correlation(grouped)
     end
 
@@ -198,17 +214,7 @@ nested_test("grouped_correlations") do
     nested_test("masks stored in bits are rejected") do
         fixed = Float32[1 2; 3 1; 2 4; 5 1]
         variable = Float32[2 1; 1 3; 4 2; 1 5]
-        grouped = build(fixed, variable, [2, 2])
-        @test_throws "stored in bits" mean_correlation_if_group_replaced(
-            grouped,
-            1,
-            fixed,
-            variable,
-            trues(4),
-            [2, 4],
-            [1, 2],
-        )
-        @test_throws "stored in bits" replace_group!(grouped, 1, fixed, variable, trues(4), [2, 4], [1, 2])
+        @test_throws "stored in bits" group_sums(fixed, variable, trues(4), [2, 4], [1, 2])
     end
 
     nested_test("zero-variance series returns 0") do
@@ -227,30 +233,41 @@ nested_test("grouped_correlations") do
         @test what_if(grouped, zeros(Float32, 4, 0), [2, 2], 1, zeros(Float32, 2, 0), [true, false]) == 0.0
     end
 
-    nested_test("wrong-size indices are rejected") do
+    nested_test("wrong-size sums are rejected") do
         fixed = Float32[1 2; 3 1; 2 4; 5 1]
         variable = Float32[2 1; 1 3; 4 2; 1 5]
         grouped = build(fixed, variable, [2, 2])
-        is_active = fill(true, 4)
-        @test_throws ErrorException mean_correlation_if_group_replaced(
-            grouped,
-            1,
-            fixed,
-            variable,
-            is_active,
-            [1],
-            [1, 2],
+        one_series_sums = group_sums(fixed, variable, fill(true, 4), [1, 2], [1])
+        @test_throws ErrorException mean_correlation_if_group_replaced(grouped, 1; one_series_sums...)
+        @test_throws ErrorException replace_group!(grouped, 1; one_series_sums...)
+        sums = group_sums(fixed, variable, fill(true, 4), [1, 2], [1, 2])
+        @test_throws AssertionError replace_group!(grouped, 3; sums...)
+        @test_throws ErrorException fill_group_sums!(;
+            sum_fixed_per_series = zeros(1),
+            sum_squared_fixed_per_series = zeros(2),
+            sum_variable_per_series = zeros(2),
+            sum_squared_variable_per_series = zeros(2),
+            sum_product_per_series = zeros(2),
+            fixed_per_source_per_series_position = fixed,
+            variable_per_source_per_series_position = variable,
+            is_active_per_source = fill(true, 4),
+            source_index_per_point = [1, 2],
+            series_position_per_series = [1, 2],
         )
-        @test_throws ErrorException mean_correlation_if_group_replaced(
-            grouped,
-            1,
-            fixed,
-            variable,
-            is_active,
-            [1, 2],
-            [1],
-        )
-        @test_throws ErrorException replace_group!(grouped, 1, fixed, variable, is_active, [1, 2, 3], [1, 2])
+    end
+
+    nested_test("the sums of a group's parts add up to its sums") do
+        rng = Random.Xoshiro(1)
+        fixed = randn(rng, Float32, 9, 4)
+        variable = randn(rng, Float32, 9, 4)
+        is_active = rand(rng, Bool, 9)
+        series_position_per_series = [4, 1, 3]
+        whole = group_sums(fixed, variable, is_active, collect(1:9), series_position_per_series)
+        parts = [group_sums(fixed, variable, is_active, rows, series_position_per_series) for rows in ([1:4;], [5:9;])]
+        @test whole.n_active == parts[1].n_active + parts[2].n_active
+        for key in keys(whole)
+            @test isapprox(whole[key], parts[1][key] .+ parts[2][key]; atol = 1e-9)
+        end
     end
 
     nested_test("assert_matrix rejects non-matrix values") do
@@ -281,7 +298,6 @@ nested_test("grouped_correlations") do
         is_active_now = Bool[false, true, true, true]
         expected_mean = reference_mean(fixed[is_active_now, :], replaced_variable[is_active_now, :])
         @test isapprox(mean_correlation(grouped), expected_mean; atol = 1e-5)
-        @test grouped.is_active_per_point == is_active_now
         @test grouped.n_active_per_group == [1, 2]
     end
 
@@ -290,12 +306,11 @@ nested_test("grouped_correlations") do
         variable = Float32[2 1; 1 3; 4 2; 1 5]
         grouped = build(fixed, variable, [2, 2])
         baseline = mean_correlation(grouped)
-        baseline_mask = copy(grouped.is_active_per_point)
         new_variable = Float32[5 5; 1 2]
         new_mask = Bool[false, true]
         score_what_if = what_if(grouped, fixed, [2, 2], 1, new_variable, new_mask)
         @test mean_correlation(grouped) == baseline
-        @test grouped.is_active_per_point == baseline_mask
+        @test grouped.n_active_per_group == [2, 2]
         replace(grouped, fixed, [2, 2], 1, new_variable, new_mask)
         update_totals!(grouped)
         @test isapprox(mean_correlation(grouped), score_what_if; atol = 1e-7)
@@ -346,32 +361,17 @@ nested_test("grouped_correlations") do
         compact_what_if = what_if(compact, fixed, [2, 2], 1, compact_new)
 
         wide = build(fixed, variable, [2, 2])
-        wide_what_if = mean_correlation_if_group_replaced(
-            wide,
-            1,
-            wide_fixed,
-            wide_variable,
-            wide_is_active,
-            source_index_per_point,
-            series_position_per_series,
-        )
+        wide_sums =
+            group_sums(wide_fixed, wide_variable, wide_is_active, source_index_per_point, series_position_per_series)
+        wide_what_if = mean_correlation_if_group_replaced(wide, 1; wide_sums...)
         @test isapprox(wide_what_if, compact_what_if; atol = 1e-7)
         @test mean_correlation(wide) == mean_correlation(compact)
 
         replace(compact, fixed, [2, 2], 1, compact_new)
-        replace_group!(
-            wide,
-            1,
-            wide_fixed,
-            wide_variable,
-            wide_is_active,
-            source_index_per_point,
-            series_position_per_series,
-        )
+        replace_group!(wide, 1; wide_sums...)
         update_totals!(compact)
         update_totals!(wide)
         @test isapprox(mean_correlation(wide), mean_correlation(compact); atol = 1e-7)
-        @test wide.is_active_per_point == compact.is_active_per_point
         @test wide.n_active_per_group == compact.n_active_per_group
     end
 end
