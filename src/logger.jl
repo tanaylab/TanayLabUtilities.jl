@@ -15,6 +15,8 @@ using Distributed
 using ExprTools
 using Logging
 
+import ..FlameTime.flame_timed_call
+
 """
     setup_logger(
         io::IO = stderr;
@@ -125,7 +127,7 @@ function do_logged(debug_group, _source_, _module_, definition)
     full_name = "$(function_module).$(function_name)"
 
     has_result = get(inner_definition, :rtype, :Any) != :Nothing
-    arg_names = AbstractString[parse_arg(arg) for arg in get(outer_definition, :args, [])]
+    arg_names = AbstractString[string(argument_name(arg)) for arg in get(outer_definition, :args, [])]
     inner_definition[:name] = Symbol(function_name, :_logged)
     function_name = string(function_name)
     outer_definition[:body] = Expr(
@@ -140,15 +142,15 @@ function do_logged(debug_group, _source_, _module_, definition)
         arg_names,
         has_result,
         inner_definition[:name],
-        pass_args(get(outer_definition, :args, []); is_named = false)...,
-        pass_args(get(outer_definition, :kwargs, []); is_named = true)...,
+        pass_args_tuple(get(outer_definition, :args, [])),
+        pass_kwargs_tuple(get(outer_definition, :kwargs, [])),
     )
 
     return esc(
         wrapped_definition(
             prefix_statements,
-            ExprTools.combinedef(inner_definition),
-            ExprTools.combinedef(outer_definition),
+            nospecializeinfer_definition(inner_definition),
+            unspecialized_definition(outer_definition),
         ),
     )
 end
@@ -156,7 +158,8 @@ end
 # A wrapping macro (`@logged`, `@documented`, or DataAxesFormats' `@computation`) defines the given function as an inner
 # function, under a new name, and an outer function which calls it. It returns the statements before the inner function
 # (from other wrapping macros), the inner function, and then the outer function, marked by `Core.@__doc__` so that a
-# docstring documents it. Another wrapping macro around it wraps the marked definition, and keeps the rest.
+# docstring documents it. Another wrapping macro around it wraps the marked definition, and keeps the rest. Both
+# functions are `@nospecializeinfer`, so a `@nospecialize` parameter of the given function stays unspecialized.
 
 # The statements before the marked definition, and the definition itself, of the (expanded) result of a wrapping macro.
 # Any other definition is given as is.
@@ -183,16 +186,66 @@ function wrapped_definition(prefix_statements::AbstractVector, inner_definition:
     )
 end
 
-function parse_arg(arg::Symbol)::AbstractString
-    return split(string(arg), "::"; limit = 2)[1]
+# The name of a declared argument (e.g., `x` of `x::Int = 1`, or of `@nospecialize(x::Int)`). A wrapped function has no
+# anonymous arguments (e.g., `::Int`), since its wrapper passes each argument by name.
+function argument_name(arg::Any)::Symbol
+    if arg isa Symbol
+        return arg
+    end
+    @assert arg isa Expr
+    if is_nospecialize_parameter(arg)
+        return argument_name(arg.args[end])
+    end
+    @assert arg.head in (:kw, :(=), :..., :(::))
+    @assert arg.head != :(::) || length(arg.args) == 2
+    return argument_name(arg.args[1])
 end
 
-function parse_arg(arg::Expr)::AbstractString
-    return parse_arg(arg.args[1])
+# Whether a parameter of a function definition is marked by `@nospecialize`, before or after its macro is expanded.
+function is_nospecialize_parameter(parameter::Any)::Bool
+    return parameter isa Expr && (
+        (parameter.head == :meta && parameter.args[1] == :nospecialize) ||
+        (parameter.head == :macrocall && endswith(string(parameter.args[1]), "@nospecialize"))
+    )
 end
 
-# Call the `inner_function` of a `@logged` function with the `args` and `kwargs`, and log the call and its result.
-function logged_call(  # FLAKY TESTED
+# A parameter of a function definition, which the function isn't specialized on. An expanded `@nospecialize` of a
+# parameter with a default value is inside its `:kw`.
+function nospecialize_parameter(parameter::Any)::Any
+    if is_nospecialize_parameter(parameter) ||
+       (parameter isa Expr && parameter.head == :kw && is_nospecialize_parameter(parameter.args[1]))
+        return parameter
+    else
+        return Expr(:macrocall, GlobalRef(Base, Symbol("@nospecialize")), nothing, parameter)
+    end
+end
+
+# The definition of a function which is compiled once for all the types of its parameters. This fits a function which
+# only passes its parameters on, such as the outer function of a wrapping macro.
+function unspecialized_definition(definition::Dict{Symbol, Any})::Expr
+    definition = copy(definition)
+    for key in (:args, :kwargs)
+        if haskey(definition, key)
+            definition[key] = Any[nospecialize_parameter(parameter) for parameter in definition[key]]
+        end
+    end
+    return nospecializeinfer_definition(definition)
+end
+
+# The definition of a function which isn't specialized on its `@nospecialize` parameters, even when inferring the types
+# of its calls.
+function nospecializeinfer_definition(definition::Dict{Symbol, Any})::Expr
+    body = definition[:body]
+    if !(body isa Expr && body.head == :block)
+        definition = copy(definition)
+        definition[:body] = Expr(:block, body)  # E.g., the call which a wrapping macro makes the body.
+    end
+    return Expr(:macrocall, GlobalRef(Base, Symbol("@nospecializeinfer")), nothing, ExprTools.combinedef(definition))
+end
+
+# Call the `inner_function` of a `@logged` function with the `args` and `kwargs`, and log the call and its result. This
+# is compiled once for all the `@logged` functions and all their argument types.
+Base.@nospecializeinfer function logged_call(  # FLAKY TESTED
     _group::Maybe{Symbol},
     _module::Module,
     _file::AbstractString,
@@ -201,20 +254,18 @@ function logged_call(  # FLAKY TESTED
     full_name::AbstractString,
     arg_names::AbstractVector{<:AbstractString},
     has_result::Bool,
-    inner_function::Function,
-    args...;
-    kwargs...,
+    @nospecialize(inner_function::Function),
+    @nospecialize(args::Tuple),
+    @nospecialize(kwargs::NamedTuple),
 )
     @debug "$(full_name) {" _module = _module _file = _file _line = _line _group = _group
     for (arg_name, arg_value) in zip(arg_names, args)
         @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
     end
-    for (arg_name, arg_value) in kwargs
+    for (arg_name, arg_value) in pairs(kwargs)
         @debug "- $(arg_name): $(brief(arg_value))" _module = _module _file = _file _line = _line _group = _group
     end
-    result = flame_timed(function_name) do
-        return inner_function(args...; kwargs...)
-    end
+    result = flame_timed_call(function_name, inner_function, args, kwargs)
     if has_result
         @debug "$(full_name) return: $(brief(result)) }" _module = _module _file = _file _line = _line _group = _group
     else
@@ -271,17 +322,36 @@ function pass_args(args; is_named::Bool)::Vector{Union{Expr, Symbol}}
     return Union{Expr, Symbol}[pass_arg(arg; is_named) for arg in args]
 end
 
-function pass_arg(arg::Symbol; is_named::Bool)::Union{Expr, Symbol}
-    arg = Symbol(parse_arg(arg))
-    if is_named
-        return Expr(:kw, arg, arg)
+function pass_arg(arg::Any; is_named::Bool)::Union{Expr, Symbol}
+    name = argument_name(arg)
+    if is_splat_parameter(arg)
+        return Expr(:..., name)
+    elseif is_named
+        return Expr(:kw, name, name)
     else
-        return arg
+        return name
     end
 end
 
-function pass_arg(arg::Expr; is_named::Bool)::Union{Expr, Symbol}
-    return pass_arg(arg.args[1]; is_named)
+# Whether a parameter of a function definition collects the rest of the arguments (e.g., `args...`).
+function is_splat_parameter(arg::Any)::Bool
+    if !(arg isa Expr)
+        return false
+    elseif is_nospecialize_parameter(arg)
+        return is_splat_parameter(arg.args[end])
+    else
+        return arg.head == :...
+    end
+end
+
+# An expression of the tuple of the values of the positional `args` of a function definition.
+function pass_args_tuple(args)::Expr
+    return Expr(:tuple, pass_args(args; is_named = false)...)
+end
+
+# An expression of the named tuple of the values of the keyword `kwargs` of a function definition.
+function pass_kwargs_tuple(kwargs)::Expr
+    return Expr(:tuple, Expr(:parameters, pass_args(kwargs; is_named = true)...))
 end
 
 end  # module

@@ -1181,6 +1181,7 @@ function new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
     if seed !== nothing
         return seed
     elseif rng === nothing || is_global_rng(rng)
+        # The caller asked for the global generator. A copy of it is sampled, so it doesn't change.
         return rand(copy(default_rng()), Int64)  # NOFLOSS
     else
         return rand(rng, Int64)
@@ -1222,6 +1223,7 @@ second_draw = with_global_rng(() -> rand(), MersenneTwister(1))
 ```
 """
 function with_global_rng(action::Function, rng::AbstractRNG)::Any
+    # This function sets the global generator for the `action`, and restores it after.
     global_rng = default_rng()  # NOFLOSS
     global_rng_state = copy(global_rng)
     try

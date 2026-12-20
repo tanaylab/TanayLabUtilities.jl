@@ -1,7 +1,11 @@
-# The names a `@barrier` expansion passes to its function, in order.
-function barrier_parameters(expansion::Expr)::Vector{Symbol}
+# The parameters of the function of a `@barrier` expansion, in order. A `@nospecialize` parameter is given as its
+# `name::Type`.
+function barrier_parameters(expansion::Expr)::Vector{Any}
     if expansion.head == :function
-        return Symbol[parameter for parameter in expansion.args[1].args[2:end]]
+        return Any[
+            parameter isa Expr && parameter.head == :meta ? parameter.args[2] : parameter for
+            parameter in expansion.args[1].args[2:end]
+        ]
     end
     for argument in expansion.args
         if argument isa Expr
@@ -11,7 +15,7 @@ function barrier_parameters(expansion::Expr)::Vector{Symbol}
             end
         end
     end
-    return Symbol[]
+    return Any[]
 end
 
 nested_test("barriers") do
@@ -206,6 +210,37 @@ nested_test("barriers") do
             inner = 5
         end
         @test !@isdefined(inner)
+    end
+
+    nested_test("unspecialized") do
+        nested_test("value") do
+            numbers = [1.0, 2.0]
+            scale = 2.0
+            total = @barrier numbers::AbstractVector{Float64} begin
+                sum(numbers) * scale
+            end
+            @test total == 6.0
+        end
+
+        nested_test("parameters") do
+            expansion = @macroexpand @barrier (numbers::AbstractVector, factor::Real) begin
+                sum(numbers) * factor * scale
+            end
+            @test barrier_parameters(expansion) == [:(factor::Real), :(numbers::AbstractVector), :scale]
+            @test contains(string(expansion), "nospecializeinfer")
+        end
+
+        nested_test("!typed") do
+            @test_throws "@barrier unspecialized variable is not name::Type: items" @macroexpand @barrier items begin
+                sum(items)
+            end
+        end
+
+        nested_test("!passed") do
+            @test_throws "@barrier unspecialized variable is not passed: other" @macroexpand @barrier other::Any begin
+                sum(numbers)
+            end
+        end
     end
 
     nested_test("!return") do

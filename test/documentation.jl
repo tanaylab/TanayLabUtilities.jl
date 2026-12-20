@@ -6,6 +6,10 @@ end
     return z
 end
 
+@documented function documented_unspecialized(@nospecialize(x::Real = 1); @nospecialize(y::Real = 2))::Real
+    return x + y
+end
+
 # The `percent` argument has the name of a global function, which its default mustn't be evaluated with.
 @documented function documented_shadowing(;
     percent::Bool = true,
@@ -17,6 +21,11 @@ end
 nested_test("documentation") do
     @test documented_untyped(1) == 2
     @test function_default(documented_untyped, :y) == 1
+
+    # A `@nospecialize` argument still has its default stashed.
+    @test documented_unspecialized() == 3
+    @test function_default(documented_unspecialized, :x) == 1
+    @test function_default(documented_unspecialized, :y) == 2
 
     # A default which refers to other arguments isn't stashed, but still applies when the function is called.
     @test documented_dependent(1) == 2

@@ -17,7 +17,11 @@ nested_test("flame_time") do
                     end
                     return nothing
                 end
+                @logged function logged_step()::Nothing
+                    return nothing
+                end
                 flame_timed("program") do
+                    logged_step()
                     parallel_loop_wo_rng(1:8; name = "outer", nesting = true) do outer_index
                         flame_timed("step") do
                             if outer_index == 1
@@ -42,6 +46,7 @@ nested_test("flame_time") do
             command = `$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=4 --eval $(script)`
             run(addenv(command, "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path))
             @test any(line -> split(line)[2] == "nested", eachline(measurements_path))
+            @test any(line -> endswith(split(line)[1], "logged_step"), eachline(measurements_path))
             # A threaded loop counts its iterations as negative, even with a `UInt64` length.
             @test any(line -> endswith(split(line)[1], "wide") && split(line)[4] == "-8", eachline(measurements_path))
             for reversed in (false, true)

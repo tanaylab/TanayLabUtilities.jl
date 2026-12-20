@@ -290,6 +290,26 @@ function flame_timed(body::Function, name::AbstractString; iterations::Integer =
     end
 end
 
+# Call `callee(args...; kwargs...)` as the body of a `flame_timed` with the `name`. This is compiled once for all
+# callees and argument types, where a closure would be compiled for each.
+Base.@nospecializeinfer function flame_timed_call(
+    name::AbstractString,
+    @nospecialize(callee::Function),
+    @nospecialize(args::Tuple),
+    @nospecialize(kwargs::NamedTuple),
+)::Any
+    if FLAME_MEASUREMENTS_DICT === nothing
+        return callee(args...; kwargs...)
+    end
+
+    start_state = enter_flame_timed(name, 0)
+    try
+        return callee(args...; kwargs...)
+    finally
+        exit_flame_timed(start_state)
+    end
+end
+
 # What `enter_flame_timed` measured at the start of a `flame_timed` call, for `exit_flame_timed`.
 struct FlameTimedState
     name::String

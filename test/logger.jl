@@ -2,6 +2,10 @@
     return x + y
 end
 
+@logged function logged_count(first::Int, rest::Int...)::Int
+    return first + length(rest)
+end
+
 """
 A logged and documented sum.
 """
@@ -12,6 +16,7 @@ end
 nested_test("logger") do
     nested_test("logged") do
         @test logged_sum(1; y = 2) == 3
+        @test logged_count(1, 2, 3) == 3
     end
 
     # Each wrapping macro defines its inner function at module level, and the docstring documents the outer one.

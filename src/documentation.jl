@@ -14,8 +14,12 @@ using ExprTools
 
 using ..Brief
 
+import ..Logger.argument_name
+import ..Logger.is_nospecialize_parameter
+import ..Logger.nospecializeinfer_definition
 import ..Logger.pass_args
 import ..Logger.split_wrapped_definition
+import ..Logger.unspecialized_definition
 import ..Logger.wrapped_definition
 
 struct FunctionMetadata
@@ -124,8 +128,8 @@ macro documented(definition)
     return esc(
         wrapped_definition(
             prefix_statements,
-            ExprTools.combinedef(inner_definition),
-            ExprTools.combinedef(outer_definition),
+            nospecializeinfer_definition(inner_definition),
+            unspecialized_definition(outer_definition),
         ),
     )
 end
@@ -140,18 +144,6 @@ function collect_defaults(function_module::Module, inner_definition)::Dict{Symbo
     return defaults
 end
 
-# The name of a declared argument (e.g., `x` of `x::Int = 1`). A `@documented` function has no anonymous arguments
-# (e.g., `::Int`), since its wrapper passes each argument by name.
-function argument_name(arg::Any)::Symbol
-    if arg isa Symbol
-        return arg
-    end
-    @assert arg isa Expr
-    @assert arg.head in (:kw, :..., :(::))
-    @assert arg.head != :(::) || length(arg.args) == 2
-    return argument_name(arg.args[1])
-end
-
 function collect_arg_default(::Module, ::Dict{Symbol, Any}, ::Symbol, ::AbstractSet{Symbol})::Nothing
     return nothing
 end
@@ -162,7 +154,9 @@ function collect_arg_default(
     arg::Expr,
     argument_names::AbstractSet{Symbol},
 )::Nothing
-    if arg.head == :kw
+    if is_nospecialize_parameter(arg)
+        collect_arg_default(function_module, defaults, arg.args[end], argument_names)
+    elseif arg.head in (:kw, :(=))
         @assert length(arg.args) == 2
         name = argument_name(arg)
         value = arg.args[2]

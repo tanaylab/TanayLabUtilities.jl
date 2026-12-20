@@ -312,6 +312,24 @@ end
 </code> parameter.
 </p>
 <pre>
+<code class="language-julia hljs">@barrier (name::Type, ...) begin
+    ...
+end
+</code>
+</pre>
+<p>The variables listed before the block are passed as 
+<code>@nospecialize
+</code> parameters of the given types, and the function is 
+<code>@nospecializeinfer
+</code>. The function is compiled once for all the types of these variables, rather than once for each. Code in the block calls functions on them as if they had the given types. This is for the variables of a type that no code computes with directly (see 
+<a href="types.html#TanayLabUtilities.Types.is_unspecialized_type">
+<code>is_unspecialized_type
+</code>
+</a>), such as a 
+<code>Daf
+</code> data set. A single variable may be listed without the parentheses. Each listed variable must be one that the block reads and doesn&#39;t assign.
+</p>
+<pre>
 <code class="language-julia hljs">function sum_of_numbers(source::Dict{String, Any})::Float64
     numbers = source[&quot;numbers&quot;]  # Its type is only known at run time.
     return @barrier begin
