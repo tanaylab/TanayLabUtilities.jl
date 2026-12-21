@@ -44,7 +44,13 @@ nested_test("flame_time") do
                 end
                 """
             command = `$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=4 --eval $(script)`
-            run(addenv(command, "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path))
+            run(
+                addenv(
+                    command,
+                    "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path,
+                    "METACELLS_TRACE_COMPILE" => nothing,
+                ),
+            )
             @test any(line -> split(line)[2] == "nested", eachline(measurements_path))
             @test any(line -> endswith(split(line)[1], "logged_step"), eachline(measurements_path))
             # A threaded loop counts its iterations as negative, even with a `UInt64` length.
@@ -86,7 +92,13 @@ nested_test("flame_time") do
                 end
                 """
             command = `$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=4 --eval $(script)`
-            run(addenv(command, "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path))
+            run(
+                addenv(
+                    command,
+                    "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path,
+                    "METACELLS_TRACE_COMPILE" => nothing,
+                ),
+            )
             fields_per_line = [split(line) for line in eachline(measurements_path)]
             for suffix in (";program;program.loop", ";program;program.loop;step", ";program;program.loop;logged_step")
                 suffix_fields_per_line =

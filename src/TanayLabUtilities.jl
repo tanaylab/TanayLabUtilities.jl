@@ -124,6 +124,9 @@ include("bits_loops.jl")
 include("strip_major_matrices.jl")
 @reexport using .StripMajorMatrices
 
+include("compile_reports.jl")
+@reexport using .CompileReports
+
 include("workloads.jl")
 
 end  # module

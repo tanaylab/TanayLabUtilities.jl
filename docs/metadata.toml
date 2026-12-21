@@ -35,6 +35,7 @@ pages = [
     "memory_mappings.md",
     "bits_loops.md",
     "strip_major_matrices.md",
+    "compile_reports.md",
 ]
 
 # Stack Overflow refuses automated requests, so the link check always fails for it.
