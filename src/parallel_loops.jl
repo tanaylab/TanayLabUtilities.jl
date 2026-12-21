@@ -816,16 +816,14 @@ function parallel_loop_wo_rng(
     end
 
     base_private_storage = task_local_storage()
-    flame_stack_names = FlameTime.get_flame_stack(base_private_storage)
+    base_flame_stack = FlameTime.get_flame_stack(base_private_storage)
     name_string = String(name)
-    loop_name, base_flame_stack = if flame_stack_names === nothing
+    loop_name, base_flame_path_id = if base_flame_stack === nothing
         (startswith(name_string, ".") ? name_string[2:end] : name_string, nothing)
+    elseif startswith(name_string, ".")
+        (FlameTime.flame_name_of(base_flame_stack[end]) * name_string, base_flame_stack[end])
     else
-        @assert !startswith(name_string, ".") || length(flame_stack_names) > 0
-        (
-            startswith(name_string, ".") ? flame_stack_names[end] * name_string : name_string,
-            join(flame_stack_names, ";"),
-        )
+        (name_string, base_flame_stack[end])
     end
 
     caller_rng_state = global_rng_state()
@@ -966,14 +964,14 @@ function parallel_loop_wo_rng(
                     index_private_storage[:is_in_parallel_loop] = true
                     index_private_storage[:is_nesting_loop] = nesting
                     # The task keeps its flame stack between positions, since `flame_timed` pops what it pushes.
-                    if base_flame_stack !== nothing
+                    if base_flame_path_id !== nothing
                         index_flame_stack = get(index_private_storage, :flame_stack, nothing)
                         if !(
-                            index_flame_stack isa Vector{String} &&
+                            index_flame_stack isa Vector{Int} &&
                             length(index_flame_stack) == 1 &&
-                            index_flame_stack[1] === base_flame_stack
+                            index_flame_stack[1] == base_flame_path_id
                         )
-                            index_private_storage[:flame_stack] = String[base_flame_stack]
+                            index_private_storage[:flame_stack] = Int[base_flame_path_id]
                         end
                     end
 
@@ -993,8 +991,8 @@ function parallel_loop_wo_rng(
                     @inline function caller_iteration_body(position::Integer)::Nothing
                         saved_flame_stack = get(base_private_storage, :flame_stack, nothing)
                         try
-                            if base_flame_stack !== nothing
-                                base_private_storage[:flame_stack] = String[base_flame_stack]
+                            if base_flame_path_id !== nothing
+                                base_private_storage[:flame_stack] = Int[base_flame_path_id]
                             end
                             with_worker_ids(base_private_storage, owner_per_worker_id) do
                                 flame_timed(loop_name) do

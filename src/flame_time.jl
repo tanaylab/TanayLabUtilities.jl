@@ -75,31 +75,57 @@ end
 # `:parallel` measurement is taken inside an iteration of a parallel loop. A `:nested` measurement is the whole of a
 # parallel loop that runs inside an iteration of another parallel loop, taken by its caller.
 FLAME_MEASUREMENTS_FILE::Maybe{AbstractString} = nothing
-FLAME_MEASUREMENTS_DICT::Maybe{Dict{Tuple{AbstractString, Symbol}, Union{SerialMeasurement, ParallelMeasurement}}} =
-    nothing
+IS_FLAME_TIMING::Bool = false
+
+# A flame stack is a vector of path ids. The path of each id is the names of its stack, joined by `;`. Id 1 is the
+# program's path. The table only grows, under `FLAME_PATHS_LOCK`.
+const FLAME_PATH_PER_ID = String[]
+const FLAME_NAME_PER_ID = String[]
+const FLAME_ID_PER_CHILD = Dict{Tuple{Int, String}, Int}()
+const FLAME_PATHS_LOCK = SpinLock()
+
+# Per thread: the ids of the paths this thread has seen, and the measurements this thread has taken. A thread updates
+# them without yielding, so no other task touches them meanwhile. The parallel measurements are keyed by the path id
+# and by whether they are the whole of a nested loop.
+const FLAME_ID_PER_CHILD_PER_THREAD = Dict{Tuple{Int, String}, Int}[]
+const SERIAL_MEASUREMENT_PER_ID_PER_THREAD = Dict{Int, SerialMeasurement}[]
+const PARALLEL_MEASUREMENT_PER_ID_PER_THREAD = Dict{Tuple{Int, Bool}, ParallelMeasurement}[]
 
 # How each kind is written in the measurements file. The serial and parallel kinds are written as the Booleans `false`
 # and `true`, so a file without nested measurements is just a file of Booleans.
 const TEXT_PER_KIND = Dict(:serial => "false", :parallel => "true", :nested => "nested")
 const KIND_PER_TEXT = Dict(text => kind for (kind, text) in TEXT_PER_KIND)
 FLAME_PREFIX::String = "Main"
-const FLAME_MEASUREMENTS_LOCK = SpinLock()
 
 function __init__()::Nothing
     path = get(ENV, "TLU_FLAME_MEASUREMENTS_FILE", nothing)
-    global FLAME_MEASUREMENTS_DICT
+    global IS_FLAME_TIMING
     global FLAME_MEASUREMENTS_FILE
     global FLAME_PREFIX
     if path === nothing
-        FLAME_MEASUREMENTS_DICT = nothing
+        IS_FLAME_TIMING = false
     else
-        FLAME_MEASUREMENTS_DICT = Dict{Tuple{AbstractString, Symbol}, Union{SerialMeasurement, ParallelMeasurement}}()
+        IS_FLAME_TIMING = true
         FLAME_MEASUREMENTS_FILE = path
         source_path = Base.source_path()
         if source_path === nothing
             FLAME_PREFIX = "Main"  # UNTESTED
         else
             FLAME_PREFIX = Base.basename(source_path)
+        end
+        empty!(FLAME_PATH_PER_ID)
+        empty!(FLAME_NAME_PER_ID)
+        empty!(FLAME_ID_PER_CHILD)
+        push!(FLAME_PATH_PER_ID, FLAME_PREFIX)
+        push!(FLAME_NAME_PER_ID, FLAME_PREFIX)
+        n_threads = Threads.maxthreadid()
+        empty!(FLAME_ID_PER_CHILD_PER_THREAD)
+        empty!(SERIAL_MEASUREMENT_PER_ID_PER_THREAD)
+        empty!(PARALLEL_MEASUREMENT_PER_ID_PER_THREAD)
+        for _ in 1:n_threads
+            push!(FLAME_ID_PER_CHILD_PER_THREAD, Dict{Tuple{Int, String}, Int}())
+            push!(SERIAL_MEASUREMENT_PER_ID_PER_THREAD, Dict{Int, SerialMeasurement}())
+            push!(PARALLEL_MEASUREMENT_PER_ID_PER_THREAD, Dict{Tuple{Int, Bool}, ParallelMeasurement}())
         end
         @info "Will append flameview measurements into: $(path) under: $(FLAME_PREFIX)" _group = :tlu_env
         atexit(__end__)
@@ -108,10 +134,29 @@ function __init__()::Nothing
 end
 
 function __end__()::Nothing
-    measurements_dict = FLAME_MEASUREMENTS_DICT
     measurements_file = FLAME_MEASUREMENTS_FILE
-    @assert measurements_dict !== nothing
     @assert measurements_file !== nothing
+    measurements_dict = Dict{Tuple{String, Symbol}, Union{SerialMeasurement, ParallelMeasurement}}()
+    for serial_measurement_per_id in SERIAL_MEASUREMENT_PER_ID_PER_THREAD
+        mergewith!(
+            combine_measurements,
+            measurements_dict,
+            Dict(
+                (FLAME_PATH_PER_ID[path_id], :serial) => measurement for
+                (path_id, measurement) in serial_measurement_per_id
+            ),
+        )
+    end
+    for parallel_measurement_per_id in PARALLEL_MEASUREMENT_PER_ID_PER_THREAD
+        mergewith!(
+            combine_measurements,
+            measurements_dict,
+            Dict(
+                (FLAME_PATH_PER_ID[path_id], is_nested ? :nested : :parallel) => measurement for
+                ((path_id, is_nested), measurement) in parallel_measurement_per_id
+            ),
+        )
+    end
     open(measurements_file, "a") do file
         for ((stack, kind), measurement) in measurements_dict
             print(file, "$(stack) $(TEXT_PER_KIND[kind])")
@@ -142,17 +187,61 @@ function __end__()::Nothing
     return nothing
 end
 
-# The flame stack of the task whose `private_storage` is given, or `nothing` if flame timing is off.
-@inline function get_flame_stack(private_storage::AbstractDict)::Maybe{Vector{String}}  # UNTESTED
-    if FLAME_MEASUREMENTS_DICT === nothing
+# The flame stack (of path ids) of the task whose `private_storage` is given, or `nothing` if flame timing is off.
+@inline function get_flame_stack(private_storage::AbstractDict)::Maybe{Vector{Int}}  # UNTESTED
+    if !IS_FLAME_TIMING
         return nothing
     else
-        flame_stack = get(private_storage, :flame_stack, nothing)::Maybe{Vector{String}}
+        flame_stack = get(private_storage, :flame_stack, nothing)::Maybe{Vector{Int}}
         if flame_stack === nothing
-            flame_stack = String[FLAME_PREFIX]
+            flame_stack = Int[1]
             private_storage[:flame_stack] = flame_stack
         end
         return flame_stack
+    end
+end
+
+# The id of the path of the `name` called in the path of the `parent_id`. A `name` that starts with `.` is appended to
+# the parent's name.
+function child_path_id(parent_id::Int, name::String)::Int
+    key = (parent_id, name)
+    path_id = get(FLAME_ID_PER_CHILD_PER_THREAD[Threads.threadid()], key, 0)
+    if path_id == 0
+        lock(FLAME_PATHS_LOCK)
+        try
+            path_id = get(FLAME_ID_PER_CHILD, key, 0)
+            if path_id == 0
+                flame_name = startswith(name, ".") ? FLAME_NAME_PER_ID[parent_id] * name : name
+                push!(FLAME_PATH_PER_ID, FLAME_PATH_PER_ID[parent_id] * ";" * flame_name)
+                push!(FLAME_NAME_PER_ID, flame_name)
+                path_id = length(FLAME_PATH_PER_ID)
+                FLAME_ID_PER_CHILD[key] = path_id
+            end
+        finally
+            unlock(FLAME_PATHS_LOCK)
+        end
+        FLAME_ID_PER_CHILD_PER_THREAD[Threads.threadid()][key] = path_id
+    end
+    return path_id
+end
+
+# The name of the last step of the path of the `path_id`.
+function flame_name_of(path_id::Int)::String
+    lock(FLAME_PATHS_LOCK)
+    try
+        return FLAME_NAME_PER_ID[path_id]
+    finally
+        unlock(FLAME_PATHS_LOCK)
+    end
+end
+
+# The path of the `path_id`.
+function flame_path_of(path_id::Int)::String
+    lock(FLAME_PATHS_LOCK)
+    try
+        return FLAME_PATH_PER_ID[path_id]
+    finally
+        unlock(FLAME_PATHS_LOCK)
     end
 end
 
@@ -278,15 +367,25 @@ If `TLU_FLAME_MEASUREMENTS_FILE` was not specified, this just invokes the `body`
     measured, or for wrapping calls to expensive standard library functions of interest.
 """
 function flame_timed(body::Function, name::AbstractString; iterations::Integer = 0)::Any
-    if FLAME_MEASUREMENTS_DICT === nothing
+    if !IS_FLAME_TIMING
         return body()
     end
 
-    start_state = enter_flame_timed(name, iterations)
-    try
-        return body()
-    finally
-        exit_flame_timed(start_state)
+    private_storage = task_local_storage()
+    if get(private_storage, :is_in_parallel_loop, false)
+        parallel_state = enter_parallel_flame_timed(private_storage, name, iterations)
+        try
+            return body()
+        finally
+            exit_parallel_flame_timed(private_storage, parallel_state)
+        end
+    else
+        serial_state = enter_serial_flame_timed(private_storage, name, iterations)
+        try
+            return body()
+        finally
+            exit_serial_flame_timed(private_storage, serial_state)
+        end
     end
 end
 
@@ -298,127 +397,147 @@ Base.@nospecializeinfer function flame_timed_call(
     @nospecialize(args::Tuple),
     @nospecialize(kwargs::NamedTuple),
 )::Any
-    if FLAME_MEASUREMENTS_DICT === nothing
+    if !IS_FLAME_TIMING
         return callee(args...; kwargs...)
     end
 
-    start_state = enter_flame_timed(name, 0)
-    try
-        return callee(args...; kwargs...)
-    finally
-        exit_flame_timed(start_state)
-    end
-end
-
-# What `enter_flame_timed` measured at the start of a `flame_timed` call, for `exit_flame_timed`.
-struct FlameTimedState
-    name::String
-    iterations::Int64
-    is_in_parallel::Bool
-    flame_stack::Vector{String}
-    flame_path::String
-    kind::Symbol
-    start_elapsed_ns::UInt64
-    start_gc_num::Maybe{Base.GC_Num}
-    start_rusage::Maybe{RUsage}
-end
-
-# The start of a measured `flame_timed` call. It is compiled once, not for each `body` of `flame_timed`.
-@noinline function enter_flame_timed(name::AbstractString, iterations::Integer)::FlameTimedState
-    start_private_storage = task_local_storage()
-    start_is_in_parallel = get(start_private_storage, :is_in_parallel_loop, false)
-    start_flame_stack = get_flame_stack(start_private_storage)
-    @assert start_flame_stack !== nothing
-
-    flame_name = String(name)
-    if startswith(flame_name, ".")
-        @assert length(start_flame_stack) > 0  # UNTESTED
-        flame_name = start_flame_stack[end] * flame_name  # UNTESTED
-    end
-
-    start_elapsed_ns = time_ns()
-    start_gc_num = start_is_in_parallel ? nothing : Base.gc_num()
-    start_rusage = start_is_in_parallel ? nothing : get_rusage()
-
-    # A negative count of iterations marks a whole parallel loop. Inside another parallel loop, it is a nested loop.
-    kind = if !start_is_in_parallel
-        :serial
-    elseif iterations < 0
-        :nested
+    private_storage = task_local_storage()
+    if get(private_storage, :is_in_parallel_loop, false)
+        parallel_state = enter_parallel_flame_timed(private_storage, name, 0)
+        try
+            return callee(args...; kwargs...)
+        finally
+            exit_parallel_flame_timed(private_storage, parallel_state)
+        end
     else
-        :parallel
+        serial_state = enter_serial_flame_timed(private_storage, name, 0)
+        try
+            return callee(args...; kwargs...)
+        finally
+            exit_serial_flame_timed(private_storage, serial_state)
+        end
     end
-    push!(start_flame_stack, flame_name)
-    flame_path = join(start_flame_stack, ";")
-
-    return FlameTimedState(
-        flame_name,
-        iterations,
-        start_is_in_parallel,
-        start_flame_stack,
-        flame_path,
-        kind,
-        start_elapsed_ns,
-        start_gc_num,
-        start_rusage,
-    )
 end
 
-# The end of a measured `flame_timed` call. It is compiled once, not for each `body` of `flame_timed`.
-@noinline function exit_flame_timed(start_state::FlameTimedState)::Nothing
+# What `enter_parallel_flame_timed` measured at the start of a `flame_timed` call inside a parallel loop. It holds no
+# references, so it isn't allocated.
+struct ParallelFlameTimedState
+    path_id::Int
+    iterations::Int64
+    start_elapsed_ns::UInt64
+end
+
+# What `enter_serial_flame_timed` measured at the start of a `flame_timed` call outside any parallel loop.
+struct SerialFlameTimedState
+    path_id::Int
+    iterations::Int64
+    start_elapsed_ns::UInt64
+    start_gc_num::Base.GC_Num
+    start_rusage::RUsage
+end
+
+# Push the path of the `name` on the flame stack of the task whose `private_storage` is given, and return its id.
+function push_flame_path!(private_storage::AbstractDict, name::AbstractString)::Int
+    flame_stack = get_flame_stack(private_storage)
+    @assert flame_stack !== nothing
+    path_id = child_path_id(flame_stack[end], String(name))
+    push!(flame_stack, path_id)
+    return path_id
+end
+
+# Pop the path of the `path_id` from the flame stack of the task whose `private_storage` is given.
+function pop_flame_path!(private_storage::AbstractDict, path_id::Int)::Nothing
+    flame_stack = get_flame_stack(private_storage)
+    @assert flame_stack !== nothing
+    @assert pop!(flame_stack) == path_id
+    return nothing
+end
+
+# The start of a measured `flame_timed` call inside a parallel loop. It is compiled once, not for each `body`.
+@noinline function enter_parallel_flame_timed(
+    private_storage::AbstractDict,
+    name::AbstractString,
+    iterations::Integer,
+)::ParallelFlameTimedState
+    path_id = push_flame_path!(private_storage, name)
+    return ParallelFlameTimedState(path_id, iterations, time_ns())
+end
+
+# The end of a measured `flame_timed` call inside a parallel loop. A negative count of iterations marks a whole parallel
+# loop, which is a nested loop here. The measurement goes into this thread's own dictionary, with no lock, and with
+# no yield between choosing the dictionary and updating it.
+@noinline function exit_parallel_flame_timed(
+    private_storage::AbstractDict,
+    start_state::ParallelFlameTimedState,
+)::Nothing
+    elapsed_ns = Int64(time_ns() - start_state.start_elapsed_ns)
+    key = (start_state.path_id, start_state.iterations < 0)
+    measurement_per_key = PARALLEL_MEASUREMENT_PER_ID_PER_THREAD[Threads.threadid()]
+    measurement = get(measurement_per_key, key, nothing)
+    if measurement === nothing
+        measurement_per_key[key] = ParallelMeasurement(1, start_state.iterations, elapsed_ns, 0)
+    else
+        measurement.invocations += 1
+        measurement.iterations += start_state.iterations
+        measurement.elapsed_ns += elapsed_ns
+    end
+    pop_flame_path!(private_storage, start_state.path_id)
+    return nothing
+end
+
+# The start of a measured `flame_timed` call outside any parallel loop. It is compiled once, not for each `body`.
+@noinline function enter_serial_flame_timed(
+    private_storage::AbstractDict,
+    name::AbstractString,
+    iterations::Integer,
+)::SerialFlameTimedState
+    path_id = push_flame_path!(private_storage, name)
+    return SerialFlameTimedState(path_id, iterations, time_ns(), Base.gc_num(), get_rusage())
+end
+
+# The end of a measured `flame_timed` call outside any parallel loop.
+@noinline function exit_serial_flame_timed(private_storage::AbstractDict, start_state::SerialFlameTimedState)::Nothing
     iterations = start_state.iterations
     start_gc_num = start_state.start_gc_num
     start_rusage = start_state.start_rusage
-
     elapsed_ns = time_ns() - start_state.start_elapsed_ns
-    new_measurement = if start_state.is_in_parallel
-        ParallelMeasurement(1, iterations, elapsed_ns, 0)
-    else
-        @assert start_gc_num !== nothing
-        @assert start_rusage !== nothing
-        end_gc_num = Base.gc_num()
-        end_rusage = get_rusage()
-        gc_ns = end_gc_num.total_time - start_gc_num.total_time
-        gc_full_sweeps = end_gc_num.full_sweep - start_gc_num.full_sweep
-        gc_pauses = end_gc_num.pause - start_gc_num.pause
-        system_cpu_us = microseconds(end_rusage.ru_stime) - microseconds(start_rusage.ru_stime)
-        user_cpu_us = microseconds(end_rusage.ru_utime) - microseconds(start_rusage.ru_utime)
-        soft_page_faults = end_rusage.ru_minflt - start_rusage.ru_minflt
-        hard_page_faults = end_rusage.ru_majflt - start_rusage.ru_majflt
-        read_blocks = end_rusage.ru_inblock - start_rusage.ru_inblock
-        write_blocks = end_rusage.ru_oublock - start_rusage.ru_oublock
-        voluntary_context_switches = end_rusage.ru_nvcsw - start_rusage.ru_nvcsw
-        involuntary_context_switches = end_rusage.ru_nivcsw - start_rusage.ru_nivcsw
-        SerialMeasurement(
-            1,
-            iterations,
-            elapsed_ns,
-            gc_ns,
-            gc_full_sweeps,
-            gc_pauses,
-            user_cpu_us,
-            system_cpu_us,
-            soft_page_faults,
-            hard_page_faults,
-            read_blocks,
-            write_blocks,
-            voluntary_context_switches,
-            involuntary_context_switches,
-        )
-    end
+    end_gc_num = Base.gc_num()
+    end_rusage = get_rusage()
+    gc_ns = end_gc_num.total_time - start_gc_num.total_time
+    gc_full_sweeps = end_gc_num.full_sweep - start_gc_num.full_sweep
+    gc_pauses = end_gc_num.pause - start_gc_num.pause
+    system_cpu_us = microseconds(end_rusage.ru_stime) - microseconds(start_rusage.ru_stime)
+    user_cpu_us = microseconds(end_rusage.ru_utime) - microseconds(start_rusage.ru_utime)
+    soft_page_faults = end_rusage.ru_minflt - start_rusage.ru_minflt
+    hard_page_faults = end_rusage.ru_majflt - start_rusage.ru_majflt
+    read_blocks = end_rusage.ru_inblock - start_rusage.ru_inblock
+    write_blocks = end_rusage.ru_oublock - start_rusage.ru_oublock
+    voluntary_context_switches = end_rusage.ru_nvcsw - start_rusage.ru_nvcsw
+    involuntary_context_switches = end_rusage.ru_nivcsw - start_rusage.ru_nivcsw
+    new_measurement = SerialMeasurement(
+        1,
+        iterations,
+        elapsed_ns,
+        gc_ns,
+        gc_full_sweeps,
+        gc_pauses,
+        user_cpu_us,
+        system_cpu_us,
+        soft_page_faults,
+        hard_page_faults,
+        read_blocks,
+        write_blocks,
+        voluntary_context_switches,
+        involuntary_context_switches,
+    )
 
-    measurements_dict = FLAME_MEASUREMENTS_DICT
-    @assert measurements_dict !== nothing
-    lock(FLAME_MEASUREMENTS_LOCK) do
-        update!(
-            measurements_dict,
-            (start_state.flame_path, start_state.kind),
-            old_measurement -> combine_measurements(old_measurement, new_measurement),
-            new_measurement,
-        )
-        return nothing
-    end
-    @assert pop!(start_state.flame_stack) == start_state.name
+    # The measurement goes into this thread's own dictionary, with no lock, and with no yield between choosing the
+    # dictionary and updating it.
+    measurement_per_id = SERIAL_MEASUREMENT_PER_ID_PER_THREAD[Threads.threadid()]
+    old_measurement = get(measurement_per_id, start_state.path_id, nothing)
+    measurement_per_id[start_state.path_id] =
+        old_measurement === nothing ? new_measurement : combine_measurements(old_measurement, new_measurement)
+    pop_flame_path!(private_storage, start_state.path_id)
     return nothing
 end
 
@@ -804,6 +923,7 @@ function measurement_text(
 end
 
 const DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_IN_PARALLEL = Set{Tuple{AbstractString, AbstractString}}()
+const DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_LOCK = SpinLock()
 
 """
     warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothing
@@ -816,11 +936,11 @@ function warn_about_expensive_operation_in_parallel(name::AbstractString)::Nothi
     private_storage = task_local_storage()
     is_in_parallel = get(private_storage, :is_in_parallel_loop, false)
     if is_in_parallel
-        stack_names = get(private_storage, :flame_stack, nothing)::Maybe{Vector{String}}
-        flame_stack = stack_names === nothing ? "Main" : join(stack_names, ";")
+        stack_ids = get(private_storage, :flame_stack, nothing)::Maybe{Vector{Int}}
+        flame_stack = stack_ids === nothing ? "Main" : flame_path_of(stack_ids[end])
 
         key = (flame_stack, name)
-        lock(FLAME_MEASUREMENTS_LOCK) do
+        lock(DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_LOCK) do
             if !(key in DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_IN_PARALLEL)
                 push!(DID_WARN_ABOUT_EXPENSIVE_OPERATIONS_IN_PARALLEL, key)
                 @warn "Expensive operation: $(name) called by: $(flame_stack)"

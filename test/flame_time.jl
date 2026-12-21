@@ -57,6 +57,46 @@ nested_test("flame_time") do
         end
     end
 
+    nested_test("the measurements of all threads are merged per path") do
+        mktempdir() do directory
+            measurements_path = joinpath(directory, "measurements.txt")
+            script = """
+                using TanayLabUtilities
+                function busy_wait(n_ns::Integer)::Nothing
+                    start_ns = time_ns()
+                    while time_ns() - start_ns < n_ns
+                    end
+                    return nothing
+                end
+                @logged function logged_step()::Nothing
+                    busy_wait(10_000)
+                    return nothing
+                end
+                flame_timed("program") do
+                    parallel_loop_wo_rng(1:1000; name = ".loop") do _
+                        flame_timed("step") do
+                            busy_wait(100_000)
+                            return nothing
+                        end
+                        logged_step()
+                        warn_about_expensive_operation_in_parallel("probe")
+                        return nothing
+                    end
+                    return nothing
+                end
+                """
+            command = `$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=4 --eval $(script)`
+            run(addenv(command, "TLU_FLAME_MEASUREMENTS_FILE" => measurements_path))
+            fields_per_line = [split(line) for line in eachline(measurements_path)]
+            for suffix in (";program;program.loop", ";program;program.loop;step", ";program;program.loop;logged_step")
+                suffix_fields_per_line =
+                    [fields for fields in fields_per_line if endswith(fields[1], suffix) && fields[2] == "true"]
+                @test length(suffix_fields_per_line) == 1
+                @test suffix_fields_per_line[1][3] == "1000"
+            end
+        end
+    end
+
     nested_test("an expensive operation in a parallel loop warns once") do
         @test_logs (:warn, r"^Expensive operation: probe called by: ") parallel_loop_wo_rng(1:4; name = "loop") do _
             warn_about_expensive_operation_in_parallel("probe")
