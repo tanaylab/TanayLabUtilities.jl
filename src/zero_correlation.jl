@@ -769,24 +769,21 @@ function zero_cor_between_vectors(
     left_vector::AbstractVector{<:Real},
     right_vector::AbstractVector{<:Real},
 )::AbstractFloat
-    return flame_timed("zero_cor_between_vectors") do
-        n_values = length(left_vector)
-        @assert length(right_vector) == n_values
-        T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_vector)))
+    n_values = length(left_vector)
+    @assert length(right_vector) == n_values
+    T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_vector)))
 
-        left_values = turbo_compatible_values(left_vector)
-        right_values = turbo_compatible_values(right_vector)
-        left_mean, is_left_constant = mean_and_is_constant(left_values)
-        right_mean, is_right_constant = mean_and_is_constant(right_values)
-        if is_left_constant || is_right_constant
-            return T(is_left_constant && is_right_constant ? 1 : 0)
-        end
-
-        left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
-        product, right_squared_norm =
-            centered_product_and_squared_norm(left_values, left_mean, right_values, right_mean)
-        return T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
+    left_values = turbo_compatible_values(left_vector)
+    right_values = turbo_compatible_values(right_vector)
+    left_mean, is_left_constant = mean_and_is_constant(left_values)
+    right_mean, is_right_constant = mean_and_is_constant(right_values)
+    if is_left_constant || is_right_constant
+        return T(is_left_constant && is_right_constant ? 1 : 0)
     end
+
+    left_squared_norm, _ = centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean)
+    product, right_squared_norm = centered_product_and_squared_norm(left_values, left_mean, right_values, right_mean)
+    return T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
 end
 
 """
@@ -827,37 +824,35 @@ function zero_cor_between_vector_and_matrix_columns(
     right_matrix::AbstractMatrix{<:Real};
     result::Maybe{AbstractVector{<:AbstractFloat}} = nothing,
 )::AbstractVector{<:AbstractFloat}
-    return flame_timed("zero_cor_between_vector_and_matrix_columns") do
-        n_rows, n_columns = size(right_matrix)
-        @assert length(left_vector) == n_rows
-        T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_matrix)))
+    n_rows, n_columns = size(right_matrix)
+    @assert length(left_vector) == n_rows
+    T = correlation_eltype(promote_type(eltype(left_vector), eltype(right_matrix)))
 
-        @assert result === nothing || length(result) == n_columns
-        output = result === nothing ? Vector{T}(undef, n_columns) : result
+    @assert result === nothing || length(result) == n_columns
+    output = result === nothing ? Vector{T}(undef, n_columns) : result
 
-        left_values = turbo_compatible_values(left_vector)
-        left_mean, is_left_constant = mean_and_is_constant(left_values)
-        left_squared_norm = if is_left_constant
-            0.0
-        else
-            first(centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean))
-        end
-
-        # Each column is read twice: once for its mean, then for its centered product with the vector and its norm.
-        for column_index in 1:n_columns
-            @views right_column = turbo_compatible_values(right_matrix[:, column_index])
-            right_mean, is_right_constant = mean_and_is_constant(right_column)
-            if is_left_constant || is_right_constant
-                output[column_index] = is_left_constant && is_right_constant ? 1 : 0
-            else
-                product, right_squared_norm =
-                    centered_product_and_squared_norm(left_values, left_mean, right_column, right_mean)
-                output[column_index] = T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
-            end
-        end
-
-        return output
+    left_values = turbo_compatible_values(left_vector)
+    left_mean, is_left_constant = mean_and_is_constant(left_values)
+    left_squared_norm = if is_left_constant
+        0.0
+    else
+        first(centered_product_and_squared_norm(left_values, left_mean, left_values, left_mean))
     end
+
+    # Each column is read twice: once for its mean, then for its centered product with the vector and its norm.
+    for column_index in 1:n_columns
+        @views right_column = turbo_compatible_values(right_matrix[:, column_index])
+        right_mean, is_right_constant = mean_and_is_constant(right_column)
+        if is_left_constant || is_right_constant
+            output[column_index] = is_left_constant && is_right_constant ? 1 : 0
+        else
+            product, right_squared_norm =
+                centered_product_and_squared_norm(left_values, left_mean, right_column, right_mean)
+            output[column_index] = T(zero_cor_of_centered_sums(product, left_squared_norm, right_squared_norm))
+        end
+    end
+
+    return output
 end
 
 end
