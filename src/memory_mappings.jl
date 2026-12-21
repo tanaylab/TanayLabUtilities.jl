@@ -371,7 +371,7 @@ end
 
 function release_written_files_at_exit()::Nothing
     try
-        release_written_files_if(_ -> true)
+        release_written_paths(() -> collect(keys(WRITTEN_FD_CACHE)))
         wait_for_background_syncs()
     catch exception
         @error "releasing the written files at exit failed" exception = (exception, catch_backtrace())  # UNTESTED
@@ -452,7 +452,7 @@ end
 # `release_written_files` closes.
 function open_new_file(path::AbstractString, n_bytes::Integer)::IOStream
     absolute_path = abspath(path)
-    release_written_files_if(==(absolute_path))
+    release_written_paths(() -> haskey(WRITTEN_FD_CACHE, absolute_path) ? [absolute_path] : String[])
     lock(WRITTEN_FD_CACHE_LOCK) do
         delete!(FAILED_WRITES, absolute_path)
         return nothing
@@ -683,9 +683,12 @@ as for [`sync_in_background`](@ref).
 function release_written_files(path::AbstractString)::Nothing
     absolute_path = abspath(path)
     directory_prefix = endswith(absolute_path, '/') ? absolute_path : absolute_path * '/'
-    release_written_files_if(
-        written_path -> written_path == absolute_path || startswith(written_path, directory_prefix),
-    )
+    release_written_paths() do
+        return String[
+            written_path for written_path in keys(WRITTEN_FD_CACHE) if
+            written_path == absolute_path || startswith(written_path, directory_prefix)
+        ]
+    end
     return nothing
 end
 
@@ -700,12 +703,13 @@ function remove_written_files(path::AbstractString; force::Bool = false, recursi
     return nothing
 end
 
-# Close the held descriptors of the written files whose absolute path `is_released`, after their background syncs.
-function release_written_files_if(is_released::Function)::Nothing
+# Close the held descriptors of the written files whose absolute paths `released_paths` returns, after their background
+# syncs. The lock is held while `released_paths` runs, and each path it returns is held in `WRITTEN_FD_CACHE`.
+function release_written_paths(released_paths::Function)::Nothing
     released = lock(WRITTEN_FD_CACHE_LOCK) do
-        released_paths = String[path for path in keys(WRITTEN_FD_CACHE) if is_released(path)]
         return Tuple{String, IOStream, Maybe{Task}}[
-            (path, pop!(WRITTEN_FD_CACHE, path), pop!(PENDING_SYNC_PER_PATH, path, nothing)) for path in released_paths
+            (path, pop!(WRITTEN_FD_CACHE, path), pop!(PENDING_SYNC_PER_PATH, path, nothing)) for
+            path in released_paths()
         ]
     end
     for (written_path, io, pending_sync) in released
