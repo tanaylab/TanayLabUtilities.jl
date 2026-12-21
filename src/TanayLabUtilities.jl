@@ -121,6 +121,9 @@ include("memory_mappings.jl")
 include("bits_loops.jl")
 @reexport using .BitsLoops
 
+include("strip_major_matrices.jl")
+@reexport using .StripMajorMatrices
+
 include("workloads.jl")
 
 end  # module

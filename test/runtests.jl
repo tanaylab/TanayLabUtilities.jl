@@ -394,6 +394,7 @@ include("chi_squared.jl")
 include("zero_correlation.jl")
 include("memory_mappings.jl")
 include("bits_loops.jl")
+include("strip_major_matrices.jl")
 include("workloads.jl")
 
 run_nested_tests()
