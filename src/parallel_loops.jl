@@ -1959,8 +1959,9 @@ function reduce_leaves!(
     return nothing
 end
 
-# Merge the `other_states` of `parallel_reduce_columns` in their order into the `state`, and return it. A state of more
-# than one value is merged in parts, in parallel.
+# Merge the `other_states` of `parallel_reduce_columns` in their order into the `state`, and return it. Unless loops are
+# serial, a state of more than one value is merged in parts, in parallel. This includes precompiling, so the workloads
+# cache the parallel merge.
 function merged_states(
     merge_states::Function,
     state::S,
@@ -1971,7 +1972,7 @@ function merged_states(
     n_parts = min(state_length, max_concurrent_workers())
     if isempty(other_states)
         return state
-    elseif n_parts == 1
+    elseif is_serial_loop(:static) || state_length <= 1
         for other_state in other_states
             state = merge_states(state, other_state, 1:state_length)
         end
