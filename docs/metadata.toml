@@ -29,6 +29,7 @@ pages = [
     "sparse_statistics.md",
     "sparse_columns.md",
     "cross_validations.md",
+    "pending_values.md",
     "global_weak_cache.md",
     "kmeans.md",
     "cached_ispath.md",

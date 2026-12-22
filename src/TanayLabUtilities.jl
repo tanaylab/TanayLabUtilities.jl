@@ -67,6 +67,9 @@ include("checked_turbo.jl")
 include("cross_validations.jl")
 @reexport using .CrossValidations
 
+include("pending_values.jl")
+@reexport using .PendingValues
+
 include("global_weak_cache.jl")
 @reexport using .GlobalWeakCache
 

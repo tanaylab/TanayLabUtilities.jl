@@ -165,6 +165,10 @@
 <a class="tocitem" href="cross_validations.html">Cross Validations
 </a>
 </li>
+<li>
+<a class="tocitem" href="pending_values.html">Pending Values
+</a>
+</li>
 <li class="is-active">
 <a class="tocitem" href="global_weak_cache.html">Global Weak Cache
 </a>
@@ -325,11 +329,13 @@
 <code>check_mtime = true
 </code>.
 </p>
-<p>There&#39;s a singleton 
-<code>GLOBAL_CACHE
-</code> and all accesses are protected by a single 
-<code>GLOBAL_LOCK
-</code>, so while this is thread-safe, it does not support parallelism. It is meant for &quot;expensive&quot; OS operations such as 
+<p>This is thread-safe. The 
+<code>getter
+</code> runs with no lock held, so getters of different paths or keys run in parallel. A call for a path and key whose getter is running waits for it, and reuses its object. If that getter fails, the call runs its own 
+<code>getter
+</code>. A 
+<code>getter
+</code> must not ask for its own path and key, since that would wait forever. This is meant for &quot;expensive&quot; OS operations such as 
 <code>mmap
 </code>, not for memoizing functions results for performance.
 </p>
@@ -398,7 +404,7 @@ end
 </ul>
 </article>
 <nav class="docs-footer">
-<a class="docs-footer-prevpage" href="cross_validations.html">« Cross Validations
+<a class="docs-footer-prevpage" href="pending_values.html">« Pending Values
 </a>
 <a class="docs-footer-nextpage" href="kmeans.html">K-Means »
 </a>
