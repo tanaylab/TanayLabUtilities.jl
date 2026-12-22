@@ -121,6 +121,9 @@ include("chi_squared.jl")
 include("memory_mappings.jl")
 @reexport using .MemoryMappings
 
+include("band_sweeps.jl")
+@reexport using .BandSweeps
+
 include("bits_loops.jl")
 @reexport using .BitsLoops
 
