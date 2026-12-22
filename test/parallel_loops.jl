@@ -1073,6 +1073,15 @@ nested_test("parallel_loops") do
             @test all(serial_columns == expected_columns for serial_columns in serial_visited_columns)
         end
 
+        nested_test("the leaves keep the merges a sixteenth of the reads") do
+            # 1,000,000 entries. With a long state there are few entries per state value, so the leaves balance reading
+            # one leaf against merging all of them: the square root of 100 is 10 leaves of 1,000 columns. With a short
+            # state the merges are 1/16 of the reads: 10,000 / 16 is 625 leaves of 16 columns.
+            matrix = zeros(Float32, 100, 10_000)
+            @test TanayLabUtilities.ParallelLoops.n_columns_per_leaf(matrix, 10_000, 10_000) == 1_000
+            @test TanayLabUtilities.ParallelLoops.n_columns_per_leaf(matrix, 10_000, 100) == 16
+        end
+
         nested_test("reset_state is given exactly with a state_length") do
             @test_throws AssertionError total_sum(dense_values; reset_state = identity)
             @test_throws AssertionError total_sum(dense_values; state_length = 1)

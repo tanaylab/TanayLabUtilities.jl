@@ -2004,16 +2004,26 @@ function merge_states_in_parts!(
     return nothing
 end
 
-# The number of columns in each leaf of `parallel_reduce_columns`, for reducing `n_columns` of the `matrix`. Reading a
-# leaf costs its entries. Merging the states of all the leaves costs their number times the `state_length`. The product
-# of these two costs is fixed, so their sum is smallest when they are equal. That is with the square root of the entries
-# over the `state_length` leaves. This uses the mean entries of a column of the `matrix`: its stored values if it is
+# The most entries `parallel_reduce_columns` reads per value of the states it merges.
+const READ_ENTRIES_PER_MERGED_VALUE = 16
+
+# The number of columns in each leaf of `parallel_reduce_columns`, for reducing `n_columns` of the `matrix`. Reading the
+# leaves costs the entries. Merging their states costs their number times the `state_length`. The leaves are as many as
+# keep the merges at most `1 / READ_ENTRIES_PER_MERGED_VALUE` of the reads. Small leaves keep the columns the workers
+# read at the same time close together, so the workers read a file almost as one stream. With few entries per state
+# value, there are as many leaves as the square root of the entries over the `state_length`, which balances reading one
+# leaf against merging all of them. This uses the mean entries of a column of the `matrix`: its stored values if it is
 # sparse, its rows otherwise.
 function n_columns_per_leaf(matrix::AbstractMatrix, n_columns::Integer, state_length::Integer)::Int
     n_matrix_rows, n_matrix_columns = size(matrix)
     n_matrix_entries = something(n_stored_values(matrix), n_matrix_rows * n_matrix_columns)
     n_column_entries = n_matrix_entries / max(1, n_matrix_columns)
-    n_leaves = clamp(round(Int, sqrt(n_column_entries * n_columns / state_length)), 1, max(1, n_columns))
+    entries_per_state_value = n_column_entries * n_columns / state_length
+    n_leaves = clamp(
+        round(Int, max(sqrt(entries_per_state_value), entries_per_state_value / READ_ENTRIES_PER_MERGED_VALUE)),
+        1,
+        max(1, n_columns),
+    )
     return max(1, cld(n_columns, n_leaves))
 end
 
