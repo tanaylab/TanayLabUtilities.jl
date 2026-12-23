@@ -1125,6 +1125,51 @@ nested_test("parallel_loops") do
         end
     end
 
+    nested_test("with_column_reader_per_worker") do
+        values = Float64[row + column / 10 for row in 1:7, column in 1:5]
+        sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])
+        columns_per_group = [[1, 4], [5, 2, 3]]
+        n_groups = length(columns_per_group)
+
+        for is_populated_by_workers in (false, true)
+            nested_test(is_populated_by_workers ? "workers" : "task") do
+                with_prefetch_overrides(is_populated_by_workers; piece_bytes = 16) do
+                    for matrix in (values, sparse_values, view(sparse_values, 1:2:7, :))
+                        sums = zeros(n_groups)
+                        with_column_reader_per_worker(matrix; n_positions = n_groups) do column_reader_per_worker
+                            @test all(column_reader_per_worker) do column_reader
+                                if column_reader isa TanayLabUtilities.ParallelLoops.ViewColumnReader
+                                    column_reader = column_reader.parent_reader
+                                end
+                                return column_reader isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader
+                            end
+                            parallel_loop_wo_rng(1:n_groups) do group_index
+                                column_reader = column_reader_per_worker[current_worker_id(group_index, n_groups)]
+                                for column_index in columns_per_group[group_index]
+                                    sums[group_index] += sum(read_column(column_reader, column_index))
+                                end
+                                return nothing
+                            end
+                            return nothing
+                        end
+                        @test isapprox(sums, [sum(matrix[:, columns]) for columns in columns_per_group])
+                        @test isapprox(column_sums(matrix), vec(sum(matrix; dims = 1)))
+                    end
+                end
+            end
+        end
+
+        nested_test("small") do
+            with_column_reader_per_worker(values; n_positions = n_groups) do column_reader_per_worker
+                @test !any(
+                    column_reader -> column_reader isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader,
+                    column_reader_per_worker,
+                )
+                return nothing
+            end
+        end
+    end
+
     nested_test("new_column_reader_per_worker") do
         values = Float64[row + column / 10 for row in 1:7, column in 1:5]
         sparse_values = sparse(Float64[row == column || row == 7 ? row + column / 10 : 0 for row in 1:7, column in 1:5])

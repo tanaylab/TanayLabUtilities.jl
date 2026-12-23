@@ -16,7 +16,10 @@ using ..HandoffRings
 using ..MatrixLayouts
 using ..MemoryMappings
 using ..ParallelLoops
+using ..Types
 using SparseArrays
+
+import ..MemoryMappings.StoredEntriesPrefetch
 
 """
 The default number of stored entries in a window of [`sweep_columns_in_bands`](@ref). A window holds more only when a
@@ -84,24 +87,16 @@ end
 # into its window slot `slot`. The entries are cut at multiples of the alignment, and the pieces are dealt to the bands
 # in turn, starting at a different band in each window.
 #
-# Entries in memory need no decoding. Instead, the band touches each memory page of its share of the entries, a
-# contiguous range of them. So a memory mapped matrix is read from its file in storage order, by all the bands, ahead
-# of the visits, rather than by the first band to visit each window.
+# Entries in memory need no decoding.
 function decode_window_share!(
-    entries::InMemorySweepEntries,
-    band_index::Integer,
-    n_bands::Integer,
+    ::InMemorySweepEntries,
     ::Integer,
     ::Integer,
-    first_entry::Integer,
-    last_entry::Integer,
+    ::Integer,
+    ::Integer,
+    ::Integer,
+    ::Integer,
 )::Nothing
-    n_entries = last_entry - first_entry + 1
-    share_first_entry = first_entry + div(n_entries * (band_index - 1), n_bands)
-    share_last_entry = first_entry + div(n_entries * band_index, n_bands) - 1
-    share_entries = share_first_entry:share_last_entry
-    touch_mapped_pages(entries.row_index_per_entry, share_entries)
-    touch_mapped_pages(entries.value_per_entry, share_entries)
     return nothing
 end
 
@@ -162,8 +157,9 @@ through [`read_stored_entries!`](@ref).
 The bands run at the same time, one task each. The columns are cut into windows of whole columns, each with at most
 `window_entries` stored entries, unless a single column has more. Each window passes from the first band to the last,
 so the bands work on different windows at the same time. The stored entries of a lazy matrix are decoded a few windows
-ahead, each band decoding its share of each window. The memory pages of entries in memory are touched the same way, so
-a memory mapped matrix is read in storage order. Nothing is allocated per window.
+ahead, each band decoding its share of each window. The stored entries are prefetched in storage order (see
+[`with_stored_entries_prefetch`](@ref)), and a window is decoded once the prefetch reaches its last entry. Nothing is
+allocated per window.
 
 If a visit throws, the other bands stop, and its exception is rethrown.
 """
@@ -212,27 +208,31 @@ function sweep_columns_in_bands(
     # The first band to fail fails every ring, which releases the other bands from their waits. Only its exception is
     # rethrown.
     did_fail = Threads.Atomic{Bool}(false)
-    parallel_loop_wo_rng(1:n_bands; name) do band_index
-        try
-            sweep_band!(
-                visit,
-                band_index,
-                rows_per_band[band_index],
-                n_bands,
-                colptr,
-                columns,
-                first_position_per_window,
-                sweep_entries,
-                start_per_window_column_per_slot,
-                ring_per_band,
-            )
-        catch
-            if !Threads.atomic_xchg!(did_fail, true)
-                for ring in ring_per_band
-                    fail!(ring)
+    with_stored_entries_prefetch(is_in_memory ? plain_matrix : matrix) do prefetch
+        parallel_loop_wo_rng(1:n_bands; name) do band_index
+            try
+                sweep_band!(
+                    visit,
+                    band_index,
+                    rows_per_band[band_index],
+                    n_bands,
+                    colptr,
+                    columns,
+                    first_position_per_window,
+                    sweep_entries,
+                    prefetch,
+                    start_per_window_column_per_slot,
+                    ring_per_band,
+                )
+            catch
+                if !Threads.atomic_xchg!(did_fail, true)
+                    for ring in ring_per_band
+                        fail!(ring)
+                    end
+                    rethrow()
                 end
-                rethrow()
             end
+            return nothing
         end
         return nothing
     end
@@ -286,6 +286,7 @@ function sweep_band!(
     columns::AbstractVector{<:Integer},
     first_position_per_window::AbstractVector{<:Integer},
     sweep_entries::Union{InMemorySweepEntries, DecodedSweepEntries},
+    prefetch::Maybe{StoredEntriesPrefetch},
     start_per_window_column_per_slot::AbstractVector{<:AbstractVector{<:Integer}},
     ring_per_band::AbstractVector{<:HandoffRing{Int}},
 )::Nothing
@@ -305,14 +306,17 @@ function sweep_band!(
 
         decoded_window = token + n_bands
         if decoded_window <= n_windows
+            first_entry = Int(colptr[columns[first_position_per_window[decoded_window]]])
+            last_entry = Int(colptr[columns[first_position_per_window[decoded_window + 1] - 1] + 1]) - 1
+            wait_for_stored_entries(prefetch, last_entry)
             decode_window_share!(
                 sweep_entries,
                 band_index,
                 n_bands,
                 decoded_window,
                 mod1(decoded_window, n_slots),
-                Int(colptr[columns[first_position_per_window[decoded_window]]]),
-                Int(colptr[columns[first_position_per_window[decoded_window + 1] - 1] + 1]) - 1,
+                first_entry,
+                last_entry,
             )
         end
 

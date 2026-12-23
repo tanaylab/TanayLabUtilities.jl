@@ -32,6 +32,7 @@ export start_hang_watchdog
 export stored_entries_alignment
 export stored_entries_scratch
 export undef_vectors_per_worker
+export with_column_reader_per_worker
 export with_global_rng
 export write_in_turn
 
@@ -41,6 +42,7 @@ using ..Types
 using ..FlameTime
 using ..Handlers
 using ..MatrixLayouts
+using ..MemoryMappings
 
 using Base.Threads
 using LinearAlgebra
@@ -51,6 +53,7 @@ using SparseArrays
 import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
 import ..MatrixLayouts.n_stored_values
+import ..MemoryMappings.StoredEntriesPrefetch
 import ProgressMeter.AbstractProgress
 using Random
 
@@ -1236,7 +1239,7 @@ end
     abstract type ColumnReader end
 
 Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each worker of the loop needs
-its own reader, from [`new_column_reader_per_worker`](@ref). The columns are read by [`read_column`](@ref).
+its own reader, from [`with_column_reader_per_worker`](@ref). The columns are read by [`read_column`](@ref).
 """
 abstract type ColumnReader end
 
@@ -1289,10 +1292,10 @@ end
         n_positions::Integer,
     )::AbstractVector{<:ColumnReader}
 
-A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`: there
-are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). This is useful when each
-iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag are
-handled as in [`parallel_foreach_column_wo_rng`](@ref), which reads its columns through these readers.
+A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`:
+there are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). This is useful when
+each iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag
+are handled as in [`parallel_foreach_column_wo_rng`](@ref), which reads its columns through these readers.
 
 The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another
 parallel loop runs serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of
@@ -1411,6 +1414,125 @@ end
 function read_column(reader::ViewColumnReader, column_index::Integer)::AbstractVector
     parent_column = read_column(reader.parent_reader, reader.parent_column_indices[column_index])
     return gathered_view_rows(parent_column, reader.parent_row_indices, reader.buffer)
+end
+
+"""
+    with_column_reader_per_worker(
+        action::Function,
+        matrix::AbstractMatrix;
+        contiguous::Bool = false,
+        policy::Symbol = :greedy_sticky,
+        nested::Bool = false,
+        n_positions::Integer,
+    )::Any
+
+Call the `action` with a [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions`
+with the `policy`, and return its result. There are [`max_worker_id`](@ref)`(n_positions)` readers, indexed by
+[`current_worker_id`](@ref). This is useful when each iteration of the loop reads several columns, e.g. the columns of
+one group. The `matrix` and the `contiguous` flag are handled as in [`parallel_foreach_column_wo_rng`](@ref), which
+reads its columns through these readers. The readers are valid only while the `action` runs.
+
+While the `action` runs, the stored entries of the matrix are prefetched in storage order (see
+[`with_stored_entries_prefetch`](@ref)), and each [`read_column`](@ref) waits for the entries of its column. Reading
+the columns in their order overlaps the reads from a file with the work on the columns. Reading them in another order
+(e.g., the columns of each group in turn) waits for the prefetch to reach each column.
+
+The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another
+parallel loop runs serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of
+such a loop. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref). To avoid this, create them before the other loop.
+
+```jldoctest
+using SparseArrays
+
+matrix = sparse([0 1 2; 3 0 4])
+columns_per_group = [[1, 3], [2]]
+n_stored_per_group = zeros(Int, 2)
+with_column_reader_per_worker(matrix; n_positions = 2) do column_reader_per_worker
+    parallel_loop_wo_rng(1:2) do group_index
+        column_reader = column_reader_per_worker[current_worker_id(group_index, 2)]
+        for column_index in columns_per_group[group_index]
+            n_stored_per_group[group_index] += length(nonzeros(read_column(column_reader, column_index)))
+        end
+        return nothing
+    end
+    return nothing
+end
+@assert n_stored_per_group == [3, 1]
+
+# output
+
+```
+"""
+function with_column_reader_per_worker(
+    action::Function,
+    matrix::AbstractMatrix;
+    contiguous::Bool = false,
+    policy::Symbol = :greedy_sticky,
+    nested::Bool = false,
+    n_positions::Integer,
+)::Any
+    column_reader_per_worker = new_column_reader_per_worker(matrix; contiguous, policy, nested, n_positions)
+    return with_stored_entries_prefetch(read_storage(column_reader_per_worker[1])) do prefetch
+        if prefetch === nothing
+            return action(column_reader_per_worker)
+        else
+            return action(ColumnReader[prefetching_reader(reader, prefetch) for reader in column_reader_per_worker])
+        end
+    end
+end
+
+# Reads the columns through another `reader` of the `storage`, after waiting for the `prefetch` of the storage to reach
+# the last stored entry of each column.
+struct PrefetchingColumnReader{A <: AbstractMatrix, R <: ColumnReader, M <: AbstractMatrix} <: ColumnReader
+    matrix::A
+    reader::R
+    storage::M
+    prefetch::StoredEntriesPrefetch
+end
+
+function read_column(reader::PrefetchingColumnReader, column_index::Integer)::AbstractVector
+    wait_for_stored_entries(reader.prefetch, last_stored_entry_of_column(reader.storage, column_index))
+    return read_column(reader.reader, column_index)
+end
+
+# The matrix whose storage a `reader` reads its columns from.
+function read_storage(reader::Union{PlainColumnReader, CopiedColumnReader})::AbstractMatrix
+    return reader.storage
+end
+
+function read_storage(reader::LazyColumnReader)::AbstractMatrix
+    return reader.lazy_matrix
+end
+
+function read_storage(reader::ViewColumnReader)::AbstractMatrix
+    return read_storage(reader.parent_reader)
+end
+
+# The `reader`, reading its columns after waiting for the `prefetch` of its storage. A view is read through its parent's
+# columns, so its parent reader waits.
+function prefetching_reader(reader::ColumnReader, prefetch::StoredEntriesPrefetch)::ColumnReader
+    return PrefetchingColumnReader(reader.matrix, reader, read_storage(reader), prefetch)
+end
+
+function prefetching_reader(reader::ViewColumnReader, prefetch::StoredEntriesPrefetch)::ColumnReader
+    return ViewColumnReader(
+        reader.matrix,
+        prefetching_reader(reader.parent_reader, prefetch),
+        reader.parent_row_indices,
+        reader.parent_column_indices,
+        reader.buffer,
+    )
+end
+
+# The index of the last stored entry of the column `column_index` of the `storage` (in storage order). This is before
+# the first entry of the column if it has none.
+function last_stored_entry_of_column(storage::AbstractSparseMatrixCSC, column_index::Integer)::Int
+    return Int(SparseArrays.getcolptr(storage)[column_index + 1]) - 1  # NOLINT
+end
+
+function last_stored_entry_of_column(storage::AbstractMatrix, column_index::Integer)::Int
+    return column_index * size(storage, 1)
 end
 
 # Whether the columns of a `matrix_view` are read through the columns of its parent, instead of through `plain_array`. A
@@ -1682,21 +1804,23 @@ function parallel_foreach_column_wo_rng(
         return nothing
     end
 
+    visit_columns =
+        reader_per_worker -> foreach_column_through_readers(
+            visit,
+            reader_per_worker,
+            columns;
+            name,
+            policy,
+            nesting,
+            nested,
+            progress,
+            progress_chunk,
+        )
     if column_reader_per_worker === nothing
-        column_reader_per_worker =
-            new_column_reader_per_worker(matrix; contiguous, policy, nested, n_positions = length(columns))
+        with_column_reader_per_worker(visit_columns, matrix; contiguous, policy, nested, n_positions = length(columns))
+    else
+        visit_columns(column_reader_per_worker)
     end
-    foreach_column_through_readers(
-        visit,
-        column_reader_per_worker,
-        columns;
-        name,
-        policy,
-        nesting,
-        nested,
-        progress,
-        progress_chunk,
-    )
     return nothing
 end
 
@@ -1854,21 +1978,23 @@ function parallel_reduce_columns(
     end
 
     n_batch_leaves = min(n_leaves, max(max_concurrent_workers(), fld(n_columns, n_state_values)))
-    return reduced_batches(
-        update_state,
-        merge_states,
-        new_state,
-        reset_state,
-        new_state(),
-        n_batch_leaves,
-        new_column_reader_per_worker(matrix; n_positions = n_batch_leaves),
-        columns,
-        n_leaf_columns,
-        n_leaves,
-        n_state_values,
-        name,
-        progress,
-    )
+    return with_column_reader_per_worker(matrix; n_positions = n_batch_leaves) do column_reader_per_worker
+        return reduced_batches(
+            update_state,
+            merge_states,
+            new_state,
+            reset_state,
+            new_state(),
+            n_batch_leaves,
+            column_reader_per_worker,
+            columns,
+            n_leaf_columns,
+            n_leaves,
+            n_state_values,
+            name,
+            progress,
+        )
+    end
 end
 
 # Reduce the leaves of `parallel_reduce_columns` in batches of `n_batch_leaves`, each into its own state, starting with
@@ -2359,10 +2485,12 @@ function foreach_claimed_column(visit::Function, source::AbstractMatrix)::Nothin
     if n_columns == 0
         return nothing
     end
-    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_columns)
-    parallel_loop_wo_rng(1:n_columns; name = "copy_columns!") do column_index
-        column_reader = column_reader_per_worker[current_worker_id(column_index, n_columns)]
-        visit(column_index, () -> read_column(column_reader, column_index))
+    with_column_reader_per_worker(source; n_positions = n_columns) do column_reader_per_worker
+        parallel_loop_wo_rng(1:n_columns; name = "copy_columns!") do column_index
+            column_reader = column_reader_per_worker[current_worker_id(column_index, n_columns)]
+            visit(column_index, () -> read_column(column_reader, column_index))
+            return nothing
+        end
         return nothing
     end
     return nothing
@@ -2693,70 +2821,72 @@ function sparse_relayout_by_bands!(destination::SparseMatrixCSC{Td, Id}, source:
     # task for each chunk, so there are no more tasks than `source` columns.
     chunks = relayout_chunks(source_colptr, min(n_budget_tasks, max(1, div(n_entries, n_destination_columns))))
     n_tasks = length(chunks)
-    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
-
-    n_entries_per_row_per_chunk = zeros(Int, n_destination_columns, n_tasks)
-    parallel_loop_wo_rng(1:n_tasks; name = "relayout.count") do chunk_index
-        count_sparse_relayout_chunk!(
-            view(n_entries_per_row_per_chunk, :, chunk_index),
-            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
-            chunks[chunk_index],
-        )
-        return nothing
-    end
-    colptr = Vector{Int}(undef, n_destination_columns + 1)
-    colptr[1] = 1
-    sum!(view(colptr, 2:(n_destination_columns + 1)), n_entries_per_row_per_chunk)
-    cumsum!(colptr, colptr)
-    copyto!(destination.colptr, colptr)
-
-    max_band_entries = max(1, div(budget_bytes, 2 * n_tasks * entry_bytes))
-    band_first_columns, band_of_column = sparse_relayout_bands(colptr, max_band_entries, 1 << min(band_column_bits, 62))
-    n_bands = length(band_first_columns) - 1
-
-    positions = Matrix{Int}(undef, n_bands, n_tasks)
-    max_band_entries_per_chunk = zeros(Int, n_tasks)
-    @inbounds for band_index in 1:n_bands
-        band_columns = band_first_columns[band_index]:(band_first_columns[band_index + 1] - 1)
-        position = colptr[first(band_columns)]
-        for chunk_index in 1:n_tasks
-            positions[band_index, chunk_index] = position
-            n_band_entries = sum(view(n_entries_per_row_per_chunk, band_columns, chunk_index))
-            max_band_entries_per_chunk[chunk_index] = max(max_band_entries_per_chunk[chunk_index], n_band_entries)
-            position += n_band_entries
+    with_column_reader_per_worker(source; n_positions = n_tasks) do column_reader_per_worker
+        n_entries_per_row_per_chunk = zeros(Int, n_destination_columns, n_tasks)
+        parallel_loop_wo_rng(1:n_tasks; name = "relayout.count") do chunk_index
+            count_sparse_relayout_chunk!(
+                view(n_entries_per_row_per_chunk, :, chunk_index),
+                column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
+                chunks[chunk_index],
+            )
+            return nothing
         end
-    end
+        colptr = Vector{Int}(undef, n_destination_columns + 1)
+        colptr[1] = 1
+        sum!(view(colptr, 2:(n_destination_columns + 1)), n_entries_per_row_per_chunk)
+        cumsum!(colptr, colptr)
+        copyto!(destination.colptr, colptr)
 
-    # A buffer never holds more than the entries of its chunk in its band, so small data allocates by its size.
-    budget_buffer_entries = max(1, div(budget_bytes, n_tasks * n_bands * entry_bytes))
-    parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
-        fill_sparse_relayout_bands!(
-            destination,
-            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
-            chunks[chunk_index],
-            band_first_columns,
-            band_of_column,
-            view(positions, :, chunk_index),
-            row_bits,
-            max(1, min(budget_buffer_entries, max_band_entries_per_chunk[chunk_index])),
-        )
-        return nothing
-    end
+        max_band_entries = max(1, div(budget_bytes, 2 * n_tasks * entry_bytes))
+        band_first_columns, band_of_column =
+            sparse_relayout_bands(colptr, max_band_entries, 1 << min(band_column_bits, 62))
+        n_bands = length(band_first_columns) - 1
 
-    max_band_width = maximum(diff(band_first_columns))
-    max_entries_in_band = maximum(diff(colptr[band_first_columns]))
-    next_band_index = Atomic{Int}(1)
-    # Each task allocates the scratch of a band, so there are no more tasks than bands.
-    parallel_loop_wo_rng(1:min(n_tasks, n_bands); name = "relayout.sort_bands") do _
-        sort_sparse_relayout_bands!(
-            destination,
-            colptr,
-            band_first_columns,
-            next_band_index,
-            row_bits,
-            min(max_entries_in_band, max_band_entries),
-            max_band_width,
-        )
+        positions = Matrix{Int}(undef, n_bands, n_tasks)
+        max_band_entries_per_chunk = zeros(Int, n_tasks)
+        @inbounds for band_index in 1:n_bands
+            band_columns = band_first_columns[band_index]:(band_first_columns[band_index + 1] - 1)
+            position = colptr[first(band_columns)]
+            for chunk_index in 1:n_tasks
+                positions[band_index, chunk_index] = position
+                n_band_entries = sum(view(n_entries_per_row_per_chunk, band_columns, chunk_index))
+                max_band_entries_per_chunk[chunk_index] = max(max_band_entries_per_chunk[chunk_index], n_band_entries)
+                position += n_band_entries
+            end
+        end
+
+        # A buffer never holds more than the entries of its chunk in its band, so small data allocates by its size.
+        budget_buffer_entries = max(1, div(budget_bytes, n_tasks * n_bands * entry_bytes))
+        parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
+            fill_sparse_relayout_bands!(
+                destination,
+                column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
+                chunks[chunk_index],
+                band_first_columns,
+                band_of_column,
+                view(positions, :, chunk_index),
+                row_bits,
+                max(1, min(budget_buffer_entries, max_band_entries_per_chunk[chunk_index])),
+            )
+            return nothing
+        end
+
+        max_band_width = maximum(diff(band_first_columns))
+        max_entries_in_band = maximum(diff(colptr[band_first_columns]))
+        next_band_index = Atomic{Int}(1)
+        # Each task allocates the scratch of a band, so there are no more tasks than bands.
+        parallel_loop_wo_rng(1:min(n_tasks, n_bands); name = "relayout.sort_bands") do _
+            sort_sparse_relayout_bands!(
+                destination,
+                colptr,
+                band_first_columns,
+                next_band_index,
+                row_bits,
+                min(max_entries_in_band, max_band_entries),
+                max_band_width,
+            )
+            return nothing
+        end
         return nothing
     end
 
@@ -2966,16 +3096,18 @@ function dense_relayout_by_bands!(destination::DenseMatrix{Td}, source::Abstract
     buffer_rows = max(1, div(budget_bytes, n_tasks * n_bands * band_width * element_bytes))
     destination_values = vec(destination)
 
-    column_reader_per_worker = new_column_reader_per_worker(source; n_positions = n_tasks)
-    parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
-        fill_dense_relayout_bands!(
-            destination_values,
-            column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
-            size(source, 1),
-            chunks[chunk_index],
-            band_width,
-            buffer_rows,
-        )
+    with_column_reader_per_worker(source; n_positions = n_tasks) do column_reader_per_worker
+        parallel_loop_wo_rng(1:n_tasks; name = "relayout.fill_bands") do chunk_index
+            fill_dense_relayout_bands!(
+                destination_values,
+                column_reader_per_worker[current_worker_id(chunk_index, n_tasks)],
+                size(source, 1),
+                chunks[chunk_index],
+                band_width,
+                buffer_rows,
+            )
+            return nothing
+        end
         return nothing
     end
 

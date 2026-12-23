@@ -404,7 +404,11 @@
 </p>
 <p>The bands run at the same time, one task each. The columns are cut into windows of whole columns, each with at most 
 <code>window_entries
-</code> stored entries, unless a single column has more. Each window passes from the first band to the last, so the bands work on different windows at the same time. The stored entries of a lazy matrix are decoded a few windows ahead, each band decoding its share of each window. The memory pages of entries in memory are touched the same way, so a memory mapped matrix is read in storage order. Nothing is allocated per window.
+</code> stored entries, unless a single column has more. Each window passes from the first band to the last, so the bands work on different windows at the same time. The stored entries of a lazy matrix are decoded a few windows ahead, each band decoding its share of each window. The stored entries are prefetched in storage order (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>with_stored_entries_prefetch
+</code>
+</a>), and a window is decoded once the prefetch reaches its last entry. Nothing is allocated per window.
 </p>
 <p>If a visit throws, the other bands stop, and its exception is rethrown.
 </p>

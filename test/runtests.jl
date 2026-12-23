@@ -363,6 +363,23 @@ function sum_columns!(sums::Vector{Float64}, matrix::AbstractMatrix, columns::Ab
     return nothing
 end
 
+# Run the `action` with prefetch pieces of `piece_bytes`, 4 per chunk, populated by workers or not.
+function with_prefetch_overrides(
+    action::Function,
+    is_populated_by_workers::Bool;
+    piece_bytes::Integer = 64 * 1024,
+)::Nothing
+    TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = (piece_bytes, 4)
+    TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = is_populated_by_workers
+    try
+        action()
+    finally
+        TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = nothing
+        TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = nothing
+    end
+    return nothing
+end
+
 nested_test("doctests") do
     DocMeta.setdocmeta!(TanayLabUtilities, :DocTestSetup, :(using TanayLabUtilities); recursive = true)
     return doctest(TanayLabUtilities; manual = false)

@@ -1173,8 +1173,8 @@ sums = parallel_reduce_columns(
 </code>
 </pre>
 <p>Reads the columns of a matrix one at a time, for a loop that visits some of its columns. Each worker of the loop needs its own reader, from 
-<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
-<code>new_column_reader_per_worker
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.with_column_reader_per_worker">
+<code>with_column_reader_per_worker
 </code>
 </a>. The columns are read by 
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_column">
@@ -1182,6 +1182,115 @@ sums = parallel_reduce_columns(
 </code>
 </a>.
 </p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.with_column_reader_per_worker">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.with_column_reader_per_worker">
+<code>TanayLabUtilities.ParallelLoops.with_column_reader_per_worker
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">with_column_reader_per_worker(
+    action::Function,
+    matrix::AbstractMatrix;
+    contiguous::Bool = false,
+    policy::Symbol = :greedy_sticky,
+    nested::Bool = false,
+    n_positions::Integer,
+)::Any
+</code>
+</pre>
+<p>Call the 
+<code>action
+</code> with a 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.ColumnReader">
+<code>ColumnReader
+</code>
+</a> of the 
+<code>matrix
+</code> for each worker of a parallel loop of 
+<code>n_positions
+</code> with the 
+<code>policy
+</code>, and return its result. There are 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.max_worker_id">
+<code>max_worker_id
+</code>
+</a>
+<code>(n_positions)
+</code> readers, indexed by 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.current_worker_id">
+<code>current_worker_id
+</code>
+</a>. This is useful when each iteration of the loop reads several columns, e.g. the columns of one group. The 
+<code>matrix
+</code> and the 
+<code>contiguous
+</code> flag are handled as in 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng">
+<code>parallel_foreach_column_wo_rng
+</code>
+</a>, which reads its columns through these readers. The readers are valid only while the 
+<code>action
+</code> runs.
+</p>
+<p>While the 
+<code>action
+</code> runs, the stored entries of the matrix are prefetched in storage order (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>with_stored_entries_prefetch
+</code>
+</a>), and each 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.read_column">
+<code>read_column
+</code>
+</a> waits for the entries of its column. Reading the columns in their order overlaps the reads from a file with the work on the columns. Reading them in another order (e.g., the columns of each group in turn) waits for the prefetch to reach each column.
+</p>
+<p>The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another parallel loop runs serially, unless it is 
+<code>nested
+</code> (see 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng">
+<code>parallel_loop_wo_rng
+</code>
+</a>). Set 
+<code>nested
+</code> for the readers of such a loop. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the 
+<a href="matrix_layouts.html#TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER">
+<code>GLOBAL_INEFFICIENT_ACTION_HANDLER
+</code>
+</a>. To avoid this, create them before the other loop.
+</p>
+<pre>
+<code class="language-julia hljs">using SparseArrays
+
+matrix = sparse([0 1 2; 3 0 4])
+columns_per_group = [[1, 3], [2]]
+n_stored_per_group = zeros(Int, 2)
+with_column_reader_per_worker(matrix; n_positions = 2) do column_reader_per_worker
+    parallel_loop_wo_rng(1:2) do group_index
+        column_reader = column_reader_per_worker[current_worker_id(group_index, 2)]
+        for column_index in columns_per_group[group_index]
+            n_stored_per_group[group_index] += length(nonzeros(read_column(column_reader, column_index)))
+        end
+        return nothing
+    end
+    return nothing
+end
+@assert n_stored_per_group == [3, 1]
+
+# output
+
+</code>
+</pre>
 </div>
 </section>
 </details>
@@ -2355,6 +2464,12 @@ end
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.undef_vectors_per_worker">
 <code>TanayLabUtilities.ParallelLoops.undef_vectors_per_worker
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.with_column_reader_per_worker">
+<code>TanayLabUtilities.ParallelLoops.with_column_reader_per_worker
 </code>
 </a>
 </li>

@@ -381,7 +381,8 @@ end
 Call the `action` with a prefetch of the stored entries of the `array` (see [`stored_entries_memory`](@ref)), and
 return its result. The prefetch makes the memory of the entries resident in storage order, ahead of the code which
 reads them, which waits for them with [`wait_for_stored_entries`](@ref). It stops when the `action` returns or throws.
-The `action` is given `nothing` if the array has no stored entries, or no memory they are in.
+The `action` is given `nothing` if the memory of the stored entries of the array is less than one 8 MB piece (e.g., it
+has no stored entries, or no memory they are in), as prefetching it would cost more than it saves.
 
 The prefetch first tells the kernel it will need the memory (`MADV_WILLNEED`), in chunks of at most a quarter of the
 available memory, the next one when the pieces reach the last quarter of the previous one. It then makes 8 MB pieces of
@@ -440,21 +441,24 @@ function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::In
     return nothing
 end
 
-# A prefetch of the stored entries of the `array`, or `nothing` if it has no stored entries, or no memory they are in.
+# A prefetch of the stored entries of the `array`, or `nothing` if their memory is less than one piece.
 # It is started: the first chunk is advised, and the populating task, if any, runs.
 function new_stored_entries_prefetch(array::AbstractArray)::Maybe{StoredEntriesPrefetch}
     n_entries = something(n_stored_values(array), length(array))
     if n_entries == 0
         return nothing
     end
+    sizes_override = PREFETCH_SIZES_OVERRIDE[]
+    piece_bytes = sizes_override === nothing ? PREFETCH_PIECE_BYTES : sizes_override[1]
     n_bytes = stored_entries_bytes(array, 1:n_entries)
-    if n_bytes == 0
+    if n_bytes < piece_bytes
         return nothing
     end
-    piece_bytes, n_pieces_per_chunk = something(
-        PREFETCH_SIZES_OVERRIDE[],
-        (PREFETCH_PIECE_BYTES, max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), PREFETCH_PIECE_BYTES))),
-    )
+    n_pieces_per_chunk = if sizes_override === nothing
+        max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), PREFETCH_PIECE_BYTES))
+    else
+        sizes_override[2]
+    end
     n_entries_per_piece = clamp(fld(piece_bytes * n_entries, n_bytes), 1, n_entries)
     n_pieces = cld(n_entries, n_entries_per_piece)
     is_populated_by_workers = something(IS_POPULATED_BY_WORKERS_OVERRIDE[], is_populate_read_supported())

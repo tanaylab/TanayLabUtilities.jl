@@ -65,19 +65,6 @@ function resident_pages(array::Array)::Tuple{Int, Int}
     return (n_pages, count(byte -> byte & 0x01 != 0, residency))
 end
 
-# Run the `action` with the prefetch's pieces of 64 KB, 4 per chunk, populated by workers or not.
-function with_prefetch_overrides(action::Function, is_populated_by_workers::Bool)::Nothing
-    TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = (64 * 1024, 4)
-    TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = is_populated_by_workers
-    try
-        action()
-    finally
-        TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = nothing
-        TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = nothing
-    end
-    return nothing
-end
-
 # Map a fresh copy of the `values` whose pages aren't in the page cache.
 function mapped_evicted_vector(directory::AbstractString, name::AbstractString, values::Vector{T})::Vector{T} where {T}
     path = joinpath(directory, name)
@@ -305,21 +292,25 @@ nested_test("memory_mappings") do
         directory = mktempdir()
 
         nested_test("dense") do
-            vector = mapped_evicted_vector(directory, "dense.bin", collect(Float64, 1:(256 * 1024)))
-            touch_mapped_pages(vector)
-            n_pages, n_resident_pages = resident_pages(vector)
-            @test n_resident_pages == n_pages
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "dense.bin", collect(Float64, 1:(256 * 1024)))
+                touch_mapped_pages(vector)
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
         end
 
         nested_test("sparse") do
-            n_columns = 64 * 1024
-            colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
-            rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
-            nzval = mapped_evicted_vector(directory, "nzval.bin", collect(Float64, 1:n_columns))
-            touch_mapped_pages(SparseMatrixCSC(1, n_columns, colptr, rowval, nzval))
-            for vector in (colptr, rowval, nzval)
-                n_pages, n_resident_pages = resident_pages(vector)
-                @test n_resident_pages == n_pages
+            with_prefetch_overrides(false) do
+                n_columns = 64 * 1024
+                colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
+                rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
+                nzval = mapped_evicted_vector(directory, "nzval.bin", collect(Float64, 1:n_columns))
+                touch_mapped_pages(SparseMatrixCSC(1, n_columns, colptr, rowval, nzval))
+                for vector in (colptr, rowval, nzval)
+                    n_pages, n_resident_pages = resident_pages(vector)
+                    @test n_resident_pages == n_pages
+                end
             end
         end
 

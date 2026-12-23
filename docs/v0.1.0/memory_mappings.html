@@ -745,7 +745,7 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 <code>action
 </code> is given 
 <code>nothing
-</code> if the array has no stored entries, or no memory they are in.
+</code> if the memory of the stored entries of the array is less than one 8 MB piece (e.g., it has no stored entries, or no memory they are in), as prefetching it would cost more than it saves.
 </p>
 <p>The prefetch first tells the kernel it will need the memory (
 <code>MADV_WILLNEED
