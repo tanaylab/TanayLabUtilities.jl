@@ -817,6 +817,32 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 </section>
 </details>
 </article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.available_memory_bytes">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.available_memory_bytes">
+<code>TanayLabUtilities.MemoryMappings.available_memory_bytes
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">available_memory_bytes()::Int
+</code>
+</pre>
+<p>The bytes of memory available to new data. On Linux, this is 
+<code>MemAvailable
+</code> of 
+<code>/proc/meminfo
+</code>, which counts the page cache that could be dropped. Elsewhere, it is the free memory.
+</p>
+</div>
+</section>
+</details>
+</article>
 <h2 id="Index">
 <a class="docs-heading-anchor" href="#Index">Index
 </a>
@@ -835,6 +861,12 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 <li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch">
 <code>TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.available_memory_bytes">
+<code>TanayLabUtilities.MemoryMappings.available_memory_bytes
 </code>
 </a>
 </li>

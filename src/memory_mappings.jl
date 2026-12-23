@@ -41,6 +41,7 @@ storage order, so a read waits only for entries beyond the frontier.
 """
 module MemoryMappings
 
+export available_memory_bytes
 export mmap_new_file_with_small_pages
 export mmap_with_small_pages
 export release_written_files
@@ -737,6 +738,12 @@ function is_small_enough_to_touch(n_bytes::Integer)::Bool
     return n_bytes <= div(available_memory_bytes(), 2)
 end
 
+"""
+    available_memory_bytes()::Int
+
+The bytes of memory available to new data. On Linux, this is `MemAvailable` of `/proc/meminfo`, which counts the page
+cache that could be dropped. Elsewhere, it is the free memory.
+"""
 function available_memory_bytes()::Int
     if Sys.islinux()
         for line in eachline("/proc/meminfo")

@@ -15,6 +15,7 @@ TanayLabUtilities.MemoryMappings.stored_entries_memory
 TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch
 TanayLabUtilities.MemoryMappings.wait_for_stored_entries
 TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch
+TanayLabUtilities.MemoryMappings.available_memory_bytes
 ```
 
 ## Index

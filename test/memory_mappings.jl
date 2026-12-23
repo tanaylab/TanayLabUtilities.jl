@@ -96,6 +96,10 @@ nested_test("memory_mappings") do
     path = joinpath(mktempdir(), "values.bin")
     write(path, collect(Float64, 1:1000))
 
+    nested_test("available_memory_bytes") do
+        @test 0 < available_memory_bytes() <= Sys.total_memory()
+    end
+
     nested_test("a vector at an offset") do
         vector = mmap_with_small_pages(path, Vector{Float64}, 100, 24)
         @test vector == collect(Float64, 4:103)
