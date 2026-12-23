@@ -4,6 +4,7 @@
 TanayLabUtilities.ParallelLoops
 TanayLabUtilities.ParallelLoops.parallel_loop_wo_rng
 TanayLabUtilities.ParallelLoops.parallel_loop_with_rng
+TanayLabUtilities.ParallelLoops.new_loop_seed
 TanayLabUtilities.ParallelLoops.with_global_rng
 TanayLabUtilities.ParallelLoops.global_rng_state
 TanayLabUtilities.ParallelLoops.is_global_rng

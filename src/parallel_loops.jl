@@ -20,6 +20,7 @@ export is_in_parallel_loop
 export max_concurrent_workers
 export max_worker_id
 export new_column_reader_per_worker
+export new_loop_seed
 export parallel_foreach_column_with_rng
 export parallel_foreach_column_wo_rng
 export parallel_loop_with_rng
@@ -1176,8 +1177,14 @@ function parallel_loop_with_rng(
     return nothing
 end
 
-# The seed of a loop: the given `seed`, or one sampled from the `rng`, which advances it. The global generator (if the
-# `rng` is it or is `nothing`) is sampled through a copy, so the loop leaves it as it was.
+"""
+    new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
+
+The seed of a [`parallel_loop_with_rng`](@ref) given these `seed` and `rng`: the `seed`, or one sampled from the `rng`,
+which advances it. The global generator (if the `rng` is it or is `nothing`) is sampled through a copy, so it is left as
+it was. The iteration of an index gets the same generator in any loop given this seed. So several loops over parts of
+the indices, each given this seed, draw what one loop over all of them would.
+"""
 function new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
     if seed !== nothing
         return seed

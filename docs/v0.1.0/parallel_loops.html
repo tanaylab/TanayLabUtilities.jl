@@ -672,6 +672,44 @@ end
 </article>
 <article>
 <details class="docstring" open="true">
+<summary id="TanayLabUtilities.ParallelLoops.new_loop_seed">
+<a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.new_loop_seed">
+<code>TanayLabUtilities.ParallelLoops.new_loop_seed
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">new_loop_seed(seed::Maybe{Integer}, rng::Maybe{AbstractRNG})::Integer
+</code>
+</pre>
+<p>The seed of a 
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.parallel_loop_with_rng">
+<code>parallel_loop_with_rng
+</code>
+</a> given these 
+<code>seed
+</code> and 
+<code>rng
+</code>: the 
+<code>seed
+</code>, or one sampled from the 
+<code>rng
+</code>, which advances it. The global generator (if the 
+<code>rng
+</code> is it or is 
+<code>nothing
+</code>) is sampled through a copy, so it is left as it was. The iteration of an index gets the same generator in any loop given this seed. So several loops over parts of the indices, each given this seed, draw what one loop over all of them would.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
 <summary id="TanayLabUtilities.ParallelLoops.with_global_rng">
 <a class="docstring-binding" href="#TanayLabUtilities.ParallelLoops.with_global_rng">
 <code>TanayLabUtilities.ParallelLoops.with_global_rng
@@ -2392,6 +2430,12 @@ end
 <li>
 <a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_column_reader_per_worker">
 <code>TanayLabUtilities.ParallelLoops.new_column_reader_per_worker
+</code>
+</a>
+</li>
+<li>
+<a href="parallel_loops.html#TanayLabUtilities.ParallelLoops.new_loop_seed">
+<code>TanayLabUtilities.ParallelLoops.new_loop_seed
 </code>
 </a>
 </li>

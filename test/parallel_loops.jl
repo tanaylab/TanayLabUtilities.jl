@@ -421,6 +421,25 @@ nested_test("parallel_loops") do
             @test all(draws == draws_per_policy[:serial] for draws in values(draws_per_policy))
         end
 
+        nested_test("loops over parts of the indices draw as one loop given its seed") do
+            for policy in policies
+                whole_draws = zeros(Float64, 8)
+                parallel_loop_with_rng(1:8; policy, rng = Random.Xoshiro(1)) do index, rng
+                    whole_draws[index] = rand(rng)
+                    return nothing
+                end
+                part_draws = zeros(Float64, 8)
+                seed = new_loop_seed(nothing, Random.Xoshiro(1))
+                for indices in (1:3, 4:8)
+                    parallel_loop_with_rng(indices; policy, seed) do index, rng
+                        part_draws[index] = rand(rng)
+                        return nothing
+                    end
+                end
+                @test part_draws == whole_draws
+            end
+        end
+
         nested_test("the draws don't depend on the index type") do
             for rng in (nothing, Random.Xoshiro(1))
                 draws_per_index_type = Dict{Type, Vector{Float64}}()
