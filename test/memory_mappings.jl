@@ -65,6 +65,19 @@ function resident_pages(array::Array)::Tuple{Int, Int}
     return (n_pages, count(byte -> byte & 0x01 != 0, residency))
 end
 
+# Run the `action` with the prefetch's pieces of 64 KB, 4 per chunk, populated by workers or not.
+function with_prefetch_overrides(action::Function, is_populated_by_workers::Bool)::Nothing
+    TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = (64 * 1024, 4)
+    TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = is_populated_by_workers
+    try
+        action()
+    finally
+        TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = nothing
+        TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = nothing
+    end
+    return nothing
+end
+
 # Map a fresh copy of the `values` whose pages aren't in the page cache.
 function mapped_evicted_vector(directory::AbstractString, name::AbstractString, values::Vector{T})::Vector{T} where {T}
     path = joinpath(directory, name)
@@ -332,6 +345,115 @@ nested_test("memory_mappings") do
         nested_test("too large") do
             @test TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(0)
             @test !TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(typemax(Int))
+        end
+    end
+
+    nested_test("prefetched stored entries") do
+        directory = mktempdir()
+
+        nested_test("task") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "task.bin", collect(Float64, 1:(256 * 1024)))
+                with_stored_entries_prefetch(vector) do prefetch
+                    @test !prefetch.is_populated_by_workers
+                    @test prefetch.populating_task !== nothing
+                    wait_for_stored_entries(prefetch, length(vector))
+                    return nothing
+                end
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("workers") do
+            with_prefetch_overrides(true) do
+                n_rows = 64
+                n_columns = 4 * 1024
+                values = collect(Float64, 1:(n_rows * n_columns))
+                vector = mapped_evicted_vector(directory, "workers.bin", values)
+                matrix = reshape(vector, n_rows, n_columns)
+                sum_per_column = zeros(Float64, n_columns)
+                with_stored_entries_prefetch(matrix) do prefetch
+                    @test prefetch.is_populated_by_workers
+                    @test prefetch.populating_task === nothing
+                    parallel_loop_wo_rng(1:n_columns; name = "prefetched columns") do column_index
+                        wait_for_stored_entries(prefetch, column_index * n_rows)
+                        sum_per_column[column_index] = sum(view(matrix, :, column_index))
+                        return nothing
+                    end
+                    return nothing
+                end
+                @test sum_per_column == vec(sum(reshape(values, n_rows, n_columns); dims = 1))
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("sparse") do
+            with_prefetch_overrides(false) do
+                n_columns = 64 * 1024
+                colptr = collect(Int64, 1:(n_columns + 1))
+                rowval = mapped_evicted_vector(directory, "sparse_rowval.bin", ones(Int64, n_columns))
+                nzval = mapped_evicted_vector(directory, "sparse_nzval.bin", collect(Float64, 1:n_columns))
+                matrix = SparseMatrixCSC(1, n_columns, colptr, rowval, nzval)
+                with_stored_entries_prefetch(matrix) do prefetch
+                    wait_for_stored_entries(prefetch, n_columns)
+                    return nothing
+                end
+                for vector in (rowval, nzval)
+                    n_pages, n_resident_pages = resident_pages(vector)
+                    @test n_resident_pages == n_pages
+                end
+            end
+        end
+
+        nested_test("wrapped") do
+            matrix = SparseMatrixCSC(1, 2, [1, 2, 3], [1, 1], [1.0, 2.0])
+            memory = stored_entries_memory(ReadOnlyArray(NamedArray(matrix)), 1:2)
+            @test length(memory) == 2
+            @test memory[1] == rowvals(matrix)
+            @test memory[2] == nonzeros(matrix)
+        end
+
+        nested_test("resident") do
+            with_prefetch_overrides(false) do
+                vector = collect(Float64, 1:(256 * 1024))
+                @test TanayLabUtilities.MemoryMappings.is_memory_resident(vector)
+                with_stored_entries_prefetch(vector) do prefetch
+                    wait_for_stored_entries(prefetch, length(vector))
+                    @test prefetch.n_populated_entries == length(vector)
+                    return nothing
+                end
+            end
+        end
+
+        nested_test("stopped") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "stopped.bin", collect(Float64, 1:(256 * 1024)))
+                stopped_prefetch = nothing
+                @test_throws "thrown" with_stored_entries_prefetch(vector) do prefetch
+                    stopped_prefetch = prefetch
+                    error("thrown")
+                    return nothing
+                end
+                @test stopped_prefetch.is_stopped
+                @test istaskdone(stopped_prefetch.populating_task)
+                return wait_for_stored_entries(stopped_prefetch, length(vector))
+            end
+        end
+
+        nested_test("no memory") do
+            vector = collect(Float64, 1:10)
+            @test isempty(stored_entries_memory(view(vector, 1:2:10), 1:5))
+            with_stored_entries_prefetch(view(vector, 1:2:10)) do prefetch
+                @test prefetch === nothing
+                wait_for_stored_entries(prefetch, 5)
+                return nothing
+            end
+            with_stored_entries_prefetch(Float64[]) do prefetch
+                @test prefetch === nothing
+                return nothing
+            end
         end
     end
 end

@@ -8,6 +8,36 @@ are used. So every mapping made here turns off transparent huge pages.
 New files written here keep their pages in the page cache, so mapping them later in the same process doesn't read them
 back from a network server. Their descriptors are held open until they are released, and their data is sent to the
 server in the background.
+
+Data cold on a network server reads fast only in the order of the file. A prefetch makes the memory of the stored
+entries of an array resident in that order, ahead of the code which reads them, and that code waits for the entries it
+is about to read. Consumers don't call these functions. The loops and readers of the arrays do, so that whatever reads
+an array through them gets the prefetch. The patterns:
+
+A loop over the columns in order waits for the last entry of each column before reading it:
+
+```julia
+with_stored_entries_prefetch(matrix) do prefetch
+    parallel_loop_wo_rng(1:size(matrix, 2); name = "...") do column_index
+        wait_for_stored_entries(prefetch, last_entry_of_column(matrix, column_index))
+        visit(column_index, read_column(reader, column_index))
+        return nothing
+    end
+end
+```
+
+Reading all of an array, to access its storage directly, waits for its last entry:
+
+```julia
+with_stored_entries_prefetch(array) do prefetch
+    wait_for_stored_entries(prefetch, n_entries)
+    return nothing
+end
+```
+
+Readers of scattered columns (e.g., the columns of each group in turn) wait for the entries of each column they read,
+inside the same `with_stored_entries_prefetch` around their loop. The prefetch still makes the entries resident in
+storage order, so a read waits only for entries beyond the frontier.
 """
 module MemoryMappings
 
@@ -17,13 +47,19 @@ export release_written_files
 export remap_with_small_pages!
 export remove_written_files
 export sync_in_background
+export stored_entries_memory
 export touch_mapped_pages
 export wait_for_background_syncs
+export wait_for_stored_entries
+export with_stored_entries_prefetch
 export write_file_with_cached_pages
 
-using ..ParallelLoops
+using ..ReadOnlyArrays
 using ..Types
+using NamedArrays
 using SparseArrays
+
+import ..MatrixLayouts.n_stored_values
 
 import Mmap
 
@@ -248,29 +284,399 @@ function remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::In
 end
 
 """
-    touch_mapped_pages(array::AbstractArray)::Nothing
-    touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
+    stored_entries_memory(
+        array::AbstractArray,
+        entry_range::AbstractUnitRange{<:Integer},
+    )::Vector{AbstractVector}
 
-Read one byte of each memory page of the data of the `array`, so that the pages of a memory-mapped file are in the page
-cache before code reads them in another order (e.g., the columns of each group in turn). Cold data on a network server
-reads fast only in the order of the file, so this reads it in that order, in parallel. The data of a dense `Array`, or
-the `colptr`, `rowval` and `nzval` of a `SparseMatrixCSC`, is read. Any other array is left alone. Nothing is read if
-the data is larger than half of the available memory, since the page cache couldn't keep it.
-
-Given the `entries` of a `vector`, this reads the pages of just these entries, in order, without starting a parallel
-loop. This is for code that already reads different parts of the data in parallel.
+The memory that holds the stored entries `entry_range` of the `array`, as views of the vectors that hold it, one per
+vector. The entries are those of `rowvals` and `nonzeros` for a sparse matrix, and the elements in storage order for a
+dense array, so entry `k` of every vector of a sparse matrix is the same entry. This is empty for an array whose entries
+are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g.,
+compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these
+entries.
 """
-function touch_mapped_pages(::AbstractArray)::Nothing
+function stored_entries_memory(::AbstractArray, ::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+    return AbstractVector[]
+end
+
+function stored_entries_memory(array::Array, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+    return AbstractVector[view(vec(array), entry_range)]
+end
+
+function stored_entries_memory(
+    matrix::SparseMatrixCSC,
+    entry_range::AbstractUnitRange{<:Integer},
+)::Vector{AbstractVector}
+    return AbstractVector[view(rowvals(matrix), entry_range), view(nonzeros(matrix), entry_range)]
+end
+
+function stored_entries_memory(array::NamedArray, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+    return stored_entries_memory(array.array, entry_range)
+end
+
+function stored_entries_memory(array::ReadOnlyArray, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+    return stored_entries_memory(parent(array), entry_range)
+end
+
+const MADV_WILLNEED = Cint(3)
+const MADV_POPULATE_READ = Cint(22)  # Since Linux 5.14.
+
+# The bytes of the memory of the stored entries that each piece of a prefetch makes resident.
+const PREFETCH_PIECE_BYTES = 8 << 20
+
+# A `MADV_WILLNEED` of a prefetch covers at most this fraction of the available memory.
+const PREFETCH_CHUNK_SHARE = 4
+
+# The bytes of a piece and the number of pieces of a chunk of a prefetch, for the tests; `nothing` uses the defaults.
+const PREFETCH_SIZES_OVERRIDE = Ref{Maybe{Tuple{Int, Int}}}(nothing)
+
+# Whether the workers populate the pieces of a prefetch themselves, for the tests; `nothing` lets the kernel decide.
+const IS_POPULATED_BY_WORKERS_OVERRIDE = Ref{Maybe{Bool}}(nothing)
+
+# Whether the kernel supports `MADV_POPULATE_READ`, once probed.
+const IS_POPULATE_READ_SUPPORTED = Ref{Maybe{Bool}}(nothing)
+
+"""
+A prefetch of the stored entries of an array, made by [`with_stored_entries_prefetch`](@ref). Its frontier is the
+number of leading entries whose memory is resident. [`wait_for_stored_entries`](@ref) waits for the frontier.
+"""
+mutable struct StoredEntriesPrefetch
+    const array::AbstractArray
+    const n_entries::Int
+    const n_entries_per_piece::Int
+    const n_entries_per_chunk::Int
+    const is_populated_by_workers::Bool
+    const condition::Threads.Condition
+    @atomic n_populated_entries::Int
+    @atomic is_stopped::Bool
+    n_advised_entries::Int
+    n_claimed_pieces::Int
+    is_populated_per_piece::Vector{Bool}
+    populating_task::Maybe{Task}
+end
+
+"""
+    with_stored_entries_prefetch(action::Function, array::AbstractArray)::Any
+
+Call the `action` with a prefetch of the stored entries of the `array` (see [`stored_entries_memory`](@ref)), and
+return its result. The prefetch makes the memory of the entries resident in storage order, ahead of the code which
+reads them, which waits for them with [`wait_for_stored_entries`](@ref). It stops when the `action` returns or throws.
+The `action` is given `nothing` if the array has no stored entries, or no memory they are in.
+
+The prefetch first tells the kernel it will need the memory (`MADV_WILLNEED`), in chunks of at most a quarter of the
+available memory, the next one when the pieces reach the last quarter of the previous one. It then makes 8 MB pieces of
+it resident, in order. If the kernel supports `MADV_POPULATE_READ` (Linux 5.14 and later), each waiting worker
+populates the next pieces itself, so many reads are in flight. Otherwise, one task on the `:interactive` thread pool
+touches the pages of each piece, skipping a piece whose pages are already resident. Prefetching is advisory. If it
+fails, the error is logged, the waiters are released, and the reads fault the pages as they would without it. The pages
+behind the readers are left for the kernel to evict.
+"""
+function with_stored_entries_prefetch(action::Function, array::AbstractArray)::Any
+    prefetch = new_stored_entries_prefetch(array)
+    if prefetch === nothing
+        return action(nothing)
+    end
+    try
+        return action(prefetch)
+    finally
+        stop_stored_entries_prefetch(prefetch)
+    end
+end
+
+"""
+    wait_for_stored_entries(prefetch::Maybe{StoredEntriesPrefetch}, last_entry::Integer)::Nothing
+
+Return once the memory of the stored entries `1:last_entry` of the array of the `prefetch` is resident, or the prefetch
+stopped. If the workers populate the prefetch, this populates the next pieces until then, unless others already are.
+Given `nothing` (see [`with_stored_entries_prefetch`](@ref)), this returns at once.
+"""
+function wait_for_stored_entries(::Nothing, ::Integer)::Nothing
     return nothing
 end
 
-function touch_mapped_pages(array::Array)::Nothing
-    touch_vectors_pages((array,))
+function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::Integer)::Nothing
+    @assert last_entry <= prefetch.n_entries
+    if (@atomic prefetch.n_populated_entries) >= last_entry || (@atomic prefetch.is_stopped)
+        return nothing
+    end
+    lock(prefetch.condition) do
+        while (@atomic prefetch.n_populated_entries) < last_entry && !(@atomic prefetch.is_stopped)
+            if prefetch.is_populated_by_workers && prefetch.n_claimed_pieces < length(prefetch.is_populated_per_piece)
+                prefetch.n_claimed_pieces += 1
+                piece_index = prefetch.n_claimed_pieces
+                unlock(prefetch.condition)
+                try
+                    populate_piece(prefetch, piece_index)
+                finally
+                    lock(prefetch.condition)
+                end
+                complete_piece!(prefetch, piece_index)
+            else
+                wait(prefetch.condition)
+            end
+        end
+        return nothing
+    end
+    return nothing
+end
+
+# A prefetch of the stored entries of the `array`, or `nothing` if it has no stored entries, or no memory they are in.
+# It is started: the first chunk is advised, and the populating task, if any, runs.
+function new_stored_entries_prefetch(array::AbstractArray)::Maybe{StoredEntriesPrefetch}
+    n_entries = something(n_stored_values(array), length(array))
+    if n_entries == 0
+        return nothing
+    end
+    n_bytes = stored_entries_bytes(array, 1:n_entries)
+    if n_bytes == 0
+        return nothing
+    end
+    piece_bytes, n_pieces_per_chunk = something(
+        PREFETCH_SIZES_OVERRIDE[],
+        (PREFETCH_PIECE_BYTES, max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), PREFETCH_PIECE_BYTES))),
+    )
+    n_entries_per_piece = clamp(fld(piece_bytes * n_entries, n_bytes), 1, n_entries)
+    n_pieces = cld(n_entries, n_entries_per_piece)
+    is_populated_by_workers = something(IS_POPULATED_BY_WORKERS_OVERRIDE[], is_populate_read_supported())
+    prefetch = StoredEntriesPrefetch(
+        array,
+        n_entries,
+        n_entries_per_piece,
+        n_pieces_per_chunk * n_entries_per_piece,
+        is_populated_by_workers,
+        Threads.Condition(),
+        0,
+        false,
+        0,
+        0,
+        is_populated_by_workers ? zeros(Bool, n_pieces) : Bool[],
+        nothing,
+    )
+    advise_next_chunk!(prefetch)
+    if !is_populated_by_workers
+        # As `Threads.@spawn :interactive` does, whose internal `_spawn_set_thrpool` this calls, but running a named
+        # `PopulateStoredEntries` rather than a closure.
+        task = Task(PopulateStoredEntries(prefetch))
+        task.sticky = false
+        Threads._spawn_set_thrpool(task, :interactive)
+        prefetch.populating_task = task
+        schedule(task)
+    end
+    return prefetch
+end
+
+# The body of the task which populates the pieces of a `prefetch` in order. It is a named type, so the workload can
+# compile it.
+struct PopulateStoredEntries
+    prefetch::StoredEntriesPrefetch
+end
+
+function (populate_stored_entries::PopulateStoredEntries)()::Nothing
+    prefetch = populate_stored_entries.prefetch
+    try
+        for piece_index in 1:cld(prefetch.n_entries, prefetch.n_entries_per_piece)
+            if @atomic prefetch.is_stopped
+                break
+            end
+            populate_piece(prefetch, piece_index)
+            lock(prefetch.condition) do
+                @atomic prefetch.n_populated_entries = last(piece_entries(prefetch, piece_index))
+                notify(prefetch.condition)
+                return nothing
+            end
+        end
+    finally
+        stop_populating!(prefetch)
+    end
+    return nothing
+end
+
+# The stored entries of the piece `piece_index` of the `prefetch`.
+function piece_entries(prefetch::StoredEntriesPrefetch, piece_index::Integer)::UnitRange{Int}
+    first_entry = (piece_index - 1) * prefetch.n_entries_per_piece + 1
+    return first_entry:min(prefetch.n_entries, first_entry + prefetch.n_entries_per_piece - 1)
+end
+
+# Make the memory of the stored entries of the piece `piece_index` of the `prefetch` resident, after advising the next
+# chunk if the piece is in the last quarter of the advised ones. Failures are logged, as prefetching is advisory.
+function populate_piece(prefetch::StoredEntriesPrefetch, piece_index::Integer)::Nothing
+    entries = piece_entries(prefetch, piece_index)
+    try
+        lock(prefetch.condition) do
+            if last(entries) > prefetch.n_advised_entries - div(prefetch.n_entries_per_chunk, 4)
+                advise_next_chunk!(prefetch)
+            end
+            return nothing
+        end
+        for memory in stored_entries_memory(prefetch.array, entries)
+            if prefetch.is_populated_by_workers && is_populate_read_supported()
+                advise_memory(memory, MADV_POPULATE_READ)  # UNTESTED
+            elseif !is_memory_resident(memory)
+                GC.@preserve memory touch_bytes_pages(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
+            end
+        end
+    catch exception
+        @error "prefetching stored entries failed" exception = (exception, catch_backtrace())  # UNTESTED
+    end
+    return nothing
+end
+
+# Record that the piece `piece_index` of the `prefetch` is populated, and move the frontier past the populated pieces
+# which follow it. The caller holds the lock.
+function complete_piece!(prefetch::StoredEntriesPrefetch, piece_index::Integer)::Nothing
+    prefetch.is_populated_per_piece[piece_index] = true
+    n_pieces = length(prefetch.is_populated_per_piece)
+    next_piece_index = div(@atomic(prefetch.n_populated_entries), prefetch.n_entries_per_piece) + 1
+    while next_piece_index <= n_pieces && prefetch.is_populated_per_piece[next_piece_index]
+        @atomic prefetch.n_populated_entries = last(piece_entries(prefetch, next_piece_index))
+        next_piece_index += 1
+    end
+    notify(prefetch.condition)
+    return nothing
+end
+
+# Advise the kernel that the next chunk of the stored entries of the `prefetch` will be needed. The caller holds the
+# lock, or no other task has the prefetch yet.
+function advise_next_chunk!(prefetch::StoredEntriesPrefetch)::Nothing
+    if prefetch.n_advised_entries < prefetch.n_entries
+        first_entry = prefetch.n_advised_entries + 1
+        prefetch.n_advised_entries = min(prefetch.n_entries, prefetch.n_advised_entries + prefetch.n_entries_per_chunk)
+        for memory in stored_entries_memory(prefetch.array, first_entry:prefetch.n_advised_entries)
+            advise_memory(memory, MADV_WILLNEED)
+        end
+    end
+    return nothing
+end
+
+# Stop the `prefetch`, and wait for its populating task, if any.
+function stop_stored_entries_prefetch(prefetch::StoredEntriesPrefetch)::Nothing
+    stop_populating!(prefetch)
+    populating_task = prefetch.populating_task
+    if populating_task !== nothing
+        wait(populating_task)
+    end
+    return nothing
+end
+
+# Mark the `prefetch` as stopped, and release its waiters.
+function stop_populating!(prefetch::StoredEntriesPrefetch)::Nothing
+    lock(prefetch.condition) do
+        @atomic prefetch.is_stopped = true
+        notify(prefetch.condition)
+        return nothing
+    end
+    return nothing
+end
+
+# Whether the kernel supports `MADV_POPULATE_READ`. This is probed once, on a page of its own.
+function is_populate_read_supported()::Bool
+    is_supported = IS_POPULATE_READ_SUPPORTED[]
+    if is_supported === nothing
+        is_supported = probe_populate_read()
+        IS_POPULATE_READ_SUPPORTED[] = is_supported
+    end
+    return is_supported
+end
+
+function probe_populate_read()::Bool
+    page_bytes = Int(ccall(:getpagesize, Cint, ()))
+    base = ccall(
+        :mmap,
+        Ptr{Cvoid},
+        (Ptr{Cvoid}, Csize_t, Cint, Cint, Cint, Int64),
+        Ptr{Cvoid}(0),
+        Csize_t(page_bytes),
+        PROT_READ_FLAG,
+        MAP_PRIVATE_FLAG | MAP_ANON_FLAG,
+        Cint(-1),
+        Int64(0),
+    )
+    @assert reinterpret(Int, base) != -1
+    result = ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), base, Csize_t(page_bytes), MADV_POPULATE_READ)
+    ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), base, Csize_t(page_bytes))
+    return result == 0
+end
+
+# The number of bytes of the memory which holds the stored entries `entry_range` of the `array`.
+function stored_entries_bytes(array::AbstractArray, entry_range::AbstractUnitRange{<:Integer})::Int
+    n_bytes = 0
+    for memory in stored_entries_memory(array, entry_range)
+        n_bytes += memory_bytes(memory)
+    end
+    return n_bytes
+end
+
+# The number of bytes of the `memory`.
+function memory_bytes(memory::AbstractVector)::Int
+    return length(memory) * sizeof(eltype(memory))
+end
+
+# Give the kernel the `advice` (`MADV_WILLNEED` or `MADV_POPULATE_READ`) for the pages of the `memory`. Failures are
+# logged once, as the advice is advisory.
+function advise_memory(memory::AbstractVector, advice::Cint)::Nothing
+    if !isempty(memory)
+        GC.@preserve memory begin
+            address, n_bytes = page_aligned(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
+            result = ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), address, Csize_t(n_bytes), advice)
+            if result != 0
+                @warn "madvise $(advice) of $(n_bytes) bytes failed: $(Base.Libc.strerror())" maxlog = 1  # UNTESTED
+            end
+        end
+    end
+    return nothing
+end
+
+# Whether all the pages of the `memory` are resident, by `mincore`.
+function is_memory_resident(memory::AbstractVector)::Bool
+    if isempty(memory)
+        return true  # UNTESTED
+    end
+    GC.@preserve memory begin
+        address, n_bytes = page_aligned(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
+        page_bytes = Int(ccall(:getpagesize, Cint, ()))
+        residency = Vector{UInt8}(undef, div(n_bytes, page_bytes))
+        result = ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), address, Csize_t(n_bytes), residency)
+        return result == 0 && all(page_residency -> page_residency & 0x01 != 0, residency)
+    end
+end
+
+# The page-aligned address and length of the pages which hold the `n_bytes` at the `address`.
+function page_aligned(address::Ptr{UInt8}, n_bytes::Integer)::Tuple{Ptr{Cvoid}, Int}
+    page_bytes = UInt(ccall(:getpagesize, Cint, ()))
+    first_address = UInt(address) & ~(page_bytes - 1)
+    end_address = (UInt(address) + UInt(n_bytes) + page_bytes - 1) & ~(page_bytes - 1)
+    return (Ptr{Cvoid}(first_address), Int(end_address - first_address))
+end
+
+"""
+    touch_mapped_pages(array::AbstractArray)::Nothing
+    touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
+
+Make the pages of the data of the `array` resident, so that a memory-mapped file is in the page cache before code reads
+it in another order (e.g., the columns of each group in turn). This prefetches its stored entries (see
+[`with_stored_entries_prefetch`](@ref)) and waits for all of them. The `colptr` of a `SparseMatrixCSC` is read too. An
+array with no memory of its stored entries is left alone. Nothing is read if the data is larger than half of the
+available memory, since the page cache couldn't keep it.
+
+Given the `entries` of a `vector`, this reads the pages of just these entries, in order, without starting a task. This
+is for code that already reads different parts of the data in parallel.
+"""
+function touch_mapped_pages(array::AbstractArray)::Nothing
+    n_entries = something(n_stored_values(array), length(array))
+    if n_entries > 0 && is_small_enough_to_touch(stored_entries_bytes(array, 1:n_entries))
+        with_stored_entries_prefetch(array) do prefetch
+            wait_for_stored_entries(prefetch, n_entries)
+            return nothing
+        end
+    end
     return nothing
 end
 
 function touch_mapped_pages(matrix::SparseMatrixCSC)::Nothing
-    touch_vectors_pages((SparseArrays.getcolptr(matrix), rowvals(matrix), nonzeros(matrix)))
+    colptr = SparseArrays.getcolptr(matrix)
+    touch_mapped_pages(colptr, 1:length(colptr))
+    invoke(touch_mapped_pages, Tuple{AbstractArray}, matrix)
     return nothing
 end
 
@@ -288,40 +694,14 @@ function touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:In
     return nothing
 end
 
-# The bytes each position of the parallel loop of `touch_mapped_pages` reads the pages of.
-const TOUCH_CHUNK_BYTES = 8 << 20
-
-function touch_vectors_pages(arrays::Tuple)::Nothing
-    n_bytes_per_array = Int[sizeof(array) for array in arrays]
-    if is_small_enough_to_touch(sum(n_bytes_per_array))
-        n_chunks_per_array = Int[cld(n_bytes, TOUCH_CHUNK_BYTES) for n_bytes in n_bytes_per_array]
-        n_chunks = sum(n_chunks_per_array)
-        if n_chunks > 0
-            GC.@preserve arrays begin
-                address_per_array = Ptr{UInt8}[Ptr{UInt8}(pointer(array)) for array in arrays]
-                parallel_loop_wo_rng(1:n_chunks; name = "touch_mapped_pages") do chunk_index
-                    array_index = 1
-                    while chunk_index > n_chunks_per_array[array_index]
-                        chunk_index -= n_chunks_per_array[array_index]
-                        array_index += 1
-                    end
-                    first_byte = (chunk_index - 1) * TOUCH_CHUNK_BYTES
-                    n_chunk_bytes = min(TOUCH_CHUNK_BYTES, n_bytes_per_array[array_index] - first_byte)
-                    touch_bytes_pages(address_per_array[array_index] + first_byte, n_chunk_bytes)
-                    return nothing
-                end
-            end
-        end
-    end
-    return nothing
-end
-
-# Read one byte of each memory page of the `n_bytes` starting at the `address`.
+# Read one byte of each memory page of the `n_bytes` starting at the `address`. Each page reaches a safepoint, so a
+# garbage collection doesn't wait for a page fault on each of them.
 function touch_bytes_pages(address::Ptr{UInt8}, n_bytes::Integer)::Nothing
     if n_bytes > 0
         page_bytes = Int(ccall(:getpagesize, Cint, ()))
         for offset in 0:page_bytes:(n_bytes - 1)
             Base.donotdelete(unsafe_load(address + offset))
+            GC.safepoint()
         end
         Base.donotdelete(unsafe_load(address + n_bytes - 1))
     end

@@ -11,6 +11,10 @@ TanayLabUtilities.MemoryMappings.release_written_files
 TanayLabUtilities.MemoryMappings.remove_written_files
 TanayLabUtilities.MemoryMappings.wait_for_background_syncs
 TanayLabUtilities.MemoryMappings.touch_mapped_pages
+TanayLabUtilities.MemoryMappings.stored_entries_memory
+TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch
+TanayLabUtilities.MemoryMappings.wait_for_stored_entries
+TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch
 ```
 
 ## Index

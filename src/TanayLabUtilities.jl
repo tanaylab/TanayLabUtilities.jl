@@ -79,6 +79,9 @@ include("mostly_read_write_locks.jl")
 include("handoff_rings.jl")
 @reexport using .HandoffRings
 
+include("memory_mappings.jl")
+@reexport using .MemoryMappings
+
 include("parallel_loops.jl")
 @reexport using .ParallelLoops
 
@@ -117,9 +120,6 @@ include("grouped_correlations.jl")
 
 include("chi_squared.jl")
 @reexport using .ChiSquared
-
-include("memory_mappings.jl")
-@reexport using .MemoryMappings
 
 include("band_sweeps.jl")
 @reexport using .BandSweeps

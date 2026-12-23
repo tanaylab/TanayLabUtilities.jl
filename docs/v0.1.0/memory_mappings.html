@@ -281,6 +281,33 @@
 </p>
 <p>New files written here keep their pages in the page cache, so mapping them later in the same process doesn&#39;t read them back from a network server. Their descriptors are held open until they are released, and their data is sent to the server in the background.
 </p>
+<p>Data cold on a network server reads fast only in the order of the file. A prefetch makes the memory of the stored entries of an array resident in that order, ahead of the code which reads them, and that code waits for the entries it is about to read. Consumers don&#39;t call these functions. The loops and readers of the arrays do, so that whatever reads an array through them gets the prefetch. The patterns:
+</p>
+<p>A loop over the columns in order waits for the last entry of each column before reading it:
+</p>
+<pre>
+<code class="language-julia hljs">with_stored_entries_prefetch(matrix) do prefetch
+    parallel_loop_wo_rng(1:size(matrix, 2); name = &quot;...&quot;) do column_index
+        wait_for_stored_entries(prefetch, last_entry_of_column(matrix, column_index))
+        visit(column_index, read_column(reader, column_index))
+        return nothing
+    end
+end
+</code>
+</pre>
+<p>Reading all of an array, to access its storage directly, waits for its last entry:
+</p>
+<pre>
+<code class="language-julia hljs">with_stored_entries_prefetch(array) do prefetch
+    wait_for_stored_entries(prefetch, n_entries)
+    return nothing
+end
+</code>
+</pre>
+<p>Readers of scattered columns (e.g., the columns of each group in turn) wait for the entries of each column they read, inside the same 
+<code>with_stored_entries_prefetch
+</code> around their loop. The prefetch still makes the entries resident in storage order, so a read waits only for entries beyond the frontier.
+</p>
 </div>
 </section>
 </details>
@@ -625,25 +652,164 @@ mmap_with_small_pages(
 touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer})::Nothing
 </code>
 </pre>
-<p>Read one byte of each memory page of the data of the 
+<p>Make the pages of the data of the 
 <code>array
-</code>, so that the pages of a memory-mapped file are in the page cache before code reads them in another order (e.g., the columns of each group in turn). Cold data on a network server reads fast only in the order of the file, so this reads it in that order, in parallel. The data of a dense 
-<code>Array
-</code>, or the 
+</code> resident, so that a memory-mapped file is in the page cache before code reads it in another order (e.g., the columns of each group in turn). This prefetches its stored entries (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>with_stored_entries_prefetch
+</code>
+</a>) and waits for all of them. The 
 <code>colptr
-</code>, 
-<code>rowval
-</code> and 
-<code>nzval
 </code> of a 
 <code>SparseMatrixCSC
-</code>, is read. Any other array is left alone. Nothing is read if the data is larger than half of the available memory, since the page cache couldn&#39;t keep it.
+</code> is read too. An array with no memory of its stored entries is left alone. Nothing is read if the data is larger than half of the available memory, since the page cache couldn&#39;t keep it.
 </p>
 <p>Given the 
 <code>entries
 </code> of a 
 <code>vector
-</code>, this reads the pages of just these entries, in order, without starting a parallel loop. This is for code that already reads different parts of the data in parallel.
+</code>, this reads the pages of just these entries, in order, without starting a task. This is for code that already reads different parts of the data in parallel.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.stored_entries_memory">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.stored_entries_memory">
+<code>TanayLabUtilities.MemoryMappings.stored_entries_memory
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">stored_entries_memory(
+    array::AbstractArray,
+    entry_range::AbstractUnitRange{&lt;:Integer},
+)::Vector{AbstractVector}
+</code>
+</pre>
+<p>The memory that holds the stored entries 
+<code>entry_range
+</code> of the 
+<code>array
+</code>, as views of the vectors that hold it, one per vector. The entries are those of 
+<code>rowvals
+</code> and 
+<code>nonzeros
+</code> for a sparse matrix, and the elements in storage order for a dense array, so entry 
+<code>k
+</code> of every vector of a sparse matrix is the same entry. This is empty for an array whose entries are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g., compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these entries.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">with_stored_entries_prefetch(action::Function, array::AbstractArray)::Any
+</code>
+</pre>
+<p>Call the 
+<code>action
+</code> with a prefetch of the stored entries of the 
+<code>array
+</code> (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.stored_entries_memory">
+<code>stored_entries_memory
+</code>
+</a>), and return its result. The prefetch makes the memory of the entries resident in storage order, ahead of the code which reads them, which waits for them with 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_stored_entries">
+<code>wait_for_stored_entries
+</code>
+</a>. It stops when the 
+<code>action
+</code> returns or throws. The 
+<code>action
+</code> is given 
+<code>nothing
+</code> if the array has no stored entries, or no memory they are in.
+</p>
+<p>The prefetch first tells the kernel it will need the memory (
+<code>MADV_WILLNEED
+</code>), in chunks of at most a quarter of the available memory, the next one when the pieces reach the last quarter of the previous one. It then makes 8 MB pieces of it resident, in order. If the kernel supports 
+<code>MADV_POPULATE_READ
+</code> (Linux 5.14 and later), each waiting worker populates the next pieces itself, so many reads are in flight. Otherwise, one task on the 
+<code>:interactive
+</code> thread pool touches the pages of each piece, skipping a piece whose pages are already resident. Prefetching is advisory. If it fails, the error is logged, the waiters are released, and the reads fault the pages as they would without it. The pages behind the readers are left for the kernel to evict.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.wait_for_stored_entries">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.wait_for_stored_entries">
+<code>TanayLabUtilities.MemoryMappings.wait_for_stored_entries
+</code>
+</a> — 
+<span class="docstring-category">Function
+</span>
+</summary>
+<section>
+<div>
+<pre>
+<code class="language-julia hljs">wait_for_stored_entries(prefetch::Maybe{StoredEntriesPrefetch}, last_entry::Integer)::Nothing
+</code>
+</pre>
+<p>Return once the memory of the stored entries 
+<code>1:last_entry
+</code> of the array of the 
+<code>prefetch
+</code> is resident, or the prefetch stopped. If the workers populate the prefetch, this populates the next pieces until then, unless others already are. Given 
+<code>nothing
+</code> (see 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>with_stored_entries_prefetch
+</code>
+</a>), this returns at once.
+</p>
+</div>
+</section>
+</details>
+</article>
+<article>
+<details class="docstring" open="true">
+<summary id="TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch">
+<a class="docstring-binding" href="#TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch">
+<code>TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch
+</code>
+</a> — 
+<span class="docstring-category">Type
+</span>
+</summary>
+<section>
+<div>
+<p>A prefetch of the stored entries of an array, made by 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>with_stored_entries_prefetch
+</code>
+</a>. Its frontier is the number of leading entries whose memory is resident. 
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_stored_entries">
+<code>wait_for_stored_entries
+</code>
+</a> waits for the frontier.
 </p>
 </div>
 </section>
@@ -661,6 +827,12 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 <li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings">
 <code>TanayLabUtilities.MemoryMappings
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch">
+<code>TanayLabUtilities.MemoryMappings.StoredEntriesPrefetch
 </code>
 </a>
 </li>
@@ -695,6 +867,12 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 </a>
 </li>
 <li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.stored_entries_memory">
+<code>TanayLabUtilities.MemoryMappings.stored_entries_memory
+</code>
+</a>
+</li>
+<li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.sync_in_background">
 <code>TanayLabUtilities.MemoryMappings.sync_in_background
 </code>
@@ -709,6 +887,18 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 <li>
 <a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_background_syncs">
 <code>TanayLabUtilities.MemoryMappings.wait_for_background_syncs
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.wait_for_stored_entries">
+<code>TanayLabUtilities.MemoryMappings.wait_for_stored_entries
+</code>
+</a>
+</li>
+<li>
+<a href="memory_mappings.html#TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch">
+<code>TanayLabUtilities.MemoryMappings.with_stored_entries_prefetch
 </code>
 </a>
 </li>
