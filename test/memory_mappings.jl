@@ -442,6 +442,16 @@ nested_test("memory_mappings") do
             end
         end
 
+        nested_test("strings") do
+            strings = fill("a", 2, 3)
+            @test isempty(stored_entries_memory(strings, 1:6))
+            touch_mapped_pages(strings)
+            sparse_strings = SparseMatrixCSC(2, 3, [1, 2, 3, 4], [1, 2, 1], ["a", "b", "c"])
+            memory = stored_entries_memory(sparse_strings, 1:3)
+            @test length(memory) == 1
+            @test memory[1] == rowvals(sparse_strings)
+        end
+
         nested_test("no memory") do
             vector = collect(Float64, 1:10)
             @test isempty(stored_entries_memory(view(vector, 1:2:10), 1:5))

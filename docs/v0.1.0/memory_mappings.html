@@ -703,7 +703,9 @@ touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{&lt;:Integer}
 <code>nonzeros
 </code> for a sparse matrix, and the elements in storage order for a dense array, so entry 
 <code>k
-</code> of every vector of a sparse matrix is the same entry. This is empty for an array whose entries are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g., compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these entries.
+</code> of every vector of a sparse matrix is the same entry. Only vectors of bits types hold their values, so a vector of other values (e.g., 
+<code>String
+</code>) is left out. This is empty for an array whose entries are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g., compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these entries.
 </p>
 </div>
 </section>

@@ -291,8 +291,9 @@ end
 
 The memory that holds the stored entries `entry_range` of the `array`, as views of the vectors that hold it, one per
 vector. The entries are those of `rowvals` and `nonzeros` for a sparse matrix, and the elements in storage order for a
-dense array, so entry `k` of every vector of a sparse matrix is the same entry. This is empty for an array whose entries
-are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g.,
+dense array, so entry `k` of every vector of a sparse matrix is the same entry. Only vectors of bits types hold their
+values, so a vector of other values (e.g., `String`) is left out. This is empty for an array whose entries are in no
+memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g.,
 compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these
 entries.
 """
@@ -301,14 +302,32 @@ function stored_entries_memory(::AbstractArray, ::AbstractUnitRange{<:Integer}):
 end
 
 function stored_entries_memory(array::Array, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
-    return AbstractVector[view(vec(array), entry_range)]
+    memory = AbstractVector[]
+    push_values_memory!(memory, vec(array), entry_range)
+    return memory
 end
 
 function stored_entries_memory(
     matrix::SparseMatrixCSC,
     entry_range::AbstractUnitRange{<:Integer},
 )::Vector{AbstractVector}
-    return AbstractVector[view(rowvals(matrix), entry_range), view(nonzeros(matrix), entry_range)]
+    memory = AbstractVector[]
+    push_values_memory!(memory, rowvals(matrix), entry_range)
+    push_values_memory!(memory, nonzeros(matrix), entry_range)
+    return memory
+end
+
+# Push the memory of the `entry_range` of the `values` to the `memory`, if the values are held in it. Values which
+# aren't bits (e.g., `String`) are held elsewhere, and the vector holds only references to them.
+function push_values_memory!(
+    memory::Vector{AbstractVector},
+    values::AbstractVector,
+    entry_range::AbstractUnitRange{<:Integer},
+)::Nothing
+    if isbitstype(eltype(values))
+        push!(memory, view(values, entry_range))
+    end
+    return nothing
 end
 
 function stored_entries_memory(array::NamedArray, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
