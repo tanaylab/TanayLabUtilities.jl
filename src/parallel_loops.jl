@@ -1484,7 +1484,7 @@ function with_column_reader_per_worker(
         if prefetch === nothing
             return action(column_reader_per_worker)
         else
-            return action(ColumnReader[prefetching_reader(reader, prefetch) for reader in column_reader_per_worker])
+            return action(prefetching_reader_per_worker(column_reader_per_worker, prefetch))
         end
     end
 end
@@ -1514,6 +1514,27 @@ end
 
 function read_storage(reader::ViewColumnReader)::AbstractMatrix
     return read_storage(reader.parent_reader)
+end
+
+# The reader of each worker, reading its columns after waiting for the `prefetch` of its storage. The readers of the
+# workers have one type, and the vector has it, so reading a column and visiting it are static calls.
+function prefetching_reader_per_worker(
+    column_reader_per_worker::AbstractVector{<:ColumnReader},
+    prefetch::StoredEntriesPrefetch,
+)::AbstractVector{<:ColumnReader}
+    first_reader = prefetching_reader(column_reader_per_worker[1], prefetch)
+    return prefetching_reader_per_worker(first_reader, column_reader_per_worker, prefetch)
+end
+
+function prefetching_reader_per_worker(
+    first_reader::R,
+    column_reader_per_worker::AbstractVector{<:ColumnReader},
+    prefetch::StoredEntriesPrefetch,
+)::Vector{R} where {R <: ColumnReader}
+    return R[
+        worker_id == 1 ? first_reader : prefetching_reader(column_reader_per_worker[worker_id], prefetch) for
+        worker_id in eachindex(column_reader_per_worker)
+    ]
 end
 
 # The `reader`, reading its columns after waiting for the `prefetch` of its storage. A view is read through its parent's

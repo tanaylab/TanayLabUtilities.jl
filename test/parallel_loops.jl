@@ -1021,6 +1021,41 @@ nested_test("parallel_loops") do
                 @test n_more_columns_bytes(sparse_view) - n_more_columns_bytes(sparse_wide_values) < 1000
             end
         end
+
+        nested_test("nothing is allocated per column of a parallel loop") do
+            wide_values = rand(7, 2_000)
+            sparse_wide_values = sparse(wide_values .* (wide_values .> 0.5))
+            sums = zeros(2_000)
+            total_per_worker = zeros(max_worker_id(2_000))
+
+            # The bytes allocated for reading 1,900 more columns of the `matrix`, in a parallel loop whose visitor
+            # captures several values.
+            function n_more_parallel_columns_bytes(matrix::AbstractMatrix)::Int
+                function parallel_sum_columns!(columns::AbstractVector{<:Integer})::Nothing
+                    parallel_foreach_column_wo_rng(matrix; columns) do position, column_index, column
+                        column_sum = sum(column)
+                        sums[column_index] = column_sum
+                        total_per_worker[current_worker_id(position, length(columns))] += column_sum
+                        return nothing
+                    end
+                    return nothing
+                end
+                parallel_sum_columns!(1:100)
+                parallel_sum_columns!(1:2_000)
+                n_few_bytes = @allocated parallel_sum_columns!(1:100)
+                n_many_bytes = @allocated parallel_sum_columns!(1:2_000)
+                return n_many_bytes - n_few_bytes
+            end
+
+            for matrix in (wide_values, sparse_wide_values)
+                @test n_more_parallel_columns_bytes(matrix) < 1000
+            end
+            with_prefetch_overrides(false; piece_bytes = 16) do
+                for matrix in (wide_values, sparse_wide_values)
+                    @test n_more_parallel_columns_bytes(matrix) < 1000
+                end
+            end
+        end
     end
 
     nested_test("parallel_reduce_columns") do
