@@ -452,6 +452,59 @@ nested_test("memory_mappings") do
             end
         end
 
+        nested_test("columns") do
+            with_prefetch_overrides(false; piece_bytes = 8 * 1024) do
+                n_rows = 1024
+                n_columns = 64
+                vector = mapped_evicted_vector(directory, "columns.bin", collect(Float64, 1:(n_rows * n_columns)))
+                matrix = reshape(vector, n_rows, n_columns)
+                with_stored_entries_prefetch(matrix; columns = [64, 2, 3, 63]) do prefetch
+                    @test prefetch.first_entry_per_range == [n_rows + 1, 62 * n_rows + 1]
+                    @test prefetch.n_entries == 4 * n_rows
+                    wait_for_stored_entries(prefetch, 10 * n_rows)
+                    @test prefetch.n_populated_entries >= 2 * n_rows
+                    wait_for_stored_entries(prefetch, n_columns * n_rows)
+                    @test prefetch.n_populated_entries == 4 * n_rows
+                    return nothing
+                end
+            end
+        end
+
+        nested_test("no covered entries") do
+            with_prefetch_overrides(false; piece_bytes = 16) do
+                matrix = SparseMatrixCSC(2, 4, [1, 3, 3, 3, 5], [1, 2, 1, 2], [1.0, 2.0, 3.0, 4.0])
+                for columns in (Int[], 1:0, 2:3, [3, 2])
+                    with_stored_entries_prefetch(matrix; columns) do prefetch
+                        @test prefetch === nothing
+                        return nothing
+                    end
+                end
+                with_stored_entries_prefetch(matrix; columns = [4]) do prefetch
+                    @test prefetch.n_entries == 2
+                    wait_for_stored_entries(prefetch, 2)
+                    wait_for_stored_entries(prefetch, 4)
+                    @test prefetch.n_populated_entries == 2
+                    return nothing
+                end
+            end
+        end
+
+        nested_test("in a parallel loop") do
+            with_prefetch_overrides(false) do
+                vector = collect(Float64, 1:(256 * 1024))
+                is_prefetched_per_position = zeros(Bool, 2)
+                parallel_loop_wo_rng(1:2; name = "prefetches") do position
+                    with_stored_entries_prefetch(vector) do prefetch
+                        is_prefetched_per_position[position] = prefetch !== nothing
+                        wait_for_stored_entries(prefetch, length(vector))
+                        return nothing
+                    end
+                    return nothing
+                end
+                @test !any(is_prefetched_per_position)
+            end
+        end
+
         nested_test("strings") do
             strings = fill("a", 2, 3)
             @test isempty(stored_entries_memory(strings, 1:6))

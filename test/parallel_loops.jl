@@ -1029,10 +1029,17 @@ nested_test("parallel_loops") do
             total_per_worker = zeros(max_worker_id(2_000))
 
             # The bytes allocated for reading 1,900 more columns of the `matrix`, in a parallel loop whose visitor
-            # captures several values.
-            function n_more_parallel_columns_bytes(matrix::AbstractMatrix)::Int
+            # captures several values, through the `column_reader_per_worker` if given.
+            function n_more_parallel_columns_bytes(
+                matrix::AbstractMatrix;
+                column_reader_per_worker::Maybe{AbstractVector{<:ColumnReader}} = nothing,
+            )::Int
                 function parallel_sum_columns!(columns::AbstractVector{<:Integer})::Nothing
-                    parallel_foreach_column_wo_rng(matrix; columns) do position, column_index, column
+                    parallel_foreach_column_wo_rng(
+                        matrix;
+                        columns,
+                        column_reader_per_worker,
+                    ) do position, column_index, column
                         column_sum = sum(column)
                         sums[column_index] = column_sum
                         total_per_worker[current_worker_id(position, length(columns))] += column_sum
@@ -1050,9 +1057,18 @@ nested_test("parallel_loops") do
             for matrix in (wide_values, sparse_wide_values)
                 @test n_more_parallel_columns_bytes(matrix) < 1000
             end
+
+            # A prefetch allocates per piece, and a piece of 16 bytes is about a column, so the readers are made, and
+            # their prefetch completed, before the measured loops.
             with_prefetch_overrides(false; piece_bytes = 16) do
                 for matrix in (wide_values, sparse_wide_values)
-                    @test n_more_parallel_columns_bytes(matrix) < 1000
+                    with_column_reader_per_worker(matrix; n_positions = 2_000) do column_reader_per_worker
+                        @test column_reader_per_worker[1] isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader
+                        prefetch = column_reader_per_worker[1].prefetch
+                        wait_for_stored_entries(prefetch, prefetch.n_array_entries)
+                        @test n_more_parallel_columns_bytes(matrix; column_reader_per_worker) < 1000
+                        return nothing
+                    end
                 end
             end
         end
@@ -1208,6 +1224,36 @@ nested_test("parallel_loops") do
                         end
                         @test isapprox(sums, [sum(matrix[:, columns]) for columns in columns_per_group])
                         @test isapprox(column_sums(matrix), vec(sum(matrix; dims = 1)))
+                    end
+                end
+            end
+        end
+
+        nested_test("columns") do
+            with_prefetch_overrides(false; piece_bytes = 16) do
+                for matrix in (values, sparse_values)
+                    matrix_view = view(matrix, :, [5, 2])
+                    with_column_reader_per_worker(matrix_view; n_positions = 2) do column_reader_per_worker
+                        prefetch = column_reader_per_worker[1].parent_reader.prefetch
+                        @test prefetch.n_entries == count(!iszero, matrix[:, [2, 5]])
+                        @test read_column(column_reader_per_worker[1], 1) == matrix[:, 5]
+                        return nothing
+                    end
+                    with_column_reader_per_worker(
+                        matrix_view;
+                        columns = [2],
+                        n_positions = 1,
+                    ) do column_reader_per_worker
+                        prefetch = column_reader_per_worker[1].parent_reader.prefetch
+                        @test prefetch.n_entries == count(!iszero, matrix[:, [2]])
+                        @test read_column(column_reader_per_worker[1], 2) == matrix[:, 2]
+                        return nothing
+                    end
+                    with_column_reader_per_worker(matrix; columns = [4], n_positions = 1) do column_reader_per_worker
+                        prefetch = column_reader_per_worker[1].prefetch
+                        @test prefetch.n_entries == count(!iszero, matrix[:, [4]])
+                        @test read_column(column_reader_per_worker[1], 4) == matrix[:, 4]
+                        return nothing
                     end
                 end
             end

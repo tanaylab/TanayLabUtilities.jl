@@ -19,7 +19,7 @@ A loop over the columns in order waits for the last entry of each column before 
 ```julia
 with_stored_entries_prefetch(matrix) do prefetch
     parallel_loop_wo_rng(1:size(matrix, 2); name = "...") do column_index
-        wait_for_stored_entries(prefetch, last_entry_of_column(matrix, column_index))
+        wait_for_stored_entries(prefetch, last_stored_entry_of_column(matrix, column_index))
         visit(column_index, read_column(reader, column_index))
         return nothing
     end
@@ -37,7 +37,10 @@ end
 
 Readers of scattered columns (e.g., the columns of each group in turn) wait for the entries of each column they read,
 inside the same `with_stored_entries_prefetch` around their loop. The prefetch still makes the entries resident in
-storage order, so a read waits only for entries beyond the frontier.
+storage order, so a read waits only for entries beyond the frontier. Readers of some of the columns pass them as
+`columns`, so only their entries are prefetched.
+
+Code inside a parallel loop gets no prefetch, so its reads fault their pages, in parallel.
 """
 module MemoryMappings
 
@@ -62,6 +65,7 @@ using NamedArrays
 using SparseArrays
 
 import ..MatrixLayouts.n_stored_values
+import SparseArrays.AbstractSparseMatrixCSC
 
 import Mmap
 
@@ -417,11 +421,15 @@ const IS_POPULATED_BY_WORKERS_OVERRIDE = Ref{Maybe{Bool}}(nothing)
 const IS_POPULATE_READ_SUPPORTED = Ref{Maybe{Bool}}(nothing)
 
 """
-A prefetch of the stored entries of an array, made by [`with_stored_entries_prefetch`](@ref). Its frontier is the
-number of leading entries whose memory is resident. [`wait_for_stored_entries`](@ref) waits for the frontier.
+A prefetch of the stored entries of an array, or of some of its columns, made by [`with_stored_entries_prefetch`](@ref).
+The entries it covers are ranges of the stored entries, in storage order. Its frontier is the number of leading covered
+entries whose memory is resident. [`wait_for_stored_entries`](@ref) waits for the frontier.
 """
 mutable struct StoredEntriesPrefetch
     const array::AbstractArray
+    const n_array_entries::Int
+    const first_entry_per_range::Vector{Int}
+    const n_entries_before_per_range::Vector{Int}
     const n_entries::Int
     const n_entries_per_piece::Int
     const n_entries_per_chunk::Int
@@ -436,13 +444,21 @@ mutable struct StoredEntriesPrefetch
 end
 
 """
-    with_stored_entries_prefetch(action::Function, array::AbstractArray)::Any
+    with_stored_entries_prefetch(
+        action::Function,
+        array::AbstractArray;
+        columns::Maybe{AbstractVector{<:Integer}} = nothing,
+    )::Any
 
-Call the `action` with a prefetch of the stored entries of the `array` (see [`stored_entries_memory`](@ref)), and
-return its result. The prefetch makes the memory of the entries resident in storage order, ahead of the code which
-reads them, which waits for them with [`wait_for_stored_entries`](@ref). It stops when the `action` returns or throws.
-The `action` is given `nothing` if the memory of the stored entries of the array is less than one 8 MB piece (e.g., it
-has no stored entries, or no memory they are in), as prefetching it would cost more than it saves.
+Call the `action` with a prefetch of the stored entries of the `array` (see [`stored_entries_memory`](@ref)), and return
+its result. Given `columns` (in any order) of a matrix, the prefetch covers only their stored entries. Waiting for an
+entry of another column waits for the covered entries before it. The prefetch makes the memory of the entries resident
+in storage order, ahead of the code which reads them, which waits for them with [`wait_for_stored_entries`](@ref). It
+stops when the `action` returns or throws. The `action` is given `nothing` if the memory of the covered entries is less
+than one 8 MB piece (e.g., there are no stored entries, or no memory they are in), as prefetching it would cost more
+than it saves. It is also given `nothing` inside a parallel loop (see `is_in_parallel_loop` of `ParallelLoops`). Without
+`MADV_POPULATE_READ`, the prefetches of the iterations would be populated one after another, by the one thread of the
+`:interactive` pool, and each iteration would wait for the prefetches before its own.
 
 The prefetch first tells the kernel it will need the memory (`MADV_WILLNEED`), in chunks of at most a quarter of the
 available memory, the next one when the pieces reach the last quarter of the previous one. It then makes 8 MB pieces of
@@ -452,8 +468,17 @@ touches the pages of each piece, skipping a piece whose pages are already reside
 fails, the error is logged, the waiters are released, and the reads fault the pages as they would without it. The pages
 behind the readers are left for the kernel to evict.
 """
-function with_stored_entries_prefetch(action::Function, array::AbstractArray)::Any
-    prefetch = new_stored_entries_prefetch(array)
+function with_stored_entries_prefetch(
+    action::Function,
+    array::AbstractArray;
+    columns::Maybe{AbstractVector{<:Integer}} = nothing,
+)::Any
+    # The loops of `ParallelLoops`, which is loaded after this module, set this key.
+    prefetch = if haskey(task_local_storage(), :is_in_parallel_loop)
+        nothing
+    else
+        new_stored_entries_prefetch(array, columns)
+    end
     if prefetch === nothing
         return action(nothing)
     end
@@ -467,21 +492,22 @@ end
 """
     wait_for_stored_entries(prefetch::Maybe{StoredEntriesPrefetch}, last_entry::Integer)::Nothing
 
-Return once the memory of the stored entries `1:last_entry` of the array of the `prefetch` is resident, or the prefetch
-stopped. If the workers populate the prefetch, this populates the next pieces until then, unless others already are.
-Given `nothing` (see [`with_stored_entries_prefetch`](@ref)), this returns at once.
+Return once the memory of the covered stored entries `1:last_entry` of the array of the `prefetch` is resident, or the
+prefetch stopped. If the workers populate the prefetch, this populates the next pieces until then, unless others already
+are. Given `nothing` (see [`with_stored_entries_prefetch`](@ref)), this returns at once.
 """
 function wait_for_stored_entries(::Nothing, ::Integer)::Nothing
     return nothing
 end
 
 function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::Integer)::Nothing
-    @assert last_entry <= prefetch.n_entries
-    if (@atomic prefetch.n_populated_entries) >= last_entry || (@atomic prefetch.is_stopped)
+    @assert last_entry <= prefetch.n_array_entries
+    n_covered_entries = n_covered_entries_through(prefetch, last_entry)
+    if (@atomic prefetch.n_populated_entries) >= n_covered_entries || (@atomic prefetch.is_stopped)
         return nothing
     end
     lock(prefetch.condition) do
-        while (@atomic prefetch.n_populated_entries) < last_entry && !(@atomic prefetch.is_stopped)
+        while (@atomic prefetch.n_populated_entries) < n_covered_entries && !(@atomic prefetch.is_stopped)
             if prefetch.is_populated_by_workers && prefetch.n_claimed_pieces < length(prefetch.is_populated_per_piece)
                 prefetch.n_claimed_pieces += 1
                 piece_index = prefetch.n_claimed_pieces
@@ -501,16 +527,33 @@ function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::In
     return nothing
 end
 
-# A prefetch of the stored entries of the `array`, or `nothing` if their memory is less than one piece.
-# It is started: the first chunk is advised, and the populating task, if any, runs.
-function new_stored_entries_prefetch(array::AbstractArray)::Maybe{StoredEntriesPrefetch}
-    n_entries = something(n_stored_values(array), length(array))
-    if n_entries == 0
+# A prefetch of the stored entries of the `array`, or of its `columns`, or `nothing` if their memory is less than one
+# piece. It is started: the first chunk is advised, and the populating task, if any, runs.
+function new_stored_entries_prefetch(
+    array::AbstractArray,
+    columns::Maybe{AbstractVector{<:Integer}},
+)::Maybe{StoredEntriesPrefetch}
+    n_array_entries = something(n_stored_values(array), length(array))
+    if n_array_entries == 0
         return nothing
     end
     sizes_override = PREFETCH_SIZES_OVERRIDE[]
     piece_bytes = sizes_override === nothing ? PREFETCH_PIECE_BYTES : sizes_override[1]
-    n_bytes = stored_entries_bytes(array, 1:n_entries)
+    n_array_bytes = stored_entries_bytes(array, 1:n_array_entries)
+    if n_array_bytes < piece_bytes
+        return nothing
+    end
+    first_entry_per_range, n_entries_before_per_range = covered_entry_ranges(array, n_array_entries, columns)
+    n_entries = n_entries_before_per_range[end]
+    n_bytes = if n_entries == n_array_entries
+        n_array_bytes
+    else
+        sum(
+            memory_bytes,
+            covered_entries_memory(array, first_entry_per_range, n_entries_before_per_range, 1:n_entries);
+            init = 0,
+        )
+    end
     if n_bytes < piece_bytes
         return nothing
     end
@@ -524,6 +567,9 @@ function new_stored_entries_prefetch(array::AbstractArray)::Maybe{StoredEntriesP
     is_populated_by_workers = something(IS_POPULATED_BY_WORKERS_OVERRIDE[], is_populate_read_supported())
     prefetch = StoredEntriesPrefetch(
         array,
+        n_array_entries,
+        first_entry_per_range,
+        n_entries_before_per_range,
         n_entries,
         n_entries_per_piece,
         n_pieces_per_chunk * n_entries_per_piece,
@@ -575,7 +621,117 @@ function (populate_stored_entries::PopulateStoredEntries)()::Nothing
     return nothing
 end
 
-# The stored entries of the piece `piece_index` of the `prefetch`.
+# The first entry of each range of the stored entries of the `array` that a prefetch covers, and the number of covered
+# entries before each range, followed by their total: all the entries, or those of the `columns` of a matrix, in storage
+# order. The entries of adjacent columns are one range.
+function covered_entry_ranges(::AbstractArray, n_array_entries::Integer, ::Nothing)::Tuple{Vector{Int}, Vector{Int}}
+    return (Int[1], Int[0, n_array_entries])
+end
+
+function covered_entry_ranges(
+    matrix::AbstractMatrix,
+    ::Integer,
+    columns::AbstractUnitRange{<:Integer},
+)::Tuple{Vector{Int}, Vector{Int}}
+    if isempty(columns)
+        return (Int[], Int[0])
+    end
+    first_entry = last_stored_entry_of_column(matrix, first(columns) - 1) + 1
+    last_entry = last_stored_entry_of_column(matrix, last(columns))
+    if last_entry < first_entry
+        return (Int[], Int[0])
+    else
+        return (Int[first_entry], Int[0, last_entry - first_entry + 1])
+    end
+end
+
+function covered_entry_ranges(
+    matrix::AbstractMatrix,
+    ::Integer,
+    columns::AbstractVector{<:Integer},
+)::Tuple{Vector{Int}, Vector{Int}}
+    first_entry_per_range = Int[]
+    n_entries_before_per_range = Int[0]
+    last_covered_entry = 0
+    for column_index in (issorted(columns) ? columns : sort(columns))
+        first_entry = last_stored_entry_of_column(matrix, column_index - 1) + 1
+        last_entry = last_stored_entry_of_column(matrix, column_index)
+        if last_entry >= first_entry && last_entry > last_covered_entry
+            n_column_entries = last_entry - first_entry + 1
+            if !isempty(first_entry_per_range) && first_entry == last_covered_entry + 1
+                n_entries_before_per_range[end] += n_column_entries
+            else
+                push!(first_entry_per_range, first_entry)
+                push!(n_entries_before_per_range, n_entries_before_per_range[end] + n_column_entries)
+            end
+            last_covered_entry = last_entry
+        end
+    end
+    return (first_entry_per_range, n_entries_before_per_range)
+end
+
+# The index of the last stored entry of the column `column_index` of the `storage` (in storage order). This is before
+# the first entry of the column if it has none.
+function last_stored_entry_of_column(storage::AbstractSparseMatrixCSC, column_index::Integer)::Int
+    return Int(SparseArrays.getcolptr(storage)[column_index + 1]) - 1  # NOLINT
+end
+
+function last_stored_entry_of_column(storage::AbstractMatrix, column_index::Integer)::Int
+    return column_index * size(storage, 1)
+end
+
+# The memory of the covered entries `covered_range` (counted among the covered entries) of the `array`, whose ranges are
+# given by `first_entry_per_range` and `n_entries_before_per_range` (see `covered_entry_ranges`).
+function covered_entries_memory(
+    array::AbstractArray,
+    first_entry_per_range::AbstractVector{<:Integer},
+    n_entries_before_per_range::AbstractVector{<:Integer},
+    covered_range::AbstractUnitRange{<:Integer},
+)::Vector{AbstractVector}
+    if length(first_entry_per_range) == 1
+        offset = first_entry_per_range[1] - 1
+        return stored_entries_memory(array, (first(covered_range) + offset):(last(covered_range) + offset))
+    end
+    memory = AbstractVector[]
+    range_index = searchsortedlast(n_entries_before_per_range, first(covered_range) - 1)
+    covered_entry = first(covered_range)
+    while covered_entry <= last(covered_range)
+        last_range_covered_entry = min(last(covered_range), n_entries_before_per_range[range_index + 1])
+        first_entry = first_entry_per_range[range_index] + covered_entry - n_entries_before_per_range[range_index] - 1
+        append!(
+            memory,
+            stored_entries_memory(array, first_entry:(first_entry + last_range_covered_entry - covered_entry)),
+        )
+        covered_entry = last_range_covered_entry + 1
+        range_index += 1
+    end
+    return memory
+end
+
+function covered_entries_memory(
+    prefetch::StoredEntriesPrefetch,
+    covered_range::AbstractUnitRange{<:Integer},
+)::Vector{AbstractVector}
+    return covered_entries_memory(
+        prefetch.array,
+        prefetch.first_entry_per_range,
+        prefetch.n_entries_before_per_range,
+        covered_range,
+    )
+end
+
+# The number of the entries covered by the `prefetch` that are at most `last_entry` (in storage order).
+function n_covered_entries_through(prefetch::StoredEntriesPrefetch, last_entry::Integer)::Int
+    range_index = searchsortedlast(prefetch.first_entry_per_range, last_entry)
+    if range_index == 0
+        return 0
+    end
+    n_entries_before = prefetch.n_entries_before_per_range[range_index]
+    n_range_entries = prefetch.n_entries_before_per_range[range_index + 1] - n_entries_before
+    return n_entries_before + min(last_entry - prefetch.first_entry_per_range[range_index] + 1, n_range_entries)
+end
+
+# The covered entries of the piece `piece_index` of the `prefetch` (counted among the covered entries).
 function piece_entries(prefetch::StoredEntriesPrefetch, piece_index::Integer)::UnitRange{Int}
     first_entry = (piece_index - 1) * prefetch.n_entries_per_piece + 1
     return first_entry:min(prefetch.n_entries, first_entry + prefetch.n_entries_per_piece - 1)
@@ -592,7 +748,7 @@ function populate_piece(prefetch::StoredEntriesPrefetch, piece_index::Integer)::
             end
             return nothing
         end
-        for memory in stored_entries_memory(prefetch.array, entries)
+        for memory in covered_entries_memory(prefetch, entries)
             if prefetch.is_populated_by_workers && is_populate_read_supported()
                 advise_memory(memory, MADV_POPULATE_READ)  # UNTESTED
             elseif !is_memory_resident(memory)
@@ -625,7 +781,7 @@ function advise_next_chunk!(prefetch::StoredEntriesPrefetch)::Nothing
     if prefetch.n_advised_entries < prefetch.n_entries
         first_entry = prefetch.n_advised_entries + 1
         prefetch.n_advised_entries = min(prefetch.n_entries, prefetch.n_advised_entries + prefetch.n_entries_per_chunk)
-        for memory in stored_entries_memory(prefetch.array, first_entry:prefetch.n_advised_entries)
+        for memory in covered_entries_memory(prefetch, first_entry:prefetch.n_advised_entries)
             advise_memory(memory, MADV_WILLNEED)
         end
     end

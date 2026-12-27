@@ -55,6 +55,7 @@ import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
 import ..MatrixLayouts.n_stored_values
 import ..MemoryMappings.StoredEntriesPrefetch
+import ..MemoryMappings.last_stored_entry_of_column
 import ProgressMeter.AbstractProgress
 using Random
 
@@ -1430,6 +1431,7 @@ end
         contiguous::Bool = false,
         policy::Symbol = :greedy_sticky,
         nested::Bool = false,
+        columns::Maybe{AbstractVector{<:Integer}} = nothing,
         n_positions::Integer,
     )::Any
 
@@ -1439,8 +1441,9 @@ with the `policy`, and return its result. There are [`max_worker_id`](@ref)`(n_p
 one group. The `matrix` and the `contiguous` flag are handled as in [`parallel_foreach_column_wo_rng`](@ref), which
 reads its columns through these readers. The readers are valid only while the `action` runs.
 
-While the `action` runs, the stored entries of the matrix are prefetched in storage order (see
-[`with_stored_entries_prefetch`](@ref)), and each [`read_column`](@ref) waits for the entries of its column. Reading
+While the `action` runs, the stored entries of the `columns` of the matrix (by default, all of them) are prefetched in
+storage order (see [`with_stored_entries_prefetch`](@ref)), and each [`read_column`](@ref) waits for the entries of its
+column. A view of a matrix prefetches only the entries of its columns of the parent. Reading
 the columns in their order overlaps the reads from a file with the work on the columns. Reading them in another order
 (e.g., the columns of each group in turn) waits for the prefetch to reach each column.
 
@@ -1477,10 +1480,15 @@ function with_column_reader_per_worker(
     contiguous::Bool = false,
     policy::Symbol = :greedy_sticky,
     nested::Bool = false,
+    columns::Maybe{AbstractVector{<:Integer}} = nothing,
     n_positions::Integer,
 )::Any
     column_reader_per_worker = new_column_reader_per_worker(matrix; contiguous, policy, nested, n_positions)
-    return with_stored_entries_prefetch(read_storage(column_reader_per_worker[1])) do prefetch
+    first_reader = column_reader_per_worker[1]
+    return with_stored_entries_prefetch(
+        read_storage(first_reader);
+        columns = read_storage_columns(first_reader, columns),
+    ) do prefetch
         if prefetch === nothing
             return action(column_reader_per_worker)
         else
@@ -1514,6 +1522,23 @@ end
 
 function read_storage(reader::ViewColumnReader)::AbstractMatrix
     return read_storage(reader.parent_reader)
+end
+
+# The columns of the storage of a `reader` which it reads for its `columns`, or `nothing` for all of them. A view reads
+# its columns of its parent.
+function read_storage_columns(
+    ::ColumnReader,
+    columns::Maybe{AbstractVector{<:Integer}},
+)::Maybe{AbstractVector{<:Integer}}
+    return columns
+end
+
+function read_storage_columns(
+    reader::ViewColumnReader,
+    columns::Maybe{AbstractVector{<:Integer}},
+)::Maybe{AbstractVector{<:Integer}}
+    parent_columns = columns === nothing ? reader.parent_column_indices : reader.parent_column_indices[columns]
+    return read_storage_columns(reader.parent_reader, parent_columns)
 end
 
 # The reader of each worker, reading its columns after waiting for the `prefetch` of its storage. The readers of the
@@ -1551,16 +1576,6 @@ function prefetching_reader(reader::ViewColumnReader, prefetch::StoredEntriesPre
         reader.parent_column_indices,
         reader.buffer,
     )
-end
-
-# The index of the last stored entry of the column `column_index` of the `storage` (in storage order). This is before
-# the first entry of the column if it has none.
-function last_stored_entry_of_column(storage::AbstractSparseMatrixCSC, column_index::Integer)::Int
-    return Int(SparseArrays.getcolptr(storage)[column_index + 1]) - 1  # NOLINT
-end
-
-function last_stored_entry_of_column(storage::AbstractMatrix, column_index::Integer)::Int
-    return column_index * size(storage, 1)
 end
 
 # Whether the columns of a `matrix_view` are read through the columns of its parent, instead of through `plain_array`. A
@@ -1845,7 +1860,15 @@ function parallel_foreach_column_wo_rng(
             progress_chunk,
         )
     if column_reader_per_worker === nothing
-        with_column_reader_per_worker(visit_columns, matrix; contiguous, policy, nested, n_positions = length(columns))
+        with_column_reader_per_worker(
+            visit_columns,
+            matrix;
+            contiguous,
+            policy,
+            nested,
+            columns,
+            n_positions = length(columns),
+        )
     else
         visit_columns(column_reader_per_worker)
     end
@@ -2006,7 +2029,7 @@ function parallel_reduce_columns(
     end
 
     n_batch_leaves = min(n_leaves, max(max_concurrent_workers(), fld(n_columns, n_state_values)))
-    return with_column_reader_per_worker(matrix; n_positions = n_batch_leaves) do column_reader_per_worker
+    return with_column_reader_per_worker(matrix; columns, n_positions = n_batch_leaves) do column_reader_per_worker
         return reduced_batches(
             update_state,
             merge_states,

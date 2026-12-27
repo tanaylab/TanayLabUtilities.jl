@@ -13,6 +13,25 @@ function SparseArrays.getcolptr(matrix::LazyStoredEntries)::AbstractVector{<:Int
     return SparseArrays.getcolptr(matrix.matrix)
 end
 
+# The ranges of the stored entries of a `LazyStoredEntries` whose memory was asked for (e.g., by a prefetch), while
+# recording them.
+const IS_RECORDING_ASKED_ENTRY_RANGES = Ref(false)
+const ASKED_ENTRY_RANGES = UnitRange{Int}[]
+const ASKED_ENTRY_RANGES_LOCK = ReentrantLock()
+
+function TanayLabUtilities.MemoryMappings.stored_entries_memory(
+    matrix::LazyStoredEntries,
+    entry_range::AbstractUnitRange{<:Integer},
+)::Vector{AbstractVector}
+    if IS_RECORDING_ASKED_ENTRY_RANGES[]
+        lock(ASKED_ENTRY_RANGES_LOCK) do
+            push!(ASKED_ENTRY_RANGES, entry_range)
+            return nothing
+        end
+    end
+    return stored_entries_memory(matrix.matrix, entry_range)
+end
+
 function TanayLabUtilities.ParallelLoops.stored_entries_scratch(matrix::LazyStoredEntries)::SparseMatrixCSC
     return matrix.matrix
 end
@@ -165,6 +184,30 @@ nested_test("band_sweeps") do
                     n_extra_windows = div(nnz(sparse_matrix) * 3, 4 * window_entries)
                     @test (n_many_bytes - n_few_bytes) / n_extra_windows < 64
                 end
+            end
+        end
+
+        nested_test("some columns") do
+            with_prefetch_overrides(false; piece_bytes = 1024) do
+                columns = (div(n_columns, 2) + 1):n_columns
+                rows_per_band = split_rows_into_bands(weight_per_row, Threads.nthreads())
+                expected = zeros(UInt32, n_rows, n_columns)
+                expected[:, columns] .= dense_matrix[:, columns]
+                lock(ASKED_ENTRY_RANGES_LOCK) do
+                    empty!(ASKED_ENTRY_RANGES)
+                    return nothing
+                end
+                IS_RECORDING_ASKED_ENTRY_RANGES[] = true
+                try
+                    @test swept_values(lazy_matrix, columns, rows_per_band; window_entries) == expected
+                finally
+                    IS_RECORDING_ASKED_ENTRY_RANGES[] = false
+                end
+                all_entries = 1:nnz(sparse_matrix)
+                first_column_entry = SparseArrays.getcolptr(sparse_matrix)[first(columns)]
+                asked_entry_ranges = lock(() -> filter(!=(all_entries), ASKED_ENTRY_RANGES), ASKED_ENTRY_RANGES_LOCK)
+                @test !isempty(asked_entry_ranges)
+                @test all(entry_range -> first(entry_range) >= first_column_entry, asked_entry_ranges)
             end
         end
     end

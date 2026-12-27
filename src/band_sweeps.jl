@@ -155,11 +155,11 @@ There are at most [`max_concurrent_workers`](@ref) of them. The `columns` are as
 through [`read_stored_entries!`](@ref).
 
 The bands run at the same time, one task each. The columns are cut into windows of whole columns, each with at most
-`window_entries` stored entries, unless a single column has more. Each window passes from the first band to the last,
-so the bands work on different windows at the same time. The stored entries of a lazy matrix are decoded a few windows
-ahead, each band decoding its share of each window. The stored entries are prefetched in storage order (see
-[`with_stored_entries_prefetch`](@ref)), and a window is decoded once the prefetch reaches its last entry. Nothing is
-allocated per window.
+`window_entries` stored entries, unless a single column has more. Each window passes from the first band to the last, so
+the bands work on different windows at the same time. The stored entries of a lazy matrix are decoded a few windows
+ahead, each band decoding its share of each window. The stored entries of the columns are prefetched in storage order
+(see [`with_stored_entries_prefetch`](@ref)), and a window is decoded once the prefetch reaches its last entry. Nothing
+is allocated per window.
 
 If a visit throws, the other bands stop, and its exception is rethrown.
 """
@@ -208,7 +208,7 @@ function sweep_columns_in_bands(
     # The first band to fail fails every ring, which releases the other bands from their waits. Only its exception is
     # rethrown.
     did_fail = Threads.Atomic{Bool}(false)
-    with_stored_entries_prefetch(is_in_memory ? plain_matrix : matrix) do prefetch
+    with_stored_entries_prefetch(is_in_memory ? plain_matrix : matrix; columns) do prefetch
         parallel_loop_wo_rng(1:n_bands; name) do band_index
             try
                 sweep_band!(
