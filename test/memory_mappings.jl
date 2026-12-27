@@ -149,11 +149,20 @@ nested_test("memory_mappings") do
         @test mapped_path_at(address) != realpath(path)
     end
 
+    nested_test("read into memory") do
+        vector = read_file_with_cached_pages(path, Vector{Float64})
+        @test vector == collect(Float64, 1:1000)
+        @test mapped_path_at(UInt(pointer(vector))) != realpath(path)
+        @test read_file_with_cached_pages(path, Matrix{Float64}, (10, 20)) == reshape(collect(Float64, 1:200), 10, 20)
+        @test length(read_file_with_cached_pages(path, Vector{Float64}, 0)) == 0
+        @test_throws "past the end of the file" read_file_with_cached_pages(path, Vector{Float64}, 1001)
+    end
+
     nested_test("reserved") do
         grown_path = joinpath(mktempdir(), "grown.bin")
         write(grown_path, collect(UInt8, 1:100))
         open(grown_path, "r+") do io
-            bytes = mmap_with_small_pages(io, Vector{UInt8}, 100; reserved_bytes = 1 << 20)
+            bytes = mmap_with_small_pages(io, Vector{UInt8}, 100; reserved_kb = 1 << 10)
             @test length(bytes) == 1 << 20
             @test bytes[1:100] == collect(UInt8, 1:100)
             @test occursin(" nh", vm_flags_at(pointer(bytes)))
@@ -177,6 +186,11 @@ nested_test("memory_mappings") do
         wait_for_background_syncs()
         @test held_stream(written_path) !== nothing
         @test reinterpret(Float32, read(written_path)) == Float32[1, 2, 3, 4]
+
+        nested_test("read into memory") do
+            @test held_stream(written_path) !== nothing
+            @test read_file_with_cached_pages(written_path, Vector{Float32}) == Float32[1, 2, 3, 4]
+        end
 
         nested_test("read only") do
             vector = mmap_with_small_pages(written_path, Vector{Float32})
@@ -283,6 +297,7 @@ nested_test("memory_mappings") do
             @test_throws "failed.bin failed: Bad file descriptor" wait_for_background_syncs()
         end
         @test_throws "failed.bin failed: Bad file descriptor" mmap_with_small_pages(failed_path, Vector{UInt8})
+        @test_throws "failed.bin failed: Bad file descriptor" read_file_with_cached_pages(failed_path, Vector{UInt8})
         @test_logs (:error, r"writing the file: .*failed.bin failed: Bad file descriptor") begin
             release_written_files(failed_path)
         end

@@ -44,6 +44,7 @@ module MemoryMappings
 export available_memory_bytes
 export mmap_new_file_with_small_pages
 export mmap_with_small_pages
+export read_file_with_cached_pages
 export release_written_files
 export remap_with_small_pages!
 export remove_written_files
@@ -89,7 +90,7 @@ const UV_FS = Cint(6)  # The `uv_req_type` of a libuv file system request.
         dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
         offset::Integer = 0;
         mode::AbstractString = "r",
-        reserved_bytes::Maybe{Integer} = nothing,
+        reserved_kb::Maybe{Integer} = nothing,
     )::ArrayT where {T, ArrayT <: Array{T}}
 
     mmap_with_small_pages(
@@ -97,7 +98,7 @@ const UV_FS = Cint(6)  # The `uv_req_type` of a libuv file system request.
         ::Type{ArrayT},
         dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
         offset::Integer = 0;
-        reserved_bytes::Maybe{Integer} = nothing,
+        reserved_kb::Maybe{Integer} = nothing,
     )::ArrayT where {T, ArrayT <: Array{T}}
 
 Memory-map an array of `dims` elements from a file, starting `offset` bytes into it. If `dims` is `nothing`, the array
@@ -107,9 +108,9 @@ grows the file, and turns off transparent huge pages. It is unmapped when the ar
 `path` a file this process wrote uses its held descriptor (see [`write_file_with_cached_pages`](@ref)), and throws if
 writing the file failed.
 
-If `reserved_bytes` is given, the array is a `Vector{UInt8}` of `reserved_bytes` of address space. The first `dims`
-bytes of the file are mapped at its start, and the rest can't be accessed until [`remap_with_small_pages!`](@ref) maps
-more of the file there. The `offset` must be zero.
+If `reserved_kb` is given, the array is a `Vector{UInt8}` of `reserved_kb` KB (1024 bytes each) of address space. The
+first `dims` bytes of the file are mapped at its start, and the rest can't be accessed until
+[`remap_with_small_pages!`](@ref) maps more of the file there. The `offset` must be zero.
 """
 function mmap_with_small_pages(
     path::AbstractString,
@@ -117,11 +118,11 @@ function mmap_with_small_pages(
     dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
     offset::Integer = 0;
     mode::AbstractString = "r",
-    reserved_bytes::Maybe{Integer} = nothing,
+    reserved_kb::Maybe{Integer} = nothing,
 )::ArrayT where {T, ArrayT <: Array{T}}
     @assert mode in ("r", "r+")
     return open_through_written_fd_cache(path, mode) do io
-        return mmap_file(io, ArrayT, dims, offset, reserved_bytes; is_read_only = mode == "r")
+        return mmap_file(io, ArrayT, dims, offset, kb_as_bytes(reserved_kb); is_read_only = mode == "r")
     end
 end
 
@@ -130,9 +131,67 @@ function mmap_with_small_pages(
     ::Type{ArrayT},
     dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
     offset::Integer = 0;
-    reserved_bytes::Maybe{Integer} = nothing,
+    reserved_kb::Maybe{Integer} = nothing,
 )::ArrayT where {T, ArrayT <: Array{T}}
-    return mmap_file(io, ArrayT, dims, offset, reserved_bytes; is_read_only = false)
+    return mmap_file(io, ArrayT, dims, offset, kb_as_bytes(reserved_kb); is_read_only = false)
+end
+
+function kb_as_bytes(kb::Maybe{Integer})::Maybe{Int}
+    if kb === nothing
+        return nothing
+    else
+        return Int(kb) * 1024
+    end
+end
+
+"""
+    read_file_with_cached_pages(
+        path::AbstractString,
+        ::Type{ArrayT},
+        dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
+    )::ArrayT where {T, ArrayT <: Array{T}}
+
+Read an array of `dims` elements from the start of the file at the `path` into memory. If `dims` is `nothing`, the array
+is a vector of the whole file. This is for files too small to be worth a memory mapping of their own: each mapping
+counts against the process's limit (`vm.max_map_count`). Reading a file this process wrote uses its held descriptor, as
+[`mmap_with_small_pages`](@ref) does, so its pages come from the page cache, and throws if writing the file failed.
+"""
+function read_file_with_cached_pages(
+    path::AbstractString,
+    ::Type{ArrayT},
+    dims::Maybe{Union{Integer, Tuple{Vararg{Integer}}}} = nothing,
+)::ArrayT where {T, ArrayT <: Array{T}}
+    @assert isbitstype(T)
+    return open_through_written_fd_cache(path, "r") do io
+        if dims === nothing
+            @assert ArrayT <: Vector
+            array = ArrayT(undef, div(filesize(io), sizeof(T)))
+        else
+            array = ArrayT(undef, dims)
+        end
+        n_bytes = length(array) * sizeof(T)
+        if n_bytes > filesize(io)
+            error("reading $(n_bytes) bytes is past the end of the file: $(path)")
+        end
+        # A held descriptor may be read by other tasks at the same time, so this reads at an offset, without seeking.
+        n_read_bytes = 0
+        GC.@preserve array while n_read_bytes < n_bytes
+            n_new_bytes = ccall(
+                :pread,
+                Cssize_t,
+                (Cint, Ptr{UInt8}, Csize_t, Int64),
+                file_descriptor(io),
+                Ptr{UInt8}(pointer(array)) + n_read_bytes,
+                Csize_t(n_bytes - n_read_bytes),
+                Int64(n_read_bytes),
+            )
+            if n_new_bytes <= 0
+                error("pread of $(path) failed: $(n_new_bytes < 0 ? Base.Libc.strerror() : "end of file")")  # UNTESTED
+            end
+            n_read_bytes += n_new_bytes
+        end
+        return array
+    end
 end
 
 function file_descriptor(io::IOStream)::Cint
@@ -273,7 +332,7 @@ end
     remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::Integer)::Nothing
 
 Map the first `n_bytes` of the file `io` at the start of the `array`, which [`mmap_with_small_pages`](@ref) returned
-with `reserved_bytes`. This makes the array access more of a grown file, or less of a shrunk one. The address of the
+with `reserved_kb`. This makes the array access more of a grown file, or less of a shrunk one. The address of the
 array doesn't change.
 """
 function remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::Integer)::Nothing
