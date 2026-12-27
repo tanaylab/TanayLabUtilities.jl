@@ -1,3 +1,5 @@
+using TanayLabUtilities
+
 using Distances
 using Documenter
 using LinearAlgebra
@@ -8,7 +10,6 @@ using ProgressMeter
 using SparseArrays
 using SpecialFunctions
 using StatsBase
-using TanayLabUtilities
 using Test
 
 import Clustering
