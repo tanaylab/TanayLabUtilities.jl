@@ -25,6 +25,7 @@ TanayLabUtilities.ParallelLoops.write_in_turn
 TanayLabUtilities.ParallelLoops.WriteTurns
 TanayLabUtilities.ParallelLoops.advance_turns!
 TanayLabUtilities.ParallelLoops.copy_columns!
+TanayLabUtilities.ParallelLoops.dense_n_nonzeros_per_column
 TanayLabUtilities.ParallelLoops.is_in_parallel_loop
 TanayLabUtilities.ParallelLoops.N_TASK_THREADS
 TanayLabUtilities.ParallelLoops.max_worker_id

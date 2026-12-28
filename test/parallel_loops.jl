@@ -1548,6 +1548,51 @@ nested_test("parallel_loops") do
             @test SparseMatrixCSC(7, 7, colptr, rowval, nzval) == expected
         end
 
+        nested_test("sparse destinations of dense sources") do
+            for source in (
+                dense_sparse_values,
+                read_only_array(dense_sparse_values),
+                relayout(dense_sparse_values),
+                LazyColumnsMatrix(dense_sparse_values, Threads.Atomic{Int}(0)),
+            )
+                expected = hcat(sparse_values[:, [2, 4]], sparse_values)
+                colptr = zeros(Int32, 8)
+                rowval = zeros(Int32, nnz(expected))
+                nzval = zeros(Float32, nnz(expected))
+                copy_columns!(colptr, rowval, nzval, sparse_values[:, [2, 4]])
+                copy_columns!(
+                    colptr,
+                    rowval,
+                    nzval,
+                    source;
+                    column_offset = 2,
+                    nnz_offset = nnz(sparse_values[:, [2, 4]]),
+                )
+                @test SparseMatrixCSC(7, 7, colptr, rowval, nzval) == Float32.(expected)
+            end
+        end
+
+        nested_test("sparse destinations of dense sources are written one range per column") do
+            n_nonzeros_per_column = dense_n_nonzeros_per_column(dense_sparse_values)
+            @test n_nonzeros_per_column == diff(SparseArrays.getcolptr(sparse_values))
+            colptr = zeros(Int, 6)
+            rowval = RangesWrittenVector(zeros(Int, nnz(sparse_values)))
+            nzval = RangesWrittenVector(zeros(Float64, nnz(sparse_values)))
+            copy_columns!(colptr, rowval, nzval, dense_sparse_values; n_nonzeros_per_column)
+            @test SparseMatrixCSC(7, 5, colptr, rowval.values, nzval.values) == sparse_values
+            @test rowval.n_written_ranges[] == 5
+            @test nzval.n_written_ranges[] == 5
+            @test sort(rowval.in_turn_indices) == colptr[1:5]
+            @test sort(nzval.in_turn_indices) == colptr[1:5]
+        end
+
+        nested_test("dense_n_nonzeros_per_column") do
+            @test dense_n_nonzeros_per_column(values) == fill(7, 5)
+            @test dense_n_nonzeros_per_column(relayout(dense_sparse_values)) == [1, 1, 1, 1, 1, 0, 5]
+            @test dense_n_nonzeros_per_column(sparse_values) === nothing
+            @test dense_n_nonzeros_per_column(values[:, 1]) === nothing
+        end
+
         nested_test("sparse matrix destinations") do
             destination = copy(sparse_values)
             fill!(nonzeros(destination), 0)
@@ -1577,12 +1622,38 @@ nested_test("parallel_loops") do
             colptr = [1, 0]
             copy_columns!(colptr, Int[], Float64[], spzeros(7, 0); column_offset = 1)
             @test colptr == [1, 1]
+
+            colptr = [1, 0]
+            copy_columns!(colptr, Int[], Float64[], zeros(7, 0); column_offset = 1)
+            @test colptr == [1, 1]
+        end
+
+        nested_test("sparse destinations of dense sources without a layout") do
+            source = reshape(0.0:34.0, 7, 5)
+            @test major_axis(source) === nothing
+            expected = sparse(Matrix(source))
+            colptr = zeros(Int, 6)
+            rowval = zeros(Int, nnz(expected))
+            nzval = zeros(Float64, nnz(expected))
+            TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = IgnoreHandler
+            try
+                copy_columns!(colptr, rowval, nzval, source)
+            finally
+                TanayLabUtilities.MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER = ErrorHandler
+            end
+            @test SparseMatrixCSC(7, 5, colptr, rowval, nzval) == expected
         end
 
         nested_test("sizes are checked") do
             @test_throws "size(destination, 1)" copy_columns!(zeros(6, 5), values)
             @test_throws "column_offset" copy_columns!(zeros(7, 5), values; column_offset = 1)
-            @test_throws "issparse(source)" copy_columns!(zeros(Int, 6), zeros(Int, 9), zeros(9), values)
+            @test_throws "n_nonzeros_per_column" copy_columns!(
+                zeros(Int, 6),
+                zeros(Int, 35),
+                zeros(35),
+                values;
+                n_nonzeros_per_column = [7, 7, 7, 7],
+            )
             @test_throws "nnz_offset" copy_columns!(
                 zeros(Int, 6),
                 zeros(Int, 10),

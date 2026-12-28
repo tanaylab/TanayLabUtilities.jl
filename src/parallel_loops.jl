@@ -12,6 +12,7 @@ export advance_turns!
 export column_scratch
 export copy_columns!
 export current_worker_id
+export dense_n_nonzeros_per_column
 export fill_column!
 export filled_vectors_per_worker
 export global_rng_state
@@ -2534,6 +2535,7 @@ end
         source::AbstractMatrix;
         column_offset::Integer = 0,
         nnz_offset::Integer = 0,
+        n_nonzeros_per_column::Maybe{AbstractVector{<:Integer}} = nothing,
     )::Nothing
 
 Copy the columns of the `source` into the columns of the `destination` that follow its first `column_offset` columns.
@@ -2547,8 +2549,11 @@ A dense `destination` is written through [`fill_column!`](@ref). A sparse `sourc
 with its implicit zeros.
 
 A sparse `destination` is given as its `colptr`, `rowval` and `nzval` (or as a `SparseMatrixCSC`, whose own vectors are
-used). The `source` must be sparse too. It may be a view of a sparse matrix, or a row-major one, which is relayouted
-first. Its stored values are written after the first `nnz_offset` stored values of the
+used). A sparse `source` may be a view of a sparse matrix, or a row-major one, which is relayouted first. A dense
+`source` is written as its non-zero values. Its `n_nonzeros_per_column` are counted by
+[`dense_n_nonzeros_per_column`](@ref), unless they are given (e.g. because they were already counted to size the
+`destination`). A row-major dense `source` is relayouted first, so its given `n_nonzeros_per_column` are of the columns
+of its relayout. Its stored values are written after the first `nnz_offset` stored values of the
 `destination`, and its `colptr` is offset to match. This also writes the `colptr` entry after the last column of the
 `source`. That entry is where the next part of the `destination` starts, so copying several sources into consecutive
 parts of the `destination` fills all of its `colptr`. The `colptr` is written first. Then the stored values of each
@@ -2599,7 +2604,7 @@ function copy_columns!(destination::AbstractMatrix, source::AbstractMatrix; colu
         end
     end
 
-    foreach_claimed_column(source) do column_index, read_source_column
+    foreach_claimed_column(source) do _, column_index, read_source_column
         write_in_turn(destination, column_offset + column_index) do
             column = read_source_column()
             fill_column!(destination, column_offset + column_index) do destination_column
@@ -2613,9 +2618,10 @@ function copy_columns!(destination::AbstractMatrix, source::AbstractMatrix; colu
     return nothing
 end
 
-# Run `visit(column_index, read_source_column)` in parallel for each of the columns of the `source`, as soon as the
-# column is claimed. Calling `read_source_column()` returns the column, as in [`parallel_foreach_column_wo_rng`](@ref).
-# So `visit` can read the column inside [`write_in_turn`](@ref).
+# Run `visit(worker_id, column_index, read_source_column)` in parallel for each of the columns of the `source`, as soon
+# as the column is claimed. Calling `read_source_column()` returns the column, as in
+# [`parallel_foreach_column_wo_rng`](@ref). So `visit` can read the column inside [`write_in_turn`](@ref). The
+# `worker_id` is the [`current_worker_id`](@ref) of the iteration, which indexes scratch made before the loop.
 function foreach_claimed_column(visit::Function, source::AbstractMatrix)::Nothing
     n_columns = size(source, 2)
     if n_columns == 0
@@ -2623,8 +2629,8 @@ function foreach_claimed_column(visit::Function, source::AbstractMatrix)::Nothin
     end
     with_column_reader_per_worker(source; n_positions = n_columns) do column_reader_per_worker
         parallel_loop_wo_rng(1:n_columns; name = "copy_columns!") do column_index
-            column_reader = column_reader_per_worker[current_worker_id(column_index, n_columns)]
-            visit(column_index, () -> read_column(column_reader, column_index))
+            worker_id = current_worker_id(column_index, n_columns)
+            visit(worker_id, column_index, () -> read_column(column_reader_per_worker[worker_id], column_index))
             return nothing
         end
         return nothing
@@ -2651,6 +2657,7 @@ function copy_columns!(
     source::AbstractMatrix;
     column_offset::Integer = 0,
     nnz_offset::Integer = 0,
+    n_nonzeros_per_column::Maybe{AbstractVector{<:Integer}} = nothing,
 )::Nothing
     @assert size(destination, 1) == size(source, 1)
     copy_columns!(
@@ -2660,6 +2667,7 @@ function copy_columns!(
         source;
         column_offset,
         nnz_offset,
+        n_nonzeros_per_column,
     )
     return nothing
 end
@@ -2671,15 +2679,128 @@ function copy_columns!(
     source::AbstractMatrix;
     column_offset::Integer = 0,
     nnz_offset::Integer = 0,
+    n_nonzeros_per_column::Maybe{AbstractVector{<:Integer}} = nothing,
 )::Nothing
-    @assert issparse(source)
     if major_axis(source) == Rows
         # Copying a row-major source into columns is a relayout.
-        copy_columns!(colptr, rowval, nzval, relayout(source); column_offset, nnz_offset)
+        copy_columns!(colptr, rowval, nzval, relayout(source); column_offset, nnz_offset, n_nonzeros_per_column)
         return nothing
     end
 
-    copy_stored_columns!(colptr, rowval, nzval, source, stored_colptr(source); column_offset, nnz_offset)
+    if issparse(source)
+        @assert n_nonzeros_per_column === nothing "n_nonzeros_per_column is given for a sparse source"
+        copy_stored_columns!(colptr, rowval, nzval, source, stored_colptr(source); column_offset, nnz_offset)
+    else
+        if major_axis(source) === nothing
+            # Reading the columns of a matrix without a layout would copy it anyway, and report that.
+            source = plain_array(source)
+        end
+        if n_nonzeros_per_column === nothing
+            n_nonzeros_per_column = dense_n_nonzeros_per_column(source)
+        end
+        @assert length(n_nonzeros_per_column) == size(source, 2) "wrong length of n_nonzeros_per_column"
+        source_colptr = Vector{Int}(undef, size(source, 2) + 1)
+        source_colptr[1] = 1
+        copyto!(source_colptr, 2, n_nonzeros_per_column, 1, size(source, 2))
+        cumsum!(source_colptr, source_colptr)
+        copy_dense_columns!(colptr, rowval, nzval, source, source_colptr; column_offset, nnz_offset)
+    end
+    return nothing
+end
+
+"""
+    dense_n_nonzeros_per_column(array::AbstractArray)::Maybe{Vector{Int}}
+
+The number of non-zero values in each column of a dense `array`, or in each row if it is row-major (that is, in each
+column of its storage), counted in parallel. This is `nothing` for a sparse array, a vector, or a matrix without a
+layout. This gives the size of a sparse copy, before it is made by [`copy_columns!`](@ref).
+
+```jldoctest
+@assert dense_n_nonzeros_per_column([1 0; 2 0; 0 3]) == [2, 1]
+
+# output
+
+```
+"""
+function dense_n_nonzeros_per_column(array::AbstractArray)::Maybe{Vector{Int}}
+    if !(array isa AbstractMatrix) || issparse(array) || major_axis(array) === nothing
+        return nothing
+    end
+    columns_matrix = major_axis(array) == Rows ? flip(array) : array
+    n_nonzeros_per_column = Vector{Int}(undef, size(columns_matrix, 2))
+    parallel_foreach_column_wo_rng(columns_matrix; name = "n_nonzeros_per_column") do _, column_index, column
+        n_nonzeros_per_column[column_index] = count(!iszero, column)
+        return nothing
+    end
+    return n_nonzeros_per_column
+end
+
+# Check that the sparse destination of `copy_columns!` has room for a `source` whose `colptr` is `source_colptr`.
+function check_sparse_destination(
+    colptr::AbstractVector{<:Integer},
+    rowval::AbstractVector{<:Integer},
+    nzval::AbstractVector,
+    source_colptr::AbstractVector{<:Integer},
+    column_offset::Integer,
+    nnz_offset::Integer,
+)::Nothing
+    @assert !is_stored_in_bits(rowval) "parallel tasks can't write a destination stored in bits"
+    @assert !is_stored_in_bits(nzval) "parallel tasks can't write a destination stored in bits"
+    @assert 0 <= column_offset && column_offset + length(source_colptr) <= length(colptr)
+    @assert length(rowval) == length(nzval)
+    @assert 0 <= nnz_offset && nnz_offset + source_colptr[end] - 1 <= length(rowval)
+    return nothing
+end
+
+# Copy the non-zero values of a column-major dense `source`, whose `colptr` (of its non-zero values) is `source_colptr`,
+# as in `copy_columns!`. Each column's values are gathered into the scratch of its worker, then written in turn.
+function copy_dense_columns!(
+    colptr::AbstractVector{<:Integer},
+    rowval::AbstractVector{<:Integer},
+    nzval::AbstractVector,
+    source::AbstractMatrix,
+    source_colptr::AbstractVector{<:Integer};
+    column_offset::Integer = 0,
+    nnz_offset::Integer = 0,
+)::Nothing
+    check_sparse_destination(colptr, rowval, nzval, source_colptr, column_offset, nnz_offset)
+    copy_colptr!(colptr, source_colptr, column_offset, nnz_offset)
+
+    n_columns = size(source, 2)
+    if n_columns == 0
+        return nothing
+    end
+
+    max_n_stored = maximum(column_index -> source_colptr[column_index + 1] - source_colptr[column_index], 1:n_columns)
+    n_workers = max_worker_id(n_columns)
+    rowval_scratch_per_worker = undef_vectors_per_worker(eltype(rowval), max_n_stored, n_workers)
+    nzval_scratch_per_worker = undef_vectors_per_worker(eltype(nzval), max_n_stored, n_workers)
+
+    foreach_claimed_column(source) do worker_id, column_index, read_source_column
+        first_stored = nnz_offset + source_colptr[column_index]
+        n_stored = source_colptr[column_index + 1] - source_colptr[column_index]
+        rowval_scratch = rowval_scratch_per_worker[worker_id]
+        nzval_scratch = nzval_scratch_per_worker[worker_id]
+        n_gathered = 0
+        for (row_index, value) in enumerate(read_source_column())
+            if !iszero(value)
+                n_gathered += 1
+                @assert n_gathered <= n_stored "more non-zero values than n_nonzeros_per_column"
+                rowval_scratch[n_gathered] = row_index
+                nzval_scratch[n_gathered] = value
+            end
+        end
+        @assert n_gathered == n_stored "fewer non-zero values than n_nonzeros_per_column"
+        write_in_turn(rowval, first_stored) do
+            write_in_turn(nzval, first_stored) do
+                copyto!(rowval, first_stored, rowval_scratch, 1, n_stored)
+                copyto!(nzval, first_stored, nzval_scratch, 1, n_stored)
+                return nothing
+            end
+            return nothing
+        end
+        return nothing
+    end
     return nothing
 end
 
@@ -2693,15 +2814,9 @@ function copy_stored_columns!(
     column_offset::Integer = 0,
     nnz_offset::Integer = 0,
 )::Nothing
-    n_columns = size(source, 2)
-    @assert !is_stored_in_bits(rowval) "parallel tasks can't write a destination stored in bits"
-    @assert !is_stored_in_bits(nzval) "parallel tasks can't write a destination stored in bits"
-    @assert 0 <= column_offset && column_offset + n_columns + 1 <= length(colptr)
-    @assert length(rowval) == length(nzval)
-    @assert 0 <= nnz_offset && nnz_offset + source_colptr[end] - 1 <= length(rowval)
-
+    check_sparse_destination(colptr, rowval, nzval, source_colptr, column_offset, nnz_offset)
     copy_colptr!(colptr, source_colptr, column_offset, nnz_offset)
-    foreach_claimed_column(source) do column_index, read_source_column
+    foreach_claimed_column(source) do _, column_index, read_source_column
         first_stored = nnz_offset + source_colptr[column_index]
         n_stored = source_colptr[column_index + 1] - source_colptr[column_index]
         write_in_turn(rowval, first_stored) do

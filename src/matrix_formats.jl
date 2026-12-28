@@ -1181,21 +1181,6 @@ function sparse_matrix_csc(
     end
 end
 
-# The number of non-zero values in each column of a dense `matrix`, or in each row if it is row-major, counted in
-# parallel. This is `nothing` for a sparse array, a vector, or a matrix without a layout.
-function dense_n_nonzeros_per_column(array::AbstractArray)::Maybe{Vector{Int}}
-    if !(array isa AbstractMatrix) || issparse(array) || major_axis(array) === nothing
-        return nothing
-    end
-    columns_matrix = major_axis(array) == Rows ? flip(array) : array
-    n_nonzeros_per_column = Vector{Int}(undef, size(columns_matrix, 2))
-    parallel_foreach_column_wo_rng(columns_matrix; name = "n_nonzeros_per_column") do _, column_index, column
-        n_nonzeros_per_column[column_index] = count(!iszero, column)
-        return nothing
-    end
-    return n_nonzeros_per_column
-end
-
 # A `SparseMatrixCSC` of a dense `matrix`, given the `dense_n_nonzeros_per_column`. Its columns are filled in parallel,
 # converting the values to the `eltype` as they are written. A row-major `matrix` is built from its flip, which is read
 # by columns, and is then relayouted.
