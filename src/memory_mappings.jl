@@ -430,14 +430,14 @@ consecutive columns whose stored entries take about this many bytes.
 """
 const MEMORY_PIECE_BYTES = 8 << 20
 
-# A `MADV_WILLNEED` of a prefetch covers at most this fraction of the available memory.
-const PREFETCH_CHUNK_SHARE = 4
+# The advised entries of a prefetch reach at most this fraction of the available memory ahead of its claimed pieces.
+const PREFETCH_AHEAD_SHARE = 4
 
-# The bytes of a piece and the number of pieces of a chunk of a prefetch, for the tests; `nothing` uses the defaults.
+# The pieces of a prefetch advised at once (`MADV_WILLNEED`).
+const PREFETCH_BATCH_PIECES = 4
+
+# The bytes of a piece and the number of pieces advised ahead by a prefetch, for the tests; `nothing` uses the defaults.
 const PREFETCH_SIZES_OVERRIDE = Ref{Maybe{Tuple{Int, Int}}}(nothing)
-
-# Whether the workers populate the pieces of a prefetch themselves, for the tests; `nothing` lets the kernel decide.
-const IS_POPULATED_BY_WORKERS_OVERRIDE = Ref{Maybe{Bool}}(nothing)
 
 # The bytes of memory available to new data, for the tests; `nothing` asks the system.
 const AVAILABLE_MEMORY_BYTES_OVERRIDE = Ref{Maybe{Int}}(nothing)
@@ -460,7 +460,9 @@ const IS_POPULATE_READ_SUPPORTED = Ref{Maybe{Bool}}(nothing)
 """
 A prefetch of the stored entries of an array, or of some of its columns, made by [`with_stored_entries_prefetch`](@ref).
 The entries it covers are ranges of the stored entries, in storage order. Its frontier is the number of leading covered
-entries whose memory is resident. [`wait_for_stored_entries`](@ref) waits for the frontier.
+entries whose memory is resident. [`wait_for_stored_entries`](@ref) waits for the frontier. Ahead of it are the leading
+covered entries which were advised (`MADV_WILLNEED`), and those whose advice was claimed. The fields other than the
+atomic ones are changed under the lock of the `condition`.
 """
 mutable struct StoredEntriesPrefetch
     const array::AbstractArray
@@ -469,15 +471,15 @@ mutable struct StoredEntriesPrefetch
     const n_entries_before_per_range::Vector{Int}
     const n_entries::Int
     const n_entries_per_piece::Int
-    const n_entries_per_chunk::Int
-    const is_populated_by_workers::Bool
+    const n_entries_ahead::Int
     const condition::Threads.Condition
     @atomic n_populated_entries::Int
     @atomic is_stopped::Bool
-    n_advised_entries::Int
     n_claimed_pieces::Int
     is_populated_per_piece::Vector{Bool}
-    populating_task::Maybe{Task}
+    n_claimed_batches::Int
+    is_advised_per_batch::Vector{Bool}
+    n_advised_entries::Int
 end
 
 """
@@ -493,17 +495,16 @@ entry of another column waits for the covered entries before it. The prefetch ma
 in storage order, ahead of the code which reads them, which waits for them with [`wait_for_stored_entries`](@ref). It
 stops when the `action` returns or throws. The `action` is given `nothing` if the memory of the covered entries is less
 than one 8 MB piece (e.g., there are no stored entries, or no memory they are in), as prefetching it would cost more
-than it saves. It is also given `nothing` inside a parallel loop (see `is_in_parallel_loop` of `ParallelLoops`). Without
-`MADV_POPULATE_READ`, the prefetches of the iterations would be populated one after another, by the one thread of the
-`:interactive` pool, and each iteration would wait for the prefetches before its own.
+than it saves. It is also given `nothing` inside a parallel loop (see `is_in_parallel_loop` of `ParallelLoops`), whose
+iterations' reads fault their pages in parallel.
 
-The prefetch first tells the kernel it will need the memory (`MADV_WILLNEED`), in chunks of at most a quarter of the
-available memory, the next one when the pieces reach the last quarter of the previous one. It then makes 8 MB pieces of
-it resident, in order. If the kernel supports `MADV_POPULATE_READ` (Linux 5.14 and later), each waiting worker
-populates the next pieces itself, so many reads are in flight. Otherwise, one task on the `:interactive` thread pool
-touches the pages of each piece, skipping a piece whose pages are already resident. Prefetching is advisory. If it
-fails, the error is logged, the waiters are released, and the reads fault the pages as they would without it. The pages
-behind the readers are left for the kernel to evict.
+The memory is made resident in 8 MB pieces, in order, by the code waiting for it: each waiter claims the next piece and
+populates it, so the waiting workers of a loop have as many reads in flight as there are workers. A piece is populated
+with `MADV_POPULATE_READ` if the kernel supports it (Linux 5.14 and later). Otherwise its pages which aren't resident
+are touched. Before a piece is populated, the kernel is told it will need it (`MADV_WILLNEED`). The caller advises the
+first 4 pieces, and each claim of a piece advises the next 4 pieces, while the advised ones are less than a quarter of
+the available memory ahead of it. Prefetching is advisory. If it fails, the error is logged, and the reads fault the
+pages as they would without it. The pages behind the readers are left for the kernel to evict.
 """
 function with_stored_entries_prefetch(
     action::Function,
@@ -529,8 +530,8 @@ end
     wait_for_stored_entries(prefetch::Maybe{StoredEntriesPrefetch}, last_entry::Integer)::Nothing
 
 Return once the memory of the covered stored entries `1:last_entry` of the array of the `prefetch` is resident, or the
-prefetch stopped. If the workers populate the prefetch, this populates the next pieces until then, unless others already
-are. Given `nothing` (see [`with_stored_entries_prefetch`](@ref)), this returns at once.
+prefetch stopped. Until then, this populates the next pieces, unless others already are. Given `nothing` (see
+[`with_stored_entries_prefetch`](@ref)), this returns at once.
 """
 function wait_for_stored_entries(::Nothing, ::Integer)::Nothing
     return nothing
@@ -544,17 +545,24 @@ function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::In
     end
     lock(prefetch.condition) do
         while (@atomic prefetch.n_populated_entries) < n_covered_entries && !(@atomic prefetch.is_stopped)
-            if prefetch.is_populated_by_workers && prefetch.n_claimed_pieces < length(prefetch.is_populated_per_piece)
+            if prefetch.n_claimed_pieces < length(prefetch.is_populated_per_piece) &&
+               prefetch.n_advised_entries >= last(piece_entries(prefetch, prefetch.n_claimed_pieces + 1))
                 prefetch.n_claimed_pieces += 1
                 piece_index = prefetch.n_claimed_pieces
+                batch_index = claim_next_batch!(prefetch, last(piece_entries(prefetch, piece_index)))
                 unlock(prefetch.condition)
                 try
+                    advise_batch(prefetch, batch_index)
                     populate_piece(prefetch, piece_index)
                 finally
                     lock(prefetch.condition)
                 end
+                complete_batch!(prefetch, batch_index)
                 complete_piece!(prefetch, piece_index)
             else
+                @assert prefetch.n_claimed_pieces == length(prefetch.is_populated_per_piece) ||
+                        last(batch_entries(prefetch, prefetch.n_claimed_batches)) >=
+                        last(piece_entries(prefetch, prefetch.n_claimed_pieces + 1))
                 wait(prefetch.condition)
             end
         end
@@ -564,7 +572,7 @@ function wait_for_stored_entries(prefetch::StoredEntriesPrefetch, last_entry::In
 end
 
 # A prefetch of the stored entries of the `array`, or of its `columns`, or `nothing` if their memory is less than one
-# piece. It is started: the first chunk is advised, and the populating task, if any, runs.
+# piece. Its first batch is advised.
 function new_stored_entries_prefetch(
     array::AbstractArray,
     columns::Maybe{AbstractVector{<:Integer}},
@@ -593,14 +601,13 @@ function new_stored_entries_prefetch(
     if n_bytes < piece_bytes
         return nothing
     end
-    n_pieces_per_chunk = if sizes_override === nothing
-        max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), MEMORY_PIECE_BYTES))
+    n_pieces_ahead = if sizes_override === nothing
+        max(PREFETCH_BATCH_PIECES, fld(fld(available_memory_bytes(), PREFETCH_AHEAD_SHARE), MEMORY_PIECE_BYTES))
     else
         sizes_override[2]
     end
     n_entries_per_piece = clamp(fld(piece_bytes * n_entries, n_bytes), 1, n_entries)
     n_pieces = cld(n_entries, n_entries_per_piece)
-    is_populated_by_workers = something(IS_POPULATED_BY_WORKERS_OVERRIDE[], is_populate_read_supported())
     prefetch = StoredEntriesPrefetch(
         array,
         n_array_entries,
@@ -608,56 +615,22 @@ function new_stored_entries_prefetch(
         n_entries_before_per_range,
         n_entries,
         n_entries_per_piece,
-        n_pieces_per_chunk * n_entries_per_piece,
-        is_populated_by_workers,
+        n_pieces_ahead * n_entries_per_piece,
         Threads.Condition(),
         0,
         false,
         0,
+        zeros(Bool, n_pieces),
+        1,
+        zeros(Bool, cld(n_pieces, PREFETCH_BATCH_PIECES)),
         0,
-        is_populated_by_workers ? zeros(Bool, n_pieces) : Bool[],
-        nothing,
     )
-    advise_next_chunk!(prefetch)
-    if !is_populated_by_workers
-        # As `Threads.@spawn :interactive` does, whose internal `_spawn_set_thrpool` this calls, but running a named
-        # `PopulateStoredEntries` rather than a closure.
-        task = Task(PopulateStoredEntries(prefetch))
-        task.sticky = false
-        Threads._spawn_set_thrpool(task, :interactive)
-        prefetch.populating_task = task
-        schedule(task)
+    advise_batch(prefetch, 1)
+    lock(prefetch.condition) do
+        complete_batch!(prefetch, 1)
+        return nothing
     end
     return prefetch
-end
-
-# The body of the task which populates the pieces of a `prefetch` in order. It is a named type, so the workload can
-# compile it.
-struct PopulateStoredEntries
-    prefetch::StoredEntriesPrefetch
-end
-
-function (populate_stored_entries::PopulateStoredEntries)()::Nothing
-    prefetch = populate_stored_entries.prefetch
-    try
-        for piece_index in 1:cld(prefetch.n_entries, prefetch.n_entries_per_piece)
-            if @atomic prefetch.is_stopped
-                break
-            end
-            populate_piece(prefetch, piece_index)
-            lock(prefetch.condition) do
-                @atomic prefetch.n_populated_entries = last(piece_entries(prefetch, piece_index))
-                notify(prefetch.condition)
-                return nothing
-            end
-            # The populating tasks of all the live prefetches share the `:interactive` threads, so they take turns
-            # piece by piece, and each frontier advances with the loop that reads it.
-            yield()
-        end
-    finally
-        stop_populating!(prefetch)
-    end
-    return nothing
 end
 
 # The first entry of each range of the stored entries of the `array` that a prefetch covers, and the number of covered
@@ -776,19 +749,12 @@ function piece_entries(prefetch::StoredEntriesPrefetch, piece_index::Integer)::U
     return first_entry:min(prefetch.n_entries, first_entry + prefetch.n_entries_per_piece - 1)
 end
 
-# Make the memory of the stored entries of the piece `piece_index` of the `prefetch` resident, after advising the next
-# chunk if the piece is in the last quarter of the advised ones. Failures are logged, as prefetching is advisory.
+# Make the memory of the stored entries of the piece `piece_index` of the `prefetch` resident. Failures are logged, as
+# prefetching is advisory.
 function populate_piece(prefetch::StoredEntriesPrefetch, piece_index::Integer)::Nothing
-    entries = piece_entries(prefetch, piece_index)
     try
-        lock(prefetch.condition) do
-            if last(entries) > prefetch.n_advised_entries - div(prefetch.n_entries_per_chunk, 4)
-                advise_next_chunk!(prefetch)
-            end
-            return nothing
-        end
-        for memory in covered_entries_memory(prefetch, entries)
-            if prefetch.is_populated_by_workers && is_populate_read_supported()
+        for memory in covered_entries_memory(prefetch, piece_entries(prefetch, piece_index))
+            if is_populate_read_supported()
                 advise_memory(memory, MADV_POPULATE_READ)  # UNTESTED
             elseif !is_memory_resident(memory)
                 GC.@preserve memory touch_bytes_pages(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
@@ -804,36 +770,89 @@ end
 # which follow it. The caller holds the lock.
 function complete_piece!(prefetch::StoredEntriesPrefetch, piece_index::Integer)::Nothing
     prefetch.is_populated_per_piece[piece_index] = true
-    n_pieces = length(prefetch.is_populated_per_piece)
-    next_piece_index = div(@atomic(prefetch.n_populated_entries), prefetch.n_entries_per_piece) + 1
-    while next_piece_index <= n_pieces && prefetch.is_populated_per_piece[next_piece_index]
-        @atomic prefetch.n_populated_entries = last(piece_entries(prefetch, next_piece_index))
-        next_piece_index += 1
-    end
+    @atomic prefetch.n_populated_entries = n_leading_done_entries(
+        prefetch.is_populated_per_piece,
+        @atomic(prefetch.n_populated_entries),
+        prefetch.n_entries_per_piece,
+        prefetch.n_entries,
+    )
     notify(prefetch.condition)
     return nothing
 end
 
-# Advise the kernel that the next chunk of the stored entries of the `prefetch` will be needed. The caller holds the
-# lock, or no other task has the prefetch yet.
-function advise_next_chunk!(prefetch::StoredEntriesPrefetch)::Nothing
-    if prefetch.n_advised_entries < prefetch.n_entries
-        first_entry = prefetch.n_advised_entries + 1
-        prefetch.n_advised_entries = min(prefetch.n_entries, prefetch.n_advised_entries + prefetch.n_entries_per_chunk)
-        for memory in covered_entries_memory(prefetch, first_entry:prefetch.n_advised_entries)
+# The number of the leading entries of the `n_entries` whose parts (of `n_entries_per_part` entries each) are done in
+# `is_done_per_part`, given that the first `n_done_entries` are.
+function n_leading_done_entries(
+    is_done_per_part::AbstractVector{Bool},
+    n_done_entries::Integer,
+    n_entries_per_part::Integer,
+    n_entries::Integer,
+)::Int
+    part_index = div(n_done_entries, n_entries_per_part) + 1
+    while part_index <= length(is_done_per_part) && is_done_per_part[part_index]
+        n_done_entries = min(n_entries, part_index * n_entries_per_part)
+        part_index += 1
+    end
+    return n_done_entries
+end
+
+# The covered entries of the batch `batch_index` of the `prefetch` (counted among the covered entries).
+function batch_entries(prefetch::StoredEntriesPrefetch, batch_index::Integer)::UnitRange{Int}
+    n_entries_per_batch = PREFETCH_BATCH_PIECES * prefetch.n_entries_per_piece
+    first_entry = (batch_index - 1) * n_entries_per_batch + 1
+    return first_entry:min(prefetch.n_entries, first_entry + n_entries_per_batch - 1)
+end
+
+# Claim the next batch of the `prefetch` to advise, if the claimed ones are less than `n_entries_ahead` ahead of
+# `last_entry`, and return its index, or `nothing`. The caller holds the lock.
+function claim_next_batch!(prefetch::StoredEntriesPrefetch, last_entry::Integer)::Maybe{Int}
+    if prefetch.n_claimed_batches == length(prefetch.is_advised_per_batch) ||
+       last(batch_entries(prefetch, prefetch.n_claimed_batches)) >= last_entry + prefetch.n_entries_ahead
+        return nothing
+    else
+        prefetch.n_claimed_batches += 1
+        return prefetch.n_claimed_batches
+    end
+end
+
+# Advise the kernel that the batch `batch_index` of the stored entries of the `prefetch` will be needed. Failures are
+# logged, as prefetching is advisory.
+function advise_batch(::StoredEntriesPrefetch, ::Nothing)::Nothing
+    return nothing
+end
+
+function advise_batch(prefetch::StoredEntriesPrefetch, batch_index::Integer)::Nothing
+    try
+        for memory in covered_entries_memory(prefetch, batch_entries(prefetch, batch_index))
             advise_memory(memory, MADV_WILLNEED)
         end
+    catch exception
+        @error "advising stored entries failed" exception = (exception, catch_backtrace())  # UNTESTED
     end
     return nothing
 end
 
-# Stop the `prefetch`, and wait for its populating task, if any.
+# Record that the batch `batch_index` of the `prefetch` is advised, and move the advised entries past the advised
+# batches which follow it. The caller holds the lock.
+function complete_batch!(::StoredEntriesPrefetch, ::Nothing)::Nothing
+    return nothing
+end
+
+function complete_batch!(prefetch::StoredEntriesPrefetch, batch_index::Integer)::Nothing
+    prefetch.is_advised_per_batch[batch_index] = true
+    prefetch.n_advised_entries = n_leading_done_entries(
+        prefetch.is_advised_per_batch,
+        prefetch.n_advised_entries,
+        PREFETCH_BATCH_PIECES * prefetch.n_entries_per_piece,
+        prefetch.n_entries,
+    )
+    notify(prefetch.condition)
+    return nothing
+end
+
+# Stop the `prefetch`.
 function stop_stored_entries_prefetch(prefetch::StoredEntriesPrefetch)::Nothing
     stop_populating!(prefetch)
-    populating_task = prefetch.populating_task
-    if populating_task !== nothing
-        wait(populating_task)
-    end
     return nothing
 end
 

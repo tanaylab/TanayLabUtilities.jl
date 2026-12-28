@@ -365,19 +365,17 @@ function sum_columns!(sums::Vector{Float64}, matrix::AbstractMatrix, columns::Ab
     return nothing
 end
 
-# Run the `action` with prefetch pieces of `piece_bytes`, 4 per chunk, populated by workers or not.
+# Run the `action` with prefetch pieces of `piece_bytes`, advised `n_pieces_ahead` pieces ahead.
 function with_prefetch_overrides(
-    action::Function,
-    is_populated_by_workers::Bool;
+    action::Function;
     piece_bytes::Integer = 64 * 1024,
+    n_pieces_ahead::Integer = 4,
 )::Nothing
-    TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = (piece_bytes, 4)
-    TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = is_populated_by_workers
+    TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = (piece_bytes, n_pieces_ahead)
     try
         action()
     finally
         TanayLabUtilities.MemoryMappings.PREFETCH_SIZES_OVERRIDE[] = nothing
-        TanayLabUtilities.MemoryMappings.IS_POPULATED_BY_WORKERS_OVERRIDE[] = nothing
     end
     return nothing
 end

@@ -338,12 +338,12 @@ nested_test("memory_mappings") do
     nested_test("prefetched stored entries") do
         directory = mktempdir()
 
-        nested_test("task") do
-            with_prefetch_overrides(false) do
-                vector = mapped_evicted_vector(directory, "task.bin", collect(Float64, 1:(256 * 1024)))
+        nested_test("populated by the waiters") do
+            with_prefetch_overrides() do
+                vector = mapped_evicted_vector(directory, "waiters.bin", collect(Float64, 1:(256 * 1024)))
                 with_stored_entries_prefetch(vector) do prefetch
-                    @test !prefetch.is_populated_by_workers
-                    @test prefetch.populating_task !== nothing
+                    sleep(0.5)
+                    @test (@atomic prefetch.n_populated_entries) == 0
                     wait_for_stored_entries(prefetch, length(vector))
                     return nothing
                 end
@@ -352,8 +352,35 @@ nested_test("memory_mappings") do
             end
         end
 
+        nested_test("advised ahead") do
+            n_pieces_ahead = 16
+            with_prefetch_overrides(; n_pieces_ahead) do
+                vector = mapped_evicted_vector(directory, "advised.bin", collect(Float64, 1:(256 * 1024)))
+                with_stored_entries_prefetch(vector) do prefetch
+                    n_entries_per_piece = prefetch.n_entries_per_piece
+                    n_entries_per_batch = 4 * n_entries_per_piece
+                    n_entries_ahead = n_pieces_ahead * n_entries_per_piece
+                    @test prefetch.n_advised_entries == n_entries_per_batch
+                    is_ahead_reached = false
+                    for piece_index in 1:cld(length(vector), n_entries_per_piece)
+                        last_entry = min(length(vector), piece_index * n_entries_per_piece)
+                        wait_for_stored_entries(prefetch, last_entry)
+                        n_populated_entries = @atomic prefetch.n_populated_entries
+                        @test prefetch.n_advised_entries >= n_populated_entries
+                        @test prefetch.n_advised_entries < n_populated_entries + n_entries_ahead + n_entries_per_batch
+                        if prefetch.n_advised_entries >= min(length(vector), n_populated_entries + n_entries_ahead)
+                            is_ahead_reached = true
+                        end
+                    end
+                    @test is_ahead_reached
+                    @test prefetch.n_advised_entries == length(vector)
+                    return nothing
+                end
+            end
+        end
+
         nested_test("workers") do
-            with_prefetch_overrides(true) do
+            with_prefetch_overrides() do
                 n_rows = 64
                 n_columns = 4 * 1024
                 values = collect(Float64, 1:(n_rows * n_columns))
@@ -361,8 +388,6 @@ nested_test("memory_mappings") do
                 matrix = reshape(vector, n_rows, n_columns)
                 sum_per_column = zeros(Float64, n_columns)
                 with_stored_entries_prefetch(matrix) do prefetch
-                    @test prefetch.is_populated_by_workers
-                    @test prefetch.populating_task === nothing
                     parallel_loop_wo_rng(1:n_columns; name = "prefetched columns") do column_index
                         wait_for_stored_entries(prefetch, column_index * n_rows)
                         sum_per_column[column_index] = sum(view(matrix, :, column_index))
@@ -377,7 +402,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("sparse") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 n_columns = 64 * 1024
                 colptr = collect(Int64, 1:(n_columns + 1))
                 rowval = mapped_evicted_vector(directory, "sparse_rowval.bin", ones(Int64, n_columns))
@@ -403,7 +428,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("resident") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = collect(Float64, 1:(256 * 1024))
                 @test TanayLabUtilities.MemoryMappings.is_memory_resident(vector)
                 with_stored_entries_prefetch(vector) do prefetch
@@ -415,7 +440,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("stopped") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = mapped_evicted_vector(directory, "stopped.bin", collect(Float64, 1:(256 * 1024)))
                 stopped_prefetch = nothing
                 @test_throws "thrown" with_stored_entries_prefetch(vector) do prefetch
@@ -424,13 +449,12 @@ nested_test("memory_mappings") do
                     return nothing
                 end
                 @test stopped_prefetch.is_stopped
-                @test istaskdone(stopped_prefetch.populating_task)
                 return wait_for_stored_entries(stopped_prefetch, length(vector))
             end
         end
 
         nested_test("columns") do
-            with_prefetch_overrides(false; piece_bytes = 8 * 1024) do
+            with_prefetch_overrides(; piece_bytes = 8 * 1024) do
                 n_rows = 1024
                 n_columns = 64
                 vector = mapped_evicted_vector(directory, "columns.bin", collect(Float64, 1:(n_rows * n_columns)))
@@ -448,7 +472,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("no covered entries") do
-            with_prefetch_overrides(false; piece_bytes = 16) do
+            with_prefetch_overrides(; piece_bytes = 16) do
                 matrix = SparseMatrixCSC(2, 4, [1, 3, 3, 3, 5], [1, 2, 1, 2], [1.0, 2.0, 3.0, 4.0])
                 for columns in (Int[], 1:0, 2:3, [3, 2])
                     with_stored_entries_prefetch(matrix; columns) do prefetch
@@ -467,7 +491,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("in a parallel loop") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = collect(Float64, 1:(256 * 1024))
                 is_prefetched_per_position = zeros(Bool, 2)
                 parallel_loop_wo_rng(1:2; name = "prefetches") do position
@@ -506,8 +530,8 @@ nested_test("memory_mappings") do
             end
         end
 
-        nested_test("concurrent prefetches take turns") do
-            with_prefetch_overrides(false) do
+        nested_test("nested prefetches") do
+            with_prefetch_overrides() do
                 first_vector = mapped_evicted_vector(directory, "first.bin", collect(Float64, 1:(4 * 1024 * 1024)))
                 second_vector = mapped_evicted_vector(directory, "second.bin", collect(Float64, 1:(4 * 1024 * 1024)))
                 with_stored_entries_prefetch(first_vector) do first_prefetch
@@ -528,7 +552,7 @@ nested_test("memory_mappings") do
         directory = mktempdir()
 
         nested_test("vector") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = mapped_evicted_vector(directory, "vector.bin", collect(Float64, 1:(256 * 1024)))
                 @test plain_array(vector) === vector
                 n_pages, n_resident_pages = resident_pages(vector)
@@ -537,7 +561,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("sparse") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 n_columns = 64 * 1024
                 colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
                 rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
@@ -552,7 +576,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("wrapped") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = mapped_evicted_vector(directory, "wrapped.bin", collect(Float64, 1:(256 * 1024)))
                 @test plain_array(NamedArray(read_only_array(vector))) === vector
                 n_pages, n_resident_pages = resident_pages(vector)
@@ -561,7 +585,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("view with gaps") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 # Larger than the readahead of a page fault (`read_ahead_kb` may be 4 MB).
                 vector = mapped_evicted_vector(directory, "gaps.bin", collect(Float64, 1:(8 * 1024 * 1024)))
                 matrix = reshape(vector, 1024, 8 * 1024)
@@ -573,7 +597,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("columns of a view") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = mapped_evicted_vector(directory, "view.bin", collect(Float64, 1:(4 * 1024 * 1024)))
                 matrix = reshape(vector, 1024, 4 * 1024)
                 columns = view(matrix, :, 1:512)
@@ -584,7 +608,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("too large") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 vector = mapped_evicted_vector(directory, "large.bin", collect(Float64, 1:(256 * 1024)))
                 TanayLabUtilities.MemoryMappings.AVAILABLE_MEMORY_BYTES_OVERRIDE[] = 1024
                 try
@@ -598,7 +622,7 @@ nested_test("memory_mappings") do
         end
 
         nested_test("column readers") do
-            with_prefetch_overrides(false) do
+            with_prefetch_overrides() do
                 # Larger than the readahead of a page fault (`read_ahead_kb` may be 4 MB).
                 vector = mapped_evicted_vector(directory, "readers.bin", collect(Float64, 1:(8 * 1024 * 1024)))
                 matrix = reshape(vector, 64, 128 * 1024)

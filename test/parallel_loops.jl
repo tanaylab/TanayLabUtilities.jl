@@ -1133,7 +1133,7 @@ nested_test("parallel_loops") do
 
             # A prefetch allocates per piece, and a piece of 16 bytes is about a column, so the readers are made, and
             # their prefetch completed, before the measured loops.
-            with_prefetch_overrides(false; piece_bytes = 16) do
+            with_prefetch_overrides(; piece_bytes = 16) do
                 for matrix in (wide_values, sparse_wide_values)
                     with_column_reader_per_worker(matrix; n_positions = 2_000) do column_reader_per_worker
                         @test column_reader_per_worker[1] isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader
@@ -1274,36 +1274,32 @@ nested_test("parallel_loops") do
         columns_per_group = [[1, 4], [5, 2, 3]]
         n_groups = length(columns_per_group)
 
-        for is_populated_by_workers in (false, true)
-            nested_test(is_populated_by_workers ? "workers" : "task") do
-                with_prefetch_overrides(is_populated_by_workers; piece_bytes = 16) do
-                    for matrix in (values, sparse_values, view(sparse_values, 1:2:7, :))
-                        sums = zeros(n_groups)
-                        with_column_reader_per_worker(matrix; n_positions = n_groups) do column_reader_per_worker
-                            @test all(column_reader_per_worker) do column_reader
-                                if column_reader isa TanayLabUtilities.ParallelLoops.ViewColumnReader
-                                    column_reader = column_reader.parent_reader
-                                end
-                                return column_reader isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader
-                            end
-                            parallel_loop_wo_rng(1:n_groups) do group_index
-                                column_reader = column_reader_per_worker[current_worker_id(group_index, n_groups)]
-                                for column_index in columns_per_group[group_index]
-                                    sums[group_index] += sum(read_column(column_reader, column_index))
-                                end
-                                return nothing
-                            end
-                            return nothing
+        with_prefetch_overrides(; piece_bytes = 16) do
+            for matrix in (values, sparse_values, view(sparse_values, 1:2:7, :))
+                sums = zeros(n_groups)
+                with_column_reader_per_worker(matrix; n_positions = n_groups) do column_reader_per_worker
+                    @test all(column_reader_per_worker) do column_reader
+                        if column_reader isa TanayLabUtilities.ParallelLoops.ViewColumnReader
+                            column_reader = column_reader.parent_reader
                         end
-                        @test isapprox(sums, [sum(matrix[:, columns]) for columns in columns_per_group])
-                        @test isapprox(column_sums(matrix), vec(sum(matrix; dims = 1)))
+                        return column_reader isa TanayLabUtilities.ParallelLoops.PrefetchingColumnReader
                     end
+                    parallel_loop_wo_rng(1:n_groups) do group_index
+                        column_reader = column_reader_per_worker[current_worker_id(group_index, n_groups)]
+                        for column_index in columns_per_group[group_index]
+                            sums[group_index] += sum(read_column(column_reader, column_index))
+                        end
+                        return nothing
+                    end
+                    return nothing
                 end
+                @test isapprox(sums, [sum(matrix[:, columns]) for columns in columns_per_group])
+                @test isapprox(column_sums(matrix), vec(sum(matrix; dims = 1)))
             end
         end
 
         nested_test("columns") do
-            with_prefetch_overrides(false; piece_bytes = 16) do
+            with_prefetch_overrides(; piece_bytes = 16) do
                 for matrix in (values, sparse_values)
                     matrix_view = view(matrix, :, [5, 2])
                     with_column_reader_per_worker(matrix_view; n_positions = 2) do column_reader_per_worker

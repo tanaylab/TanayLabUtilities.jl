@@ -188,7 +188,7 @@ nested_test("band_sweeps") do
         end
 
         nested_test("some columns") do
-            with_prefetch_overrides(false; piece_bytes = 1024) do
+            with_prefetch_overrides(; piece_bytes = 1024) do
                 columns = (div(n_columns, 2) + 1):n_columns
                 rows_per_band = split_rows_into_bands(weight_per_row, Threads.nthreads())
                 expected = zeros(UInt32, n_rows, n_columns)
