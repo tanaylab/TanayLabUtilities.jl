@@ -376,6 +376,41 @@ nested_test("parallel_loops") do
         @test progress.counter == n_items
     end
 
+    nested_test("claims of consecutive positions") do
+        n_positions = 1_000
+        n_positions_per_claim = 7
+
+        # Whether each claim's positions ran in one task.
+        function are_claims_in_one_task(task_per_position::Vector{Task})::Bool
+            return all(
+                task_per_position[position] === task_per_position[first_position] for
+                first_position in 1:n_positions_per_claim:n_positions for
+                position in first_position:min(first_position + n_positions_per_claim - 1, n_positions)
+            )
+        end
+
+        for policy in (:greedy_sticky, :greedy, :dynamic)
+            task_per_position = Vector{Task}(undef, n_positions)
+            parallel_loop_wo_rng(1:n_positions; policy, n_positions_per_claim) do position
+                task_per_position[position] = current_task()
+                return nothing
+            end
+            @test are_claims_in_one_task(task_per_position)
+        end
+
+        task_per_position = Vector{Task}(undef, n_positions)
+        parallel_loop_wo_rng(1:2; nesting = true) do outer_index
+            if outer_index == 1
+                parallel_loop_wo_rng(1:n_positions; nested = true, n_positions_per_claim) do position
+                    task_per_position[position] = current_task()
+                    return nothing
+                end
+            end
+            return nothing
+        end
+        @test are_claims_in_one_task(task_per_position)
+    end
+
     nested_test("random generators") do
         policies = (:serial, :static, :greedy_sticky, :greedy, :dynamic)
 
@@ -699,6 +734,44 @@ nested_test("parallel_loops") do
                 return nothing
             end
             @test visited_columns == 1:5
+        end
+
+        nested_test("small columns are claimed in chunks") do
+            n_columns = 20_000
+            # 4 stored entries of 16 bytes in each column.
+            matrix = sparse(repeat(1:4; outer = n_columns), repeat(1:n_columns; inner = 4), 1.0, 20, n_columns)
+            n_matrix_bytes = 16 * nnz(matrix)
+
+            # Each thread keeps 8 claims.
+            n_columns_per_claim = TanayLabUtilities.ParallelLoops.n_columns_per_claim(matrix, n_columns)
+            @test n_columns_per_claim == fld(n_columns, 8 * Threads.nthreads())
+            task_per_column = Vector{Task}(undef, n_columns)
+            parallel_foreach_column_wo_rng(matrix) do _, column_index, _
+                task_per_column[column_index] = current_task()
+                return nothing
+            end
+            @test all(
+                task_per_column[column_index] === task_per_column[first_column_index] for
+                first_column_index in 1:n_columns_per_claim:n_columns for
+                column_index in first_column_index:min(first_column_index + n_columns_per_claim - 1, n_columns)
+            )
+
+            # A claim's columns take about the claim's bytes.
+            TanayLabUtilities.ParallelLoops.COLUMN_CLAIM_BYTES_OVERRIDE[] = 1_000
+            try
+                @test TanayLabUtilities.ParallelLoops.n_columns_per_claim(matrix, n_columns) ==
+                      fld(1_000 * n_columns, n_matrix_bytes)
+                # A column larger than the claim's bytes is claimed alone.
+                @test TanayLabUtilities.ParallelLoops.n_columns_per_claim(sparse(ones(1_000, n_columns)), n_columns) ==
+                      1
+            finally
+                TanayLabUtilities.ParallelLoops.COLUMN_CLAIM_BYTES_OVERRIDE[] = nothing
+            end
+
+            # A loop of few columns claims one at a time.
+            @test TanayLabUtilities.ParallelLoops.n_columns_per_claim(matrix, 10) == 1
+            # So does a matrix with no memory of its stored entries.
+            @test TanayLabUtilities.ParallelLoops.n_columns_per_claim(falses(20, n_columns), n_columns) == 1
         end
 
         nested_test("column subsets are visited by position") do

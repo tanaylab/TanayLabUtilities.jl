@@ -55,7 +55,9 @@ import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
 import ..MatrixLayouts.n_stored_values
 import ..MemoryMappings.StoredEntriesPrefetch
+import ..MemoryMappings.MEMORY_PIECE_BYTES
 import ..MemoryMappings.last_stored_entry_of_column
+import ..MemoryMappings.stored_entries_bytes
 import ProgressMeter.AbstractProgress
 using Random
 
@@ -385,20 +387,36 @@ function round_robin_for_static_chunks!(order::AbstractVector{<:Integer}, n_thre
     return nothing
 end
 
-# The positions of a parallel loop, claimed in chunks by the threads that run them. A nested loop is listed in
-# `OPEN_LOOPS` while it runs, so that the idle workers of the top-level loop can help it. The `run_position` is what a
-# helping worker runs for each position. The `n_active` counts the tasks that may still run positions of the loop.
+# The positions of a parallel loop, claimed by the threads that run them, `n_positions_per_claim` consecutive positions
+# at a time. A nested loop is listed in `OPEN_LOOPS` while it runs, so that the idle workers of the top-level loop can
+# help it. The `run_position` is what a helping worker runs for each position. The `n_active` counts the tasks that may
+# still run positions of the loop.
 mutable struct ClaimedLoop
     run_position::Function
     n_positions::Int
+    n_positions_per_claim::Int
     next_position::Atomic{Int}
     n_active::Atomic{Int}
     is_idle_event::Event
     failure::Maybe{CapturedException}
 end
 
-function ClaimedLoop(run_position::Function, n_positions::Integer, n_active::Integer)::ClaimedLoop
-    return ClaimedLoop(run_position, n_positions, Atomic{Int}(1), Atomic{Int}(n_active), Event(), nothing)
+function ClaimedLoop(
+    run_position::Function,
+    n_positions::Integer,
+    n_active::Integer,
+    n_positions_per_claim::Integer,
+)::ClaimedLoop
+    @assert n_positions_per_claim >= 1
+    return ClaimedLoop(
+        run_position,
+        n_positions,
+        n_positions_per_claim,
+        Atomic{Int}(1),
+        Atomic{Int}(n_active),
+        Event(),
+        nothing,
+    )
 end
 
 const OPEN_LOOPS = ClaimedLoop[]
@@ -408,22 +426,27 @@ const OPEN_LOOPS_VERSION = Atomic{Int}(0)
 # About the cost of blocking a task and waking it up again, which is how long a wait spins before it blocks.
 const SPIN_LIMIT_NS = 5_000
 
-# Claim the next position of the `loop`, or return `nothing` if none are left. A fetch-and-add never retries, so a claim
-# costs one atomic operation.
-function claim_position!(loop::ClaimedLoop)::Maybe{Int}
-    position = atomic_add!(loop.next_position, 1)
-    return position <= loop.n_positions ? position : nothing
+# Claim the next consecutive positions of the `loop`, or return `nothing` if none are left. A fetch-and-add never
+# retries, so a claim costs one atomic operation.
+function claim_positions!(loop::ClaimedLoop)::Maybe{UnitRange{Int}}
+    first_position = atomic_add!(loop.next_position, loop.n_positions_per_claim)
+    if first_position > loop.n_positions
+        return nothing
+    end
+    return first_position:min(first_position + loop.n_positions_per_claim - 1, loop.n_positions)
 end
 
-# Run claimed positions of the `loop` until none are left. A failure stops the claims of all the tasks.
+# Run claimed positions of the `loop`, in order, until none are left. A failure stops the claims of all the tasks.
 function run_claimed_positions!(run_position::Function, loop::ClaimedLoop)::Nothing
     try
         while true
-            position = claim_position!(loop)
-            if position === nothing
+            positions = claim_positions!(loop)
+            if positions === nothing
                 return nothing
             end
-            run_position(position)
+            for position in positions
+                run_position(position)
+            end
         end
     catch
         loop.next_position[] = loop.n_positions + 1
@@ -508,8 +531,13 @@ end
 # using `help_position`. The caller returns only after the helpers are done, and throws the failure of any of them. The
 # loop stays in `OPEN_LOOPS` until then, so a report of a hang shows a caller waiting for its helpers. Helpers skip it
 # once it has no positions left.
-function run_nested_loop(run_position::Function, help_position::Function, n_positions::Integer)::Nothing
-    loop = ClaimedLoop(help_position, n_positions, 1)
+function run_nested_loop(
+    run_position::Function,
+    help_position::Function,
+    n_positions::Integer,
+    n_positions_per_claim::Integer,
+)::Nothing
+    loop = ClaimedLoop(help_position, n_positions, 1, n_positions_per_claim)
     lock(OPEN_LOOPS_CONDITION) do
         push!(OPEN_LOOPS, loop)
         return nothing
@@ -559,10 +587,16 @@ end
 
 # Run a top-level loop. A worker runs its own positions. In a `nesting` loop, it then helps the open nested loops until
 # all the positions of the top-level loop are done.
-function run_top_level_loop(run_position::Function, n_positions::Integer, policy::Symbol; nesting::Bool)::Nothing
+function run_top_level_loop(
+    run_position::Function,
+    n_positions::Integer,
+    policy::Symbol;
+    nesting::Bool,
+    n_positions_per_claim::Integer,
+)::Nothing
     n_workers = n_top_level_workers(n_positions; nesting)
     is_static = policy == :static
-    loop = ClaimedLoop(run_position, n_positions, is_static ? n_workers : 0)
+    loop = ClaimedLoop(run_position, n_positions, is_static ? n_workers : 0, n_positions_per_claim)
     is_done = Atomic{Bool}(false)
 
     function run_worker(worker_index::Integer)::Nothing
@@ -703,6 +737,8 @@ const PROGRESS_ADVANCES = 1000
         nesting::Bool = false,
         nested::Bool = false,
         progress::Maybe{AbstractProgress} = nothing,
+        progress_chunk::Maybe{Integer} = nothing,
+        n_positions_per_claim::Integer = 1,
     )::Nothing
 
 Run the `body` in parallel, passing it the iteration `index`. A parallel loop runs a worker task per thread, up to one
@@ -719,8 +755,10 @@ task. The `policy` is one of:
     migrate across threads at yield points.
   - `:serial` - run the loop on the calling thread (useful for debugging).
 
-Each claim takes a single position, so the positions are claimed in their order. Per-worker scratch indexed by
-[`current_worker_id`](@ref) is safe under every policy.
+Each claim takes `n_positions_per_claim` consecutive positions (by default, a single one), which its task runs in order,
+so the positions are claimed in their order. Claiming several at a time keeps the neighboring data of short iterations
+in one thread (e.g. the columns of a memory-mapped matrix, whose pages the threads would otherwise fault together).
+Per-worker scratch indexed by [`current_worker_id`](@ref) is safe under every policy.
 
 If `order` is specified, it must be a permutation of the *positions* of `indices` - that is, a length-`length(indices)`
 vector whose values are a permutation of `1:length(indices)`. The body still receives the corresponding
@@ -798,9 +836,11 @@ function parallel_loop_wo_rng(
     nested::Bool = false,
     progress::Maybe{AbstractProgress} = nothing,
     progress_chunk::Maybe{Integer} = nothing,
+    n_positions_per_claim::Integer = 1,
 )::Nothing
     @assert policy in (:greedy, :static, :dynamic, :greedy_sticky, :serial)
     @assert !(nesting && nested)
+    @assert n_positions_per_claim >= 1
 
     if weights !== nothing
         @assert length(weights) == length(indices)
@@ -1014,12 +1054,18 @@ function parallel_loop_wo_rng(
                         return nothing
                     end
 
-                    run_nested_loop(caller_iteration_body, iteration_body, n_index_positions)
+                    run_nested_loop(caller_iteration_body, iteration_body, n_index_positions, n_positions_per_claim)
 
                 else
                     enter_top_level_loop()
                     try
-                        run_top_level_loop(iteration_body, n_index_positions, loop_policy; nesting)
+                        run_top_level_loop(
+                            iteration_body,
+                            n_index_positions,
+                            loop_policy;
+                            nesting,
+                            n_positions_per_claim,
+                        )
                     finally
                         exit_top_level_loop()
                     end
@@ -1524,6 +1570,10 @@ function read_storage(reader::ViewColumnReader)::AbstractMatrix
     return read_storage(reader.parent_reader)
 end
 
+function read_storage(reader::PrefetchingColumnReader)::AbstractMatrix
+    return reader.storage
+end
+
 # The columns of the storage of a `reader` which it reads for its `columns`, or `nothing` for all of them. A view reads
 # its columns of its parent.
 function read_storage_columns(
@@ -1806,11 +1856,13 @@ with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per
 `contiguous` is then ignored. A `nested` loop given readers created before the other loop allocates nothing. The caller
 runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
 
-The columns are claimed in order, one at a time. So lazy or memory-mapped data is read from start to end. A column is
-read before `visit` is called. A loop that reads each column inside [`write_in_turn`](@ref) uses its own parallel loop
-and the readers of [`new_column_reader_per_worker`](@ref) instead, as [`copy_columns!`](@ref) does. The `name`, the
-`policy`, the `nesting` and `nested` flags, the `progress` and the `progress_chunk` are passed to
-[`parallel_loop_wo_rng`](@ref).
+The columns are claimed in order, a chunk of consecutive columns at a time, whose stored entries take about
+[`MEMORY_PIECE_BYTES`](@ref), so the threads don't fault the same pages of memory-mapped data together. A column at
+least that large, a column of a lazy matrix, or one of a loop too small to keep 8 claims per thread, is claimed alone.
+So lazy or memory-mapped data is read from start to end. A column is read before `visit` is called. A loop that reads
+each column inside [`write_in_turn`](@ref) uses its own parallel loop and the readers of
+[`new_column_reader_per_worker`](@ref) instead, as [`copy_columns!`](@ref) does. The `name`, the `policy`, the `nesting`
+and `nested` flags, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
 
 ```jldoctest
 using SparseArrays
@@ -2262,13 +2314,46 @@ function foreach_column_through_readers(
     progress_chunk::Maybe{Integer},
 )::Nothing
     n_columns = Int(length(columns))
-    parallel_loop_wo_rng(1:n_columns; name, policy, nesting, nested, progress, progress_chunk) do position
+    n_positions_per_claim = n_columns_per_claim(read_storage(column_reader_per_worker[1]), n_columns)
+    parallel_loop_wo_rng(
+        1:n_columns;
+        name,
+        policy,
+        nesting,
+        nested,
+        progress,
+        progress_chunk,
+        n_positions_per_claim,
+    ) do position
         column_index = columns[position]
         column_reader = column_reader_per_worker[current_worker_id(position, n_columns)]
         visit(position, column_index, read_column(column_reader, column_index))
         return nothing
     end
     return nothing
+end
+
+# The bytes of a claim of a column loop, for the tests; `nothing` uses `MEMORY_PIECE_BYTES`.
+const COLUMN_CLAIM_BYTES_OVERRIDE = Ref{Maybe{Int}}(nothing)
+
+# The claims of a column loop that each thread keeps at least, so the threads balance the load.
+const MIN_COLUMN_CLAIMS_PER_THREAD = 8
+
+# The number of consecutive columns that a loop over `n_columns` of the `storage` claims at a time: those whose stored
+# entries take about `MEMORY_PIECE_BYTES`, by the mean bytes of a column of the storage. A column at least that large,
+# or of storage with no memory of its stored entries (e.g. a lazy matrix), is claimed alone, as in a loop too small to
+# keep `MIN_COLUMN_CLAIMS_PER_THREAD` claims per thread.
+function n_columns_per_claim(storage::AbstractMatrix, n_columns::Integer)::Int
+    n_storage_columns = size(storage, 2)
+    n_entries = something(n_stored_values(storage), length(storage))
+    n_bytes = n_storage_columns == 0 || n_entries == 0 ? 0 : stored_entries_bytes(storage, 1:n_entries)
+    if n_bytes == 0
+        return 1
+    end
+    claim_bytes = something(COLUMN_CLAIM_BYTES_OVERRIDE[], MEMORY_PIECE_BYTES)
+    n_columns_per_claim_bytes = fld(claim_bytes * n_storage_columns, n_bytes)
+    n_columns_per_balanced_claim = fld(n_columns, MIN_COLUMN_CLAIMS_PER_THREAD * nthreads())
+    return max(1, min(n_columns_per_claim_bytes, n_columns_per_balanced_claim))
 end
 
 """

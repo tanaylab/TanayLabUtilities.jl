@@ -44,6 +44,7 @@ Code inside a parallel loop gets no prefetch, so its reads fault their pages, in
 """
 module MemoryMappings
 
+export MEMORY_PIECE_BYTES
 export available_memory_bytes
 export mmap_new_file_with_small_pages
 export mmap_with_small_pages
@@ -405,8 +406,15 @@ end
 const MADV_WILLNEED = Cint(3)
 const MADV_POPULATE_READ = Cint(22)  # Since Linux 5.14.
 
-# The bytes of the memory of the stored entries that each piece of a prefetch makes resident.
-const PREFETCH_PIECE_BYTES = 8 << 20
+"""
+    MEMORY_PIECE_BYTES = 8 << 20
+
+The bytes of the pieces in which memory-mapped data is read: each piece of a prefetch (see
+[`with_stored_entries_prefetch`](@ref)) makes this many bytes resident, and a column loop (see
+[`parallel_foreach_column_wo_rng`](@ref TanayLabUtilities.ParallelLoops.parallel_foreach_column_wo_rng)) claims
+consecutive columns whose stored entries take about this many bytes.
+"""
+const MEMORY_PIECE_BYTES = 8 << 20
 
 # A `MADV_WILLNEED` of a prefetch covers at most this fraction of the available memory.
 const PREFETCH_CHUNK_SHARE = 4
@@ -538,7 +546,7 @@ function new_stored_entries_prefetch(
         return nothing
     end
     sizes_override = PREFETCH_SIZES_OVERRIDE[]
-    piece_bytes = sizes_override === nothing ? PREFETCH_PIECE_BYTES : sizes_override[1]
+    piece_bytes = sizes_override === nothing ? MEMORY_PIECE_BYTES : sizes_override[1]
     n_array_bytes = stored_entries_bytes(array, 1:n_array_entries)
     if n_array_bytes < piece_bytes
         return nothing
@@ -558,7 +566,7 @@ function new_stored_entries_prefetch(
         return nothing
     end
     n_pieces_per_chunk = if sizes_override === nothing
-        max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), PREFETCH_PIECE_BYTES))
+        max(4, fld(fld(available_memory_bytes(), PREFETCH_CHUNK_SHARE), MEMORY_PIECE_BYTES))
     else
         sizes_override[2]
     end
