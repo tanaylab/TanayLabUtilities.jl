@@ -19,6 +19,7 @@ using ..ParallelLoops
 using ..Types
 using SparseArrays
 
+import ..MatrixLayouts.unfilled_plain_array
 import ..MemoryMappings.StoredEntriesPrefetch
 
 """
@@ -183,15 +184,15 @@ function sweep_columns_in_bands(
 
     scratch_per_band = Any[stored_entries_scratch(matrix) for _ in 1:n_bands]
     is_in_memory = any(isnothing, scratch_per_band)
-    plain_matrix = is_in_memory ? plain_array(matrix) : nothing
-    @assert !is_in_memory || plain_matrix isa SparseMatrixCSC
-    colptr = SparseArrays.getcolptr(is_in_memory ? plain_matrix : matrix)
+    read_matrix = is_in_memory ? unfilled_plain_array(matrix) : matrix
+    @assert !is_in_memory || read_matrix isa SparseMatrixCSC
+    colptr = SparseArrays.getcolptr(read_matrix)
     first_position_per_window, max_window_entries, max_window_columns =
         windows_of_columns(colptr, columns, window_entries)
 
     n_slots = 2 * n_bands
     sweep_entries = if is_in_memory
-        InMemorySweepEntries(rowvals(plain_matrix), nonzeros(plain_matrix))
+        InMemorySweepEntries(rowvals(read_matrix), nonzeros(read_matrix))
     else
         DecodedSweepEntries(
             matrix,
@@ -208,7 +209,7 @@ function sweep_columns_in_bands(
     # The first band to fail fails every ring, which releases the other bands from their waits. Only its exception is
     # rethrown.
     did_fail = Threads.Atomic{Bool}(false)
-    with_stored_entries_prefetch(is_in_memory ? plain_matrix : matrix; columns) do prefetch
+    with_stored_entries_prefetch(read_matrix; columns) do prefetch
         parallel_loop_wo_rng(1:n_bands; name) do band_index
             try
                 sweep_band!(

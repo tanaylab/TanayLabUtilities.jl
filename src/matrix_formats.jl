@@ -192,6 +192,10 @@ function format_brief_array(matrix::AbstractMatrix, prefixes::Vector{String}; tr
 end
 
 # The strides of an array, or `nothing` if it has none.
+function maybe_strides(::SparseArrays.AbstractSparseArray)::Nothing
+    return nothing
+end
+
 function maybe_strides(array::AbstractArray)::Maybe{Tuple}
     try
         return strides(array)
@@ -872,7 +876,8 @@ end
 
 Return a dense version of an array, possibly forcing a different `eltype`. This will preserve the matrix layout (for
 example, `densify` of a transposed matrix will be a transposed matrix). If `copy`, this will create a copy even if it is
-already dense and has the correct `eltype`. The copy is never read-only. See
+already dense and has the correct `eltype`. The copy is never read-only. A dense array returned as is (e.g., in a
+memory-mapped file) is made resident in storage order first, as [`plain_array`](@ref) does. See
 [`MatrixFormats`](@ref TanayLabUtilities.MatrixFormats) for when to use which function.
 
 ```jldoctest
@@ -1006,6 +1011,8 @@ function densify(matrix::AbstractMatrix; copy::Bool = false, eltype::Maybe{Type}
 
     if issparse(matrix) || copy || major_axis(matrix) === nothing || eltype != Base.eltype(matrix)
         matrix = dense_copy(matrix, eltype)
+    else
+        MatrixLayouts.make_resident(matrix)
     end
 
     return matrix
@@ -1016,6 +1023,8 @@ function densify(vector::AbstractVector; copy::Bool = false, eltype::Maybe{Type}
 
     if issparse(vector) || copy || eltype != Base.eltype(vector)
         vector = Vector{eltype}(vector)
+    else
+        MatrixLayouts.make_resident(vector)
     end
 
     return vector

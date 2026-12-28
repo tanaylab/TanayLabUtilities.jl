@@ -20,7 +20,6 @@ export is_global_rng
 export is_in_parallel_loop
 export max_concurrent_workers
 export max_worker_id
-export new_column_reader_per_worker
 export new_loop_seed
 export parallel_foreach_column_with_rng
 export parallel_foreach_column_wo_rng
@@ -55,6 +54,7 @@ using SparseArrays
 import ..MatrixLayouts.is_flipped_matrix
 import ..MatrixLayouts.is_plain_array
 import ..MatrixLayouts.n_stored_values
+import ..MatrixLayouts.unfilled_plain_array
 import ..MemoryMappings.StoredEntriesPrefetch
 import ..MemoryMappings.MEMORY_PIECE_BYTES
 import ..MemoryMappings.last_stored_entry_of_column
@@ -330,8 +330,7 @@ with a single thread, where every loop is serial. In a session with more threads
 `:serial` policy doesn't count, so the loops inside it still run on threads.
 """
 function is_in_parallel_loop()::Bool
-    base_private_storage = task_local_storage()
-    return haskey(base_private_storage, :is_in_parallel_loop)
+    return MemoryMappings.is_inside_parallel_loop()
 end
 
 # Whether we are inside a threaded loop of the caller (e.g. its own `@threads`), where Julia doesn't allow a `:static`
@@ -1338,45 +1337,9 @@ struct ViewColumnReader{
     buffer::B
 end
 
-"""
-    new_column_reader_per_worker(
-        matrix::AbstractMatrix;
-        contiguous::Bool = false,
-        policy::Symbol = :greedy_sticky,
-        nested::Bool = false,
-        n_positions::Integer,
-    )::AbstractVector{<:ColumnReader}
-
-A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`:
-there are [`max_worker_id`](@ref)`(n_positions)` of them, indexed by [`current_worker_id`](@ref). This is useful when
-each iteration of the loop reads several columns, e.g. the columns of one group. The `matrix` and the `contiguous` flag
-are handled as in [`parallel_foreach_column_wo_rng`](@ref), which reads its columns through these readers.
-
-The readers are created before the loop. If the loop runs serially, all workers share one reader. A loop inside another
-parallel loop runs serially, unless it is `nested` (see [`parallel_loop_wo_rng`](@ref)). Set `nested` for the readers of
-such a loop. If this is invoked from inside another parallel loop and the readers need buffers, it invokes the
-[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref). To avoid this, create them before the other loop.
-
-```jldoctest
-using SparseArrays
-
-matrix = sparse([0 1 2; 3 0 4])
-columns_per_group = [[1, 3], [2]]
-n_stored_per_group = zeros(Int, 2)
-column_reader_per_worker = new_column_reader_per_worker(matrix; n_positions = 2)
-parallel_loop_wo_rng(1:2) do group_index
-    column_reader = column_reader_per_worker[current_worker_id(group_index, 2)]
-    for column_index in columns_per_group[group_index]
-        n_stored_per_group[group_index] += length(nonzeros(read_column(column_reader, column_index)))
-    end
-    return nothing
-end
-@assert n_stored_per_group == [3, 1]
-
-# output
-
-```
-"""
+# A [`ColumnReader`](@ref) of the `matrix` for each worker of a parallel loop of `n_positions` with the `policy`,
+# indexed by `current_worker_id`, without a prefetch. Code outside this module uses `with_column_reader_per_worker`,
+# whose readers these are.
 function new_column_reader_per_worker(
     matrix::AbstractMatrix;
     contiguous::Bool = false,
@@ -1433,7 +1396,7 @@ function new_column_reader_per_worker(
         @assert_matrix(matrix, Columns)
         plain_storage = relayout(canonical_matrix)
     else
-        plain_storage = plain_array(matrix)
+        plain_storage = unfilled_plain_array(matrix)
     end
     @assert_matrix(plain_storage, Columns)
     storage = issparse(plain_storage) && major_axis(plain_storage) != Columns ? relayout(plain_storage) : plain_storage
@@ -1852,18 +1815,19 @@ buffer. If it is `nested`, the idle threads help it, and it allocates a buffer p
 inside the other loop, so it invokes the [`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
 
 A loop that runs this many times over the same `matrix` (e.g. once per group of columns) can create the readers once
-with [`new_column_reader_per_worker`](@ref), and pass them as `column_reader_per_worker`. These must be readers of this
-`matrix`, created for the same `policy` and `nested`, and for at least as many positions as there are `columns`, and
-`contiguous` is then ignored. A `nested` loop given readers created before the other loop allocates nothing. The caller
-runs some of its columns in its own task, so these readers must not be the ones the iteration of the other loop uses.
+with [`with_column_reader_per_worker`](@ref) around all of them, and pass them as `column_reader_per_worker`. These must
+be readers of this `matrix`, created for the same `policy` and `nested`, and for at least as many positions as there are
+`columns`, and `contiguous` is then ignored. A `nested` loop given readers created before the other loop allocates
+nothing. The caller runs some of its columns in its own task, so these readers must not be the ones the iteration of the
+other loop uses.
 
 The columns are claimed in order, a chunk of consecutive columns at a time, whose stored entries take about
 [`MEMORY_PIECE_BYTES`](@ref), so the threads don't fault the same pages of memory-mapped data together. A column at
 least that large, a column of a lazy matrix, or one of a loop too small to keep 8 claims per thread, is claimed alone.
 So lazy or memory-mapped data is read from start to end. A column is read before `visit` is called. A loop that reads
 each column inside [`write_in_turn`](@ref) uses its own parallel loop and the readers of
-[`new_column_reader_per_worker`](@ref) instead, as [`copy_columns!`](@ref) does. The `name`, the `policy`, the `nesting`
-and `nested` flags, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
+[`with_column_reader_per_worker`](@ref) instead, as [`copy_columns!`](@ref) does. The `name`, the `policy`, the
+`nesting` and `nested` flags, the `progress` and the `progress_chunk` are passed to [`parallel_loop_wo_rng`](@ref).
 
 ```jldoctest
 using SparseArrays

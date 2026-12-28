@@ -877,10 +877,12 @@ const WORKLOAD_CASES = WorkloadCase[
     ),
     WorkloadCase(
         "read_column",
-        inputs -> let
-            reader_per_worker = Core.invokelatest(new_column_reader_per_worker, inputs.matrix; n_positions = N_COLUMNS)
-            Core.invokelatest(read_column, first(reader_per_worker), 1)
-        end,
+        inputs -> Core.invokelatest(
+            with_column_reader_per_worker,
+            reader_per_worker -> Core.invokelatest(read_column, first(reader_per_worker), 1),
+            inputs.matrix;
+            n_positions = N_COLUMNS,
+        ),
         workload_variants(; wrappers = (ReadOnlyWrapper,), is_dense = true, is_sparse = true),
     ),
     WorkloadCase(

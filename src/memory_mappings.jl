@@ -26,7 +26,9 @@ with_stored_entries_prefetch(matrix) do prefetch
 end
 ```
 
-Reading all of an array, to access its storage directly, waits for its last entry:
+Reading all of an array, to access its storage directly, waits for its last entry. This is what
+[`plain_array`](@ref TanayLabUtilities.MatrixLayouts.plain_array) and
+[`densify`](@ref TanayLabUtilities.MatrixFormats.densify) do before returning plain storage:
 
 ```julia
 with_stored_entries_prefetch(array) do prefetch
@@ -54,17 +56,20 @@ export remap_with_small_pages!
 export remove_written_files
 export sync_in_background
 export stored_entries_memory
-export touch_mapped_pages
 export wait_for_background_syncs
 export wait_for_stored_entries
 export with_stored_entries_prefetch
 export write_file_with_cached_pages
 
+using ..Brief
+using ..Handlers
 using ..ReadOnlyArrays
 using ..Types
 using NamedArrays
 using SparseArrays
 
+import ..MatrixLayouts
+import ..MatrixLayouts.is_contiguous_array
 import ..MatrixLayouts.n_stored_values
 import SparseArrays.AbstractSparseMatrixCSC
 
@@ -373,6 +378,15 @@ function stored_entries_memory(array::Array, entry_range::AbstractUnitRange{<:In
 end
 
 function stored_entries_memory(
+    vector::SubArray{<:Any, 1, <:Array, <:Tuple{AbstractUnitRange{Int}}, true},
+    entry_range::AbstractUnitRange{<:Integer},
+)::Vector{AbstractVector}
+    memory = AbstractVector[]
+    push_values_memory!(memory, vector, entry_range)
+    return memory
+end
+
+function stored_entries_memory(
     matrix::SparseMatrixCSC,
     entry_range::AbstractUnitRange{<:Integer},
 )::Vector{AbstractVector}
@@ -424,6 +438,21 @@ const PREFETCH_SIZES_OVERRIDE = Ref{Maybe{Tuple{Int, Int}}}(nothing)
 
 # Whether the workers populate the pieces of a prefetch themselves, for the tests; `nothing` lets the kernel decide.
 const IS_POPULATED_BY_WORKERS_OVERRIDE = Ref{Maybe{Bool}}(nothing)
+
+# The bytes of memory available to new data, for the tests; `nothing` asks the system.
+const AVAILABLE_MEMORY_BYTES_OVERRIDE = Ref{Maybe{Int}}(nothing)
+
+# The bytes of a piece of a prefetch.
+function prefetch_piece_bytes()::Int
+    sizes_override = PREFETCH_SIZES_OVERRIDE[]
+    return sizes_override === nothing ? MEMORY_PIECE_BYTES : sizes_override[1]
+end
+
+# Whether we are inside a parallel loop. The loops of `ParallelLoops` (see its `is_in_parallel_loop`), which is loaded
+# after this module, set this key.
+function is_inside_parallel_loop()::Bool
+    return haskey(task_local_storage(), :is_in_parallel_loop)
+end
 
 # Whether the kernel supports `MADV_POPULATE_READ`, once probed.
 const IS_POPULATE_READ_SUPPORTED = Ref{Maybe{Bool}}(nothing)
@@ -481,8 +510,7 @@ function with_stored_entries_prefetch(
     array::AbstractArray;
     columns::Maybe{AbstractVector{<:Integer}} = nothing,
 )::Any
-    # The loops of `ParallelLoops`, which is loaded after this module, set this key.
-    prefetch = if haskey(task_local_storage(), :is_in_parallel_loop)
+    prefetch = if is_inside_parallel_loop()
         nothing
     else
         new_stored_entries_prefetch(array, columns)
@@ -546,7 +574,7 @@ function new_stored_entries_prefetch(
         return nothing
     end
     sizes_override = PREFETCH_SIZES_OVERRIDE[]
-    piece_bytes = sizes_override === nothing ? MEMORY_PIECE_BYTES : sizes_override[1]
+    piece_bytes = prefetch_piece_bytes()
     n_array_bytes = stored_entries_bytes(array, 1:n_array_entries)
     if n_array_bytes < piece_bytes
         return nothing
@@ -622,6 +650,9 @@ function (populate_stored_entries::PopulateStoredEntries)()::Nothing
                 notify(prefetch.condition)
                 return nothing
             end
+            # The populating tasks of all the live prefetches share the `:interactive` threads, so they take turns
+            # piece by piece, and each frontier advances with the loop that reads it.
+            yield()
         end
     finally
         stop_populating!(prefetch)
@@ -896,42 +927,68 @@ function page_aligned(address::Ptr{UInt8}, n_bytes::Integer)::Tuple{Ptr{Cvoid}, 
     return (Ptr{Cvoid}(first_address), Int(end_address - first_address))
 end
 
-"""
-    touch_mapped_pages(array::AbstractArray)::Nothing
-    touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
-
-Make the pages of the data of the `array` resident, so that a memory-mapped file is in the page cache before code reads
-it in another order (e.g., the columns of each group in turn). This prefetches its stored entries (see
-[`with_stored_entries_prefetch`](@ref)) and waits for all of them. The `colptr` of a `SparseMatrixCSC` is read too. An
-array with no memory of its stored entries is left alone. Nothing is read if the data is larger than half of the
-available memory, since the page cache couldn't keep it.
-
-Given the `entries` of a `vector`, this reads the pages of just these entries, in order, without starting a task. This
-is for code that already reads different parts of the data in parallel.
-"""
-function touch_mapped_pages(array::AbstractArray)::Nothing
-    n_entries = something(n_stored_values(array), length(array))
-    if n_entries > 0 && is_small_enough_to_touch(stored_entries_bytes(array, 1:n_entries))
-        with_stored_entries_prefetch(array) do prefetch
-            wait_for_stored_entries(prefetch, n_entries)
-            return nothing
+function MatrixLayouts.make_resident(array::AbstractArray)::Nothing
+    if !is_inside_parallel_loop()
+        n_entries = something(n_stored_values(array), length(array))
+        if n_entries > 0
+            make_entries_resident(array, n_entries, stored_entries_bytes(array, 1:n_entries))
         end
     end
     return nothing
 end
 
-function touch_mapped_pages(matrix::SparseMatrixCSC)::Nothing
-    colptr = SparseArrays.getcolptr(matrix)
-    touch_mapped_pages(colptr, 1:length(colptr))
-    invoke(touch_mapped_pages, Tuple{AbstractArray}, matrix)
+function MatrixLayouts.make_resident(matrix::SparseMatrixCSC)::Nothing
+    if !is_inside_parallel_loop()
+        colptr = SparseArrays.getcolptr(matrix)
+        touch_mapped_entries(colptr, 1:length(colptr))
+        invoke(MatrixLayouts.make_resident, Tuple{AbstractArray}, matrix)
+    end
     return nothing
 end
 
-function touch_mapped_pages(::AbstractVector, ::AbstractUnitRange{<:Integer})::Nothing
+# A contiguous view of an `Array` is made resident through the range of the memory of its parent which holds it. A view
+# with gaps is left alone, since the range which holds it may be much larger than it.
+function MatrixLayouts.make_resident(array::SubArray)::Nothing
+    parent_array = parent(array)
+    if parent_array isa Array && !isempty(array) && is_contiguous_array(array) && !is_inside_parallel_loop()
+        linear_indices = LinearIndices(parent_array)
+        first_linear_index = linear_indices[first.(parentindices(array))...]
+        last_linear_index = linear_indices[last.(parentindices(array))...]
+        memory_range = min(first_linear_index, last_linear_index):max(first_linear_index, last_linear_index)
+        invoke(MatrixLayouts.make_resident, Tuple{AbstractArray}, view(vec(parent_array), memory_range))
+    end
     return nothing
 end
 
-function touch_mapped_pages(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
+# Make the memory of the `n_entries` stored entries of the `array`, of `n_bytes`, resident in storage order, if there is
+# a piece of them. Data the page cache couldn't keep is reported to the `GLOBAL_INEFFICIENT_ACTION_HANDLER`.
+function make_entries_resident(array::AbstractArray, n_entries::Integer, n_bytes::Integer)::Nothing
+    if n_bytes >= prefetch_piece_bytes()
+        if is_small_enough_to_be_resident(n_bytes)
+            with_stored_entries_prefetch(array) do prefetch
+                wait_for_stored_entries(prefetch, n_entries)
+                return nothing
+            end
+        else
+            handle_abnormal(MatrixLayouts.GLOBAL_INEFFICIENT_ACTION_HANDLER) do
+                return """
+                    too large to make resident: $(n_bytes) bytes
+                    available memory: $(available_memory_bytes()) bytes
+                    for array: $(brief(array))
+                    """
+            end
+        end
+    end
+    return nothing
+end
+
+# Make the pages of the `entries` of a `vector` resident, in order, without starting a task (e.g., the `colptr` of a
+# sparse matrix). A vector with no memory of its entries is left alone.
+function touch_mapped_entries(::AbstractVector, ::AbstractUnitRange{<:Integer})::Nothing
+    return nothing
+end
+
+function touch_mapped_entries(vector::DenseVector, entries::AbstractUnitRange{<:Integer})::Nothing
     if !isempty(entries)
         @assert 1 <= first(entries) && last(entries) <= length(vector)
         GC.@preserve vector begin
@@ -957,7 +1014,7 @@ end
 
 # Whether the page cache can keep `n_bytes` of data: no more than half of the available memory (Linux's `MemAvailable`,
 # which counts the page cache that could be dropped; elsewhere, the free memory).
-function is_small_enough_to_touch(n_bytes::Integer)::Bool
+function is_small_enough_to_be_resident(n_bytes::Integer)::Bool
     return n_bytes <= div(available_memory_bytes(), 2)
 end
 
@@ -968,6 +1025,10 @@ The bytes of memory available to new data. On Linux, this is `MemAvailable` of `
 cache that could be dropped. Elsewhere, it is the free memory.
 """
 function available_memory_bytes()::Int
+    available_memory_override = AVAILABLE_MEMORY_BYTES_OVERRIDE[]
+    if available_memory_override !== nothing
+        return available_memory_override
+    end
     if Sys.islinux()
         for line in eachline("/proc/meminfo")
             if startswith(line, "MemAvailable:")

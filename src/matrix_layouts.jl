@@ -1205,6 +1205,10 @@ uses: a `Transpose` for numbers, and a `PermutedDimsArray` otherwise. Set `flip_
 Any other array is copied. A lazy array type (which reads its data on demand) may add a method that returns its
 materialization.
 
+Plain storage returned as is (e.g., in a memory-mapped file) is made resident in storage order before it is returned,
+unless this is inside a parallel loop. Data larger than the page cache could keep is reported to the
+[`GLOBAL_INEFFICIENT_ACTION_HANDLER`](@ref).
+
 ```jldoctest
 matrix = [1 2; 3 4]
 @assert plain_array(read_only_array(matrix)) === matrix
@@ -1231,6 +1235,7 @@ function plain_array(
     flip_as::Maybe{Type} = nothing,  # NOLINT
     contiguous::Bool = false,  # NOLINT
 )::AbstractArray
+    make_resident(array)
     return array
 end
 
@@ -1239,9 +1244,25 @@ function plain_array(array::SubArray; flip_as::Maybe{Type} = nothing, contiguous
     if canonical_view !== array
         return plain_array(canonical_view; flip_as, contiguous)
     elseif is_plain_array(array) && (!contiguous || is_contiguous_array(array))
+        make_resident(array)
         return array
     else
         return plain_copy(array)
+    end
+end
+
+# Make the memory of the stored entries of plain storage resident in storage order, as [`plain_array`](@ref) returns it.
+# The methods are defined with the memory mappings they use.
+function make_resident end
+
+# The plain storage of the `array`, as [`plain_array`](@ref) returns it, but without making its stored entries resident,
+# for code that reads them through its own prefetch (e.g., the column readers).
+function unfilled_plain_array(array::AbstractArray)::AbstractArray
+    canonical = canonical_array(array)
+    if is_plain_array(canonical)
+        return canonical
+    else
+        return plain_array(array)
     end
 end
 

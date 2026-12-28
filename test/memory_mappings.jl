@@ -307,36 +307,14 @@ nested_test("memory_mappings") do
         return release_written_files(failed_path)
     end
 
-    nested_test("touched pages") do
+    nested_test("touched entries") do
         directory = mktempdir()
-
-        nested_test("dense") do
-            with_prefetch_overrides(false) do
-                vector = mapped_evicted_vector(directory, "dense.bin", collect(Float64, 1:(256 * 1024)))
-                touch_mapped_pages(vector)
-                n_pages, n_resident_pages = resident_pages(vector)
-                @test n_resident_pages == n_pages
-            end
-        end
-
-        nested_test("sparse") do
-            with_prefetch_overrides(false) do
-                n_columns = 64 * 1024
-                colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
-                rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
-                nzval = mapped_evicted_vector(directory, "nzval.bin", collect(Float64, 1:n_columns))
-                touch_mapped_pages(SparseMatrixCSC(1, n_columns, colptr, rowval, nzval))
-                for vector in (colptr, rowval, nzval)
-                    n_pages, n_resident_pages = resident_pages(vector)
-                    @test n_resident_pages == n_pages
-                end
-            end
-        end
+        touch_mapped_entries = TanayLabUtilities.MemoryMappings.touch_mapped_entries
 
         nested_test("range") do
             vector = mapped_evicted_vector(directory, "range.bin", collect(Float64, 1:(256 * 1024)))
             entries = (64 * 1024 + 1):(192 * 1024)
-            touch_mapped_pages(vector, entries)
+            touch_mapped_entries(vector, entries)
             GC.@preserve vector begin
                 section = Base.unsafe_wrap(Array, pointer(vector, first(entries)), length(entries))
                 n_pages, n_resident_pages = resident_pages(section)
@@ -346,15 +324,14 @@ nested_test("memory_mappings") do
 
         nested_test("other") do
             vector = mapped_evicted_vector(directory, "other.bin", collect(Float64, 1:(256 * 1024)))
-            touch_mapped_pages(view(vector, 1:2:length(vector)))
-            touch_mapped_pages(view(vector, 1:2:length(vector)), 1:(64 * 1024))
+            touch_mapped_entries(view(vector, 1:2:length(vector)), 1:(64 * 1024))
             n_pages, n_resident_pages = resident_pages(vector)
             @test n_resident_pages < n_pages
         end
 
         nested_test("too large") do
-            @test TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(0)
-            @test !TanayLabUtilities.MemoryMappings.is_small_enough_to_touch(typemax(Int))
+            @test TanayLabUtilities.MemoryMappings.is_small_enough_to_be_resident(0)
+            @test !TanayLabUtilities.MemoryMappings.is_small_enough_to_be_resident(typemax(Int))
         end
     end
 
@@ -508,7 +485,7 @@ nested_test("memory_mappings") do
         nested_test("strings") do
             strings = fill("a", 2, 3)
             @test isempty(stored_entries_memory(strings, 1:6))
-            touch_mapped_pages(strings)
+            @test plain_array(strings) === strings
             sparse_strings = SparseMatrixCSC(2, 3, [1, 2, 3, 4], [1, 2, 1], ["a", "b", "c"])
             memory = stored_entries_memory(sparse_strings, 1:3)
             @test length(memory) == 1
@@ -526,6 +503,109 @@ nested_test("memory_mappings") do
             with_stored_entries_prefetch(Float64[]) do prefetch
                 @test prefetch === nothing
                 return nothing
+            end
+        end
+
+        nested_test("concurrent prefetches take turns") do
+            with_prefetch_overrides(false) do
+                first_vector = mapped_evicted_vector(directory, "first.bin", collect(Float64, 1:(4 * 1024 * 1024)))
+                second_vector = mapped_evicted_vector(directory, "second.bin", collect(Float64, 1:(4 * 1024 * 1024)))
+                with_stored_entries_prefetch(first_vector) do first_prefetch
+                    with_stored_entries_prefetch(second_vector) do second_prefetch
+                        wait_for_stored_entries(second_prefetch, 1)
+                        @test (@atomic first_prefetch.n_populated_entries) < length(first_vector)
+                        wait_for_stored_entries(second_prefetch, length(second_vector))
+                        return nothing
+                    end
+                    wait_for_stored_entries(first_prefetch, length(first_vector))
+                    return nothing
+                end
+            end
+        end
+    end
+
+    nested_test("plain arrays are made resident") do
+        directory = mktempdir()
+
+        nested_test("vector") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "vector.bin", collect(Float64, 1:(256 * 1024)))
+                @test plain_array(vector) === vector
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("sparse") do
+            with_prefetch_overrides(false) do
+                n_columns = 64 * 1024
+                colptr = mapped_evicted_vector(directory, "colptr.bin", collect(Int64, 1:(n_columns + 1)))
+                rowval = mapped_evicted_vector(directory, "rowval.bin", ones(Int64, n_columns))
+                nzval = mapped_evicted_vector(directory, "nzval.bin", collect(Float64, 1:n_columns))
+                matrix = SparseMatrixCSC(1, n_columns, colptr, rowval, nzval)
+                @test plain_array(matrix) === matrix
+                for vector in (colptr, rowval, nzval)
+                    n_pages, n_resident_pages = resident_pages(vector)
+                    @test n_resident_pages == n_pages
+                end
+            end
+        end
+
+        nested_test("wrapped") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "wrapped.bin", collect(Float64, 1:(256 * 1024)))
+                @test plain_array(NamedArray(read_only_array(vector))) === vector
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages == n_pages
+            end
+        end
+
+        nested_test("view with gaps") do
+            with_prefetch_overrides(false) do
+                # Larger than the readahead of a page fault (`read_ahead_kb` may be 4 MB).
+                vector = mapped_evicted_vector(directory, "gaps.bin", collect(Float64, 1:(8 * 1024 * 1024)))
+                matrix = reshape(vector, 1024, 8 * 1024)
+                rows = view(matrix, 1:2, :)
+                @test densify(rows) === rows
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages < n_pages / 2
+            end
+        end
+
+        nested_test("columns of a view") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "view.bin", collect(Float64, 1:(4 * 1024 * 1024)))
+                matrix = reshape(vector, 1024, 4 * 1024)
+                columns = view(matrix, :, 1:512)
+                @test plain_array(columns) === columns
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_pages / 8 <= n_resident_pages < n_pages / 2
+            end
+        end
+
+        nested_test("too large") do
+            with_prefetch_overrides(false) do
+                vector = mapped_evicted_vector(directory, "large.bin", collect(Float64, 1:(256 * 1024)))
+                TanayLabUtilities.MemoryMappings.AVAILABLE_MEMORY_BYTES_OVERRIDE[] = 1024
+                try
+                    @test_throws "too large to make resident" plain_array(vector)
+                finally
+                    TanayLabUtilities.MemoryMappings.AVAILABLE_MEMORY_BYTES_OVERRIDE[] = nothing
+                end
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages < n_pages
+            end
+        end
+
+        nested_test("column readers") do
+            with_prefetch_overrides(false) do
+                # Larger than the readahead of a page fault (`read_ahead_kb` may be 4 MB).
+                vector = mapped_evicted_vector(directory, "readers.bin", collect(Float64, 1:(8 * 1024 * 1024)))
+                matrix = reshape(vector, 64, 128 * 1024)
+                column_reader = only(new_column_reader_per_worker(matrix; n_positions = 1))
+                @test read_column(column_reader, 1) == collect(Float64, 1:64)
+                n_pages, n_resident_pages = resident_pages(vector)
+                @test n_resident_pages < n_pages / 2
             end
         end
     end

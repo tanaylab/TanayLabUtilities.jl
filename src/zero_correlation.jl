@@ -213,13 +213,19 @@ struct ReaderColumns{V <: AbstractVector{<:ColumnReader}}
     reader_per_worker::V
 end
 
-# The columns of a `source` for a loop of `n_positions`: plain columns as they are, others through column readers.
-function loop_source(source::PlainColumns, ::Integer)::PlainColumns
-    return source
+# Call the `action` with the columns of a `source` for loops of up to `n_positions`: plain columns as they are, others
+# through column readers, which prefetch the stored entries of the matrix while the `action` runs.
+function with_loop_source(action::Function, source::PlainColumns, ::Integer)::Nothing
+    action(source)
+    return nothing
 end
 
-function loop_source(source::ReadColumns, n_positions::Integer)::ReaderColumns
-    return ReaderColumns(new_column_reader_per_worker(source.matrix; n_positions))
+function with_loop_source(action::Function, source::ReadColumns, n_positions::Integer)::Nothing
+    with_column_reader_per_worker(source.matrix; n_positions) do column_reader_per_worker
+        action(ReaderColumns(column_reader_per_worker))
+        return nothing
+    end
+    return nothing
 end
 
 # Fill the column `panel_column` of the `panel` with the values of the column at `position` of a `source`, in `Float64`,
@@ -540,96 +546,117 @@ function correlate_blocks!(
         buffers.streamed_scale_per_column
     end
 
-    if is_one_resident_panel
-        @views shared_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
-        fill_normalized_panel!(shared_panel, loop_source(resident_source, 1), 1, 1:n_resident_columns)
-    end
-
-    statistics_columns = loop_source(streamed_source, buffers === nothing ? n_streamed_panels : 1)
-    resident_columns = loop_source(resident_source, buffers === nothing ? n_positions : 1)
-    streamed_columns = loop_source(streamed_source, buffers === nothing ? n_positions : 1)
-
-    function visit_statistics(panel_index::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
-        positions = panel_positions(panel_index, streamed_width, n_streamed_columns)
-        @views panel = worker_buffers.streamed_panel[1:n_rows, 1:length(positions)]
-        for (panel_column, position) in enumerate(positions)
-            streamed_mean_per_column[position], streamed_scale_per_column[position] =
-                fill_panel_column_with_statistics!(panel, panel_column, statistics_columns, worker_id, position)
-        end
-        return nothing
-    end
-
-    function visit_blocks(position::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
+    # The columns of each side are read through the same readers in all the loops. A side shared by both (e.g., the
+    # columns of a matrix correlated with themselves) has one set of readers.
+    function correlate_panels(
+        resident_columns::Union{PlainColumns, ReaderColumns},
+        streamed_columns::Union{PlainColumns, ReaderColumns},
+    )::Nothing
         if is_one_resident_panel
-            resident_positions = 1:n_resident_columns
-            @views resident_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
-            streamed_panel_indices = position:position
-        else
-            resident_positions = panel_positions(position, resident_width, n_resident_columns)
-            @views resident_panel = worker_buffers.resident_panel[1:n_panel_rows, 1:length(resident_positions)]
-            fill_normalized_panel!(resident_panel, resident_columns, worker_id, resident_positions)
-            streamed_panel_indices = (is_upper_blocks_only ? position : 1):n_streamed_panels
+            @views shared_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
+            fill_normalized_panel!(shared_panel, resident_columns, 1, 1:n_resident_columns)
         end
-        for streamed_panel_index in streamed_panel_indices
-            streamed_positions = panel_positions(streamed_panel_index, streamed_width, n_streamed_columns)
-            @views streamed_panel = worker_buffers.streamed_panel[1:n_panel_rows, 1:length(streamed_positions)]
-            if is_one_resident_panel
-                fill_normalized_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
-            else
-                fill_normalized_panel!(
-                    streamed_panel,
-                    streamed_columns,
-                    worker_id,
-                    streamed_positions,
-                    streamed_mean_per_column,
-                    streamed_scale_per_column,
-                )
+
+        function visit_statistics(
+            panel_index::Integer,
+            worker_id::Integer,
+            worker_buffers::ZeroCorrelationBuffers,
+        )::Nothing
+            positions = panel_positions(panel_index, streamed_width, n_streamed_columns)
+            @views panel = worker_buffers.streamed_panel[1:n_rows, 1:length(positions)]
+            for (panel_column, position) in enumerate(positions)
+                streamed_mean_per_column[position], streamed_scale_per_column[position] =
+                    fill_panel_column_with_statistics!(panel, panel_column, streamed_columns, worker_id, position)
             end
-            @views block = worker_buffers.block[1:length(resident_positions), 1:length(streamed_positions)]
-            mul!(block, transpose(resident_panel), streamed_panel)
-            if is_right_resident
-                write_flipped_block!(output, block, streamed_positions, resident_positions)
+            return nothing
+        end
+
+        function visit_blocks(position::Integer, worker_id::Integer, worker_buffers::ZeroCorrelationBuffers)::Nothing
+            if is_one_resident_panel
+                resident_positions = 1:n_resident_columns
+                @views resident_panel = shared_resident_panel[1:n_panel_rows, 1:n_resident_columns]
+                streamed_panel_indices = position:position
             else
-                write_block!(output, block, resident_positions, streamed_positions)
-                if is_upper_blocks_only && streamed_panel_index != position
+                resident_positions = panel_positions(position, resident_width, n_resident_columns)
+                @views resident_panel = worker_buffers.resident_panel[1:n_panel_rows, 1:length(resident_positions)]
+                fill_normalized_panel!(resident_panel, resident_columns, worker_id, resident_positions)
+                streamed_panel_indices = (is_upper_blocks_only ? position : 1):n_streamed_panels
+            end
+            for streamed_panel_index in streamed_panel_indices
+                streamed_positions = panel_positions(streamed_panel_index, streamed_width, n_streamed_columns)
+                @views streamed_panel = worker_buffers.streamed_panel[1:n_panel_rows, 1:length(streamed_positions)]
+                if is_one_resident_panel
+                    fill_normalized_panel!(streamed_panel, streamed_columns, worker_id, streamed_positions)
+                else
+                    fill_normalized_panel!(
+                        streamed_panel,
+                        streamed_columns,
+                        worker_id,
+                        streamed_positions,
+                        streamed_mean_per_column,
+                        streamed_scale_per_column,
+                    )
+                end
+                @views block = worker_buffers.block[1:length(resident_positions), 1:length(streamed_positions)]
+                mul!(block, transpose(resident_panel), streamed_panel)
+                if is_right_resident
                     write_flipped_block!(output, block, streamed_positions, resident_positions)
+                else
+                    write_block!(output, block, resident_positions, streamed_positions)
+                    if is_upper_blocks_only && streamed_panel_index != position
+                        write_flipped_block!(output, block, streamed_positions, resident_positions)
+                    end
                 end
             end
+            return nothing
         end
-        return nothing
-    end
 
-    if buffers !== nothing
-        if !is_one_resident_panel
-            for panel_index in 1:n_streamed_panels
-                visit_statistics(panel_index, 1, buffers)
+        if buffers !== nothing
+            if !is_one_resident_panel
+                for panel_index in 1:n_streamed_panels
+                    visit_statistics(panel_index, 1, buffers)
+                end
             end
-        end
-        for position in 1:n_positions
-            visit_blocks(position, 1, buffers)
-        end
-    else
-        buffers_per_worker = ZeroCorrelationBuffers[
-            new_zero_correlation_buffers(;
-                n_rows,
-                resident_width,
-                streamed_width,
-                n_statistics_columns = 0,
-                is_resident_panel_shared = is_one_resident_panel,
-            ) for _ in 1:max_worker_id(max(n_positions, n_streamed_panels))
-        ]
-        if !is_one_resident_panel
-            parallel_loop_wo_rng(1:n_streamed_panels; name = "zero_cor.statistics") do panel_index
-                worker_id = current_worker_id(panel_index, n_streamed_panels)
-                visit_statistics(panel_index, worker_id, buffers_per_worker[worker_id])
+            for position in 1:n_positions
+                visit_blocks(position, 1, buffers)
+            end
+        else
+            buffers_per_worker = ZeroCorrelationBuffers[
+                new_zero_correlation_buffers(;
+                    n_rows,
+                    resident_width,
+                    streamed_width,
+                    n_statistics_columns = 0,
+                    is_resident_panel_shared = is_one_resident_panel,
+                ) for _ in 1:max_worker_id(max(n_positions, n_streamed_panels))
+            ]
+            if !is_one_resident_panel
+                parallel_loop_wo_rng(1:n_streamed_panels; name = "zero_cor.statistics") do panel_index
+                    worker_id = current_worker_id(panel_index, n_streamed_panels)
+                    visit_statistics(panel_index, worker_id, buffers_per_worker[worker_id])
+                    return nothing
+                end
+            end
+            parallel_loop_wo_rng(1:n_positions; name = "zero_cor.blocks") do position
+                worker_id = current_worker_id(position, n_positions)
+                visit_blocks(position, worker_id, buffers_per_worker[worker_id])
                 return nothing
             end
         end
-        parallel_loop_wo_rng(1:n_positions; name = "zero_cor.blocks") do position
-            worker_id = current_worker_id(position, n_positions)
-            visit_blocks(position, worker_id, buffers_per_worker[worker_id])
-            return nothing
+        return nothing
+    end
+
+    n_reader_positions = buffers === nothing ? max(n_positions, n_streamed_panels) : 1
+    with_loop_source(streamed_source, n_reader_positions) do streamed_columns
+        if resident_source === streamed_source
+            correlate_panels(streamed_columns, streamed_columns)
+        else
+            with_loop_source(resident_source, n_reader_positions) do resident_columns
+                correlate_panels(resident_columns, streamed_columns)
+                return nothing
+            end
         end
+        return nothing
     end
     return nothing
 end

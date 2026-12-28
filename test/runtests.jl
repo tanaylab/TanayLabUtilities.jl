@@ -15,6 +15,7 @@ using Test
 import Clustering
 import ConcurrentUtils
 import Random
+import TanayLabUtilities.ParallelLoops.new_column_reader_per_worker
 
 setup_logger(; level = Info)
 
