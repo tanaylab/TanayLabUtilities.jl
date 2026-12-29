@@ -84,7 +84,10 @@ mutable struct ReusableStorage{T}
     is_reset::Bool
 end
 
-function ReusableStorage(create::Function)::ReusableStorage
+# The `create` is called here as it is in `get_reusable!`, by a dynamic call, rather than compiled into this or into the
+# caller. So it is compiled by itself, in the package which defines it, also when only one task uses the storage (e.g.
+# while precompiling).
+@noinline Base.@nospecializeinfer function ReusableStorage(@nospecialize(create::Function))::ReusableStorage
     return ReusableStorage(SpinLock(), [create()], create, true)
 end
 
