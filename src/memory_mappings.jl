@@ -1158,7 +1158,7 @@ function mmap_new_file_with_small_pages(
     io = open_new_file(path, n_bytes)
     try
         array = mmap_file(io, ArrayT, dims, 0, nothing; is_read_only = false)
-        if n_bytes > 0 && is_without_block_device(io)
+        if n_bytes > 0 && !is_reported_hole(io)
             write_zeros(io, n_bytes)
         end
         return array
@@ -1190,20 +1190,35 @@ function open_new_file(path::AbstractString, n_bytes::Integer)::IOStream
     return io
 end
 
-# Whether the file of `io` is on a filesystem without a block device. This is a heuristic for a network filesystem.
-# Every network filesystem gets an anonymous device, whose major number is 0. But so do some local ones (tmpfs, btrfs,
-# overlayfs). NFSv3 can't report holes, so a page fault on a page that isn't cached reads it from the server, even in a
-# new file. Zeros written through the descriptor put the pages in the cache without reading them. On a local filesystem
-# without a block device, writing these zeros is wasted.
-function is_without_block_device(io::IOStream)::Bool
+# Whether new files report their holes, for the tests; `nothing` asks the filesystem.
+const IS_REPORTED_HOLE_OVERRIDE = Ref{Maybe{Bool}}(nothing)
+
+# Whether the filesystem reports that the new (truncated) file of `io` is a hole: that it has no data from its start
+# (`SEEK_DATA` fails with `ENXIO`). If so, a page fault on it reads nothing. Otherwise (NFSv3 can't report holes), a
+# page fault on a page that isn't cached reads it from the server, even in a new file, and zeros written through the
+# descriptor put the pages in the cache without reading them.
+function is_reported_hole(io::IOStream)::Bool
+    is_reported_hole_override = IS_REPORTED_HOLE_OVERRIDE[]
+    if is_reported_hole_override !== nothing
+        return is_reported_hole_override
+    end
     @static if Sys.islinux()
-        device = stat(io).device
-        major = ((device >> 8) & 0xfff) | ((device >> 32) & ~UInt64(0xfff))
-        return major == 0
+        offset = ccall(:lseek, Int64, (Cint, Int64, Cint), fd(io), 0, SEEK_DATA)
+        if offset >= 0
+            return false
+        else
+            errno = Libc.errno()
+            systemerror("lseek of $(io.name)", errno != ENXIO)
+            return true
+        end
     else
-        return false
+        return true
     end
 end
+
+const SEEK_DATA = Cint(3)  # Linux
+
+const ENXIO = Cint(6)  # Linux
 
 function write_zeros(io::IOStream, n_bytes::Integer)::Nothing
     n_written = 0

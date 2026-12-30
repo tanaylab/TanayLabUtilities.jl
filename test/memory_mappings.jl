@@ -81,11 +81,17 @@ function mapped_evicted_vector(directory::AbstractString, name::AbstractString, 
     return vector
 end
 
-function check_new_mapped_file(directory::AbstractString; is_without_block_device::Bool)::Nothing
+function check_new_mapped_file(directory::AbstractString; is_reported_hole::Maybe{Bool} = nothing)::Nothing
     path = joinpath(directory, "new.bin")
     write(path, collect(UInt8, 1:100))
-    matrix = mmap_new_file_with_small_pages(path, Matrix{Float32}, (2, 3))
-    @test TanayLabUtilities.MemoryMappings.is_without_block_device(held_stream(path)) == is_without_block_device
+    TanayLabUtilities.MemoryMappings.IS_REPORTED_HOLE_OVERRIDE[] = is_reported_hole
+    matrix = try
+        mmap_new_file_with_small_pages(path, Matrix{Float32}, (2, 3))
+    finally
+        TanayLabUtilities.MemoryMappings.IS_REPORTED_HOLE_OVERRIDE[] = nothing
+    end
+    # Written zeros are data.
+    @test TanayLabUtilities.MemoryMappings.is_reported_hole(held_stream(path)) == (is_reported_hole !== false)
     @test matrix == zeros(Float32, 2, 3)
     matrix .= Float32[1 3 5; 2 4 6]
     sync_in_background(path)
@@ -262,12 +268,27 @@ nested_test("memory_mappings") do
     end
 
     nested_test("new mapped file") do
-        nested_test("block device") do
-            return check_new_mapped_file(mktempdir(); is_without_block_device = false)
+        nested_test("reported hole") do
+            nested_test("disk") do
+                return check_new_mapped_file(mktempdir())
+            end
+
+            nested_test("memory") do
+                return check_new_mapped_file(mktempdir("/dev/shm"))
+            end
         end
 
-        nested_test("no block device") do
-            return check_new_mapped_file(mktempdir("/dev/shm"); is_without_block_device = true)
+        nested_test("written zeros") do
+            return check_new_mapped_file(mktempdir(); is_reported_hole = false)
+        end
+
+        nested_test("data") do
+            path = joinpath(mktempdir(), "data.bin")
+            write(path, collect(UInt8, 1:100))
+            open(path, "r") do io
+                @test !TanayLabUtilities.MemoryMappings.is_reported_hole(io)
+                return nothing
+            end
         end
 
         nested_test("no elements") do
