@@ -47,6 +47,7 @@ Code inside a parallel loop gets no prefetch, so its reads fault their pages, in
 module MemoryMappings
 
 export MEMORY_PIECE_BYTES
+export StoredMemory
 export available_memory_bytes
 export mmap_new_file_with_small_pages
 export mmap_with_small_pages
@@ -354,25 +355,37 @@ function remap_with_small_pages!(array::Vector{UInt8}, io::IOStream, n_bytes::In
 end
 
 """
+    StoredMemory(address::Ptr{UInt8}, n_bytes::Int)
+
+A piece of the memory that holds stored entries of an array (see [`stored_entries_memory`](@ref)): the `address` of its
+first byte, and its number of bytes. The memory belongs to the array, so the address is valid while the array is alive
+and isn't resized. Code that uses the address keeps the array alive (with `GC.@preserve`).
+"""
+struct StoredMemory
+    address::Ptr{UInt8}
+    n_bytes::Int
+end
+
+"""
     stored_entries_memory(
         array::AbstractArray,
         entry_range::AbstractUnitRange{<:Integer},
-    )::Vector{AbstractVector}
+    )::Vector{StoredMemory}
 
-The memory that holds the stored entries `entry_range` of the `array`, as views of the vectors that hold it, one per
-vector. The entries are those of `rowvals` and `nonzeros` for a sparse matrix, and the elements in storage order for a
-dense array, so entry `k` of every vector of a sparse matrix is the same entry. Only vectors of bits types hold their
-values, so a vector of other values (e.g., `String`) is left out. This is empty for an array whose entries are in no
-memory it can name (e.g., they are computed on demand). A type which holds its data in another form (e.g.,
-compressed chunks of a memory-mapped file) adds a method returning views of the bytes of the chunks which hold these
-entries.
+The memory that holds the stored entries `entry_range` of the `array`, as [`StoredMemory`](@ref) pieces of the vectors
+that hold it, one per vector. The entries are those of `rowvals` and `nonzeros` for a sparse matrix, and the elements in
+storage order for a dense array, so entry `k` of every vector of a sparse matrix is the same entry. Only vectors of bits
+types hold their values, so a vector of other values (e.g., `String`) is left out. This is empty for an array whose
+entries are in no memory it can name (e.g., they are computed on demand). A type which holds its data in another form
+(e.g., compressed chunks of a memory-mapped file) adds a method returning the memory of the bytes of the chunks which
+hold these entries.
 """
-function stored_entries_memory(::AbstractArray, ::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
-    return AbstractVector[]
+function stored_entries_memory(::AbstractArray, ::AbstractUnitRange{<:Integer})::Vector{StoredMemory}
+    return StoredMemory[]
 end
 
-function stored_entries_memory(array::Array, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
-    memory = AbstractVector[]
+function stored_entries_memory(array::Array, entry_range::AbstractUnitRange{<:Integer})::Vector{StoredMemory}
+    memory = StoredMemory[]
     push_values_memory!(memory, vec(array), entry_range)
     return memory
 end
@@ -380,17 +393,14 @@ end
 function stored_entries_memory(
     vector::SubArray{<:Any, 1, <:Array, <:Tuple{AbstractUnitRange{Int}}, true},
     entry_range::AbstractUnitRange{<:Integer},
-)::Vector{AbstractVector}
-    memory = AbstractVector[]
+)::Vector{StoredMemory}
+    memory = StoredMemory[]
     push_values_memory!(memory, vector, entry_range)
     return memory
 end
 
-function stored_entries_memory(
-    matrix::SparseMatrixCSC,
-    entry_range::AbstractUnitRange{<:Integer},
-)::Vector{AbstractVector}
-    memory = AbstractVector[]
+function stored_entries_memory(matrix::SparseMatrixCSC, entry_range::AbstractUnitRange{<:Integer})::Vector{StoredMemory}
+    memory = StoredMemory[]
     push_values_memory!(memory, rowvals(matrix), entry_range)
     push_values_memory!(memory, nonzeros(matrix), entry_range)
     return memory
@@ -399,21 +409,24 @@ end
 # Push the memory of the `entry_range` of the `values` to the `memory`, if the values are held in it. Values which
 # aren't bits (e.g., `String`) are held elsewhere, and the vector holds only references to them.
 function push_values_memory!(
-    memory::Vector{AbstractVector},
+    memory::Vector{StoredMemory},
     values::AbstractVector,
     entry_range::AbstractUnitRange{<:Integer},
 )::Nothing
     if isbitstype(eltype(values))
-        push!(memory, view(values, entry_range))
+        push!(
+            memory,
+            StoredMemory(Ptr{UInt8}(pointer(values, first(entry_range))), length(entry_range) * Base.elsize(values)),
+        )
     end
     return nothing
 end
 
-function stored_entries_memory(array::NamedArray, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+function stored_entries_memory(array::NamedArray, entry_range::AbstractUnitRange{<:Integer})::Vector{StoredMemory}
     return stored_entries_memory(array.array, entry_range)
 end
 
-function stored_entries_memory(array::ReadOnlyArray, entry_range::AbstractUnitRange{<:Integer})::Vector{AbstractVector}
+function stored_entries_memory(array::ReadOnlyArray, entry_range::AbstractUnitRange{<:Integer})::Vector{StoredMemory}
     return stored_entries_memory(parent(array), entry_range)
 end
 
@@ -592,11 +605,7 @@ function new_stored_entries_prefetch(
     n_bytes = if n_entries == n_array_entries
         n_array_bytes
     else
-        sum(
-            memory_bytes,
-            covered_entries_memory(array, first_entry_per_range, n_entries_before_per_range, 1:n_entries);
-            init = 0,
-        )
+        memory_bytes(covered_entries_memory(array, first_entry_per_range, n_entries_before_per_range, 1:n_entries))
     end
     if n_bytes < piece_bytes
         return nothing
@@ -699,12 +708,12 @@ function covered_entries_memory(
     first_entry_per_range::AbstractVector{<:Integer},
     n_entries_before_per_range::AbstractVector{<:Integer},
     covered_range::AbstractUnitRange{<:Integer},
-)::Vector{AbstractVector}
+)::Vector{StoredMemory}
     if length(first_entry_per_range) == 1
         offset = first_entry_per_range[1] - 1
         return stored_entries_memory(array, (first(covered_range) + offset):(last(covered_range) + offset))
     end
-    memory = AbstractVector[]
+    memory = StoredMemory[]
     range_index = searchsortedlast(n_entries_before_per_range, first(covered_range) - 1)
     covered_entry = first(covered_range)
     while covered_entry <= last(covered_range)
@@ -723,7 +732,7 @@ end
 function covered_entries_memory(
     prefetch::StoredEntriesPrefetch,
     covered_range::AbstractUnitRange{<:Integer},
-)::Vector{AbstractVector}
+)::Vector{StoredMemory}
     return covered_entries_memory(
         prefetch.array,
         prefetch.first_entry_per_range,
@@ -752,12 +761,13 @@ end
 # Make the memory of the stored entries of the piece `piece_index` of the `prefetch` resident. Failures are logged, as
 # prefetching is advisory.
 function populate_piece(prefetch::StoredEntriesPrefetch, piece_index::Integer)::Nothing
+    array = prefetch.array
     try
-        for memory in covered_entries_memory(prefetch, piece_entries(prefetch, piece_index))
+        GC.@preserve array for memory in covered_entries_memory(prefetch, piece_entries(prefetch, piece_index))
             if is_populate_read_supported()
                 advise_memory(memory, MADV_POPULATE_READ)  # UNTESTED
             elseif !is_memory_resident(memory)
-                GC.@preserve memory touch_bytes_pages(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
+                touch_bytes_pages(memory.address, memory.n_bytes)
             end
         end
     catch exception
@@ -822,8 +832,9 @@ function advise_batch(::StoredEntriesPrefetch, ::Nothing)::Nothing
 end
 
 function advise_batch(prefetch::StoredEntriesPrefetch, batch_index::Integer)::Nothing
+    array = prefetch.array
     try
-        for memory in covered_entries_memory(prefetch, batch_entries(prefetch, batch_index))
+        GC.@preserve array for memory in covered_entries_memory(prefetch, batch_entries(prefetch, batch_index))
             advise_memory(memory, MADV_WILLNEED)
         end
     catch exception
@@ -897,45 +908,41 @@ end
 
 # The number of bytes of the memory which holds the stored entries `entry_range` of the `array`.
 function stored_entries_bytes(array::AbstractArray, entry_range::AbstractUnitRange{<:Integer})::Int
+    return memory_bytes(stored_entries_memory(array, entry_range))
+end
+
+# The total number of bytes of the `memory` pieces.
+function memory_bytes(memory::Vector{StoredMemory})::Int
     n_bytes = 0
-    for memory in stored_entries_memory(array, entry_range)
-        n_bytes += memory_bytes(memory)
+    for piece in memory
+        n_bytes += piece.n_bytes
     end
     return n_bytes
 end
 
-# The number of bytes of the `memory`.
-function memory_bytes(memory::AbstractVector)::Int
-    return length(memory) * sizeof(eltype(memory))
-end
-
 # Give the kernel the `advice` (`MADV_WILLNEED` or `MADV_POPULATE_READ`) for the pages of the `memory`. Failures are
-# logged once, as the advice is advisory.
-function advise_memory(memory::AbstractVector, advice::Cint)::Nothing
-    if !isempty(memory)
-        GC.@preserve memory begin
-            address, n_bytes = page_aligned(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
-            result = ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), address, Csize_t(n_bytes), advice)
-            if result != 0
-                @warn "madvise $(advice) of $(n_bytes) bytes failed: $(Base.Libc.strerror())" maxlog = 1  # UNTESTED
-            end
+# logged once, as the advice is advisory. The caller keeps the array of the memory alive.
+function advise_memory(memory::StoredMemory, advice::Cint)::Nothing
+    if memory.n_bytes > 0
+        address, n_bytes = page_aligned(memory.address, memory.n_bytes)
+        result = ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), address, Csize_t(n_bytes), advice)
+        if result != 0
+            @warn "madvise $(advice) of $(n_bytes) bytes failed: $(Base.Libc.strerror())" maxlog = 1  # UNTESTED
         end
     end
     return nothing
 end
 
-# Whether all the pages of the `memory` are resident, by `mincore`.
-function is_memory_resident(memory::AbstractVector)::Bool
-    if isempty(memory)
+# Whether all the pages of the `memory` are resident, by `mincore`. The caller keeps the array of the memory alive.
+function is_memory_resident(memory::StoredMemory)::Bool
+    if memory.n_bytes == 0
         return true  # UNTESTED
     end
-    GC.@preserve memory begin
-        address, n_bytes = page_aligned(Ptr{UInt8}(pointer(memory)), memory_bytes(memory))
-        page_bytes = Int(ccall(:getpagesize, Cint, ()))
-        residency = Vector{UInt8}(undef, div(n_bytes, page_bytes))
-        result = ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), address, Csize_t(n_bytes), residency)
-        return result == 0 && all(page_residency -> page_residency & 0x01 != 0, residency)
-    end
+    address, n_bytes = page_aligned(memory.address, memory.n_bytes)
+    page_bytes = Int(ccall(:getpagesize, Cint, ()))
+    residency = Vector{UInt8}(undef, div(n_bytes, page_bytes))
+    result = ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), address, Csize_t(n_bytes), residency)
+    return result == 0 && all(page_residency -> page_residency & 0x01 != 0, residency)
 end
 
 # The page-aligned address and length of the pages which hold the `n_bytes` at the `address`.

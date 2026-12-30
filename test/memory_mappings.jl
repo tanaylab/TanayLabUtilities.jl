@@ -1,3 +1,8 @@
+# The memory of all the entries of a `vector` (see `stored_entries_memory`).
+function whole_vector_memory(vector::AbstractVector)::StoredMemory
+    return StoredMemory(Ptr{UInt8}(pointer(vector)), length(vector) * sizeof(eltype(vector)))
+end
+
 # The `VmFlags` line of the mapping in `/proc/self/smaps` that contains the `address`.
 function vm_flags_at(address::Ptr)::String
     is_in_mapping = false
@@ -423,14 +428,17 @@ nested_test("memory_mappings") do
             matrix = SparseMatrixCSC(1, 2, [1, 2, 3], [1, 1], [1.0, 2.0])
             memory = stored_entries_memory(ReadOnlyArray(NamedArray(matrix)), 1:2)
             @test length(memory) == 2
-            @test memory[1] == rowvals(matrix)
-            @test memory[2] == nonzeros(matrix)
+            @test memory[1] == whole_vector_memory(rowvals(matrix))
+            @test memory[2] == whole_vector_memory(nonzeros(matrix))
+            @test memory[2].n_bytes == 2 * sizeof(Float64)
         end
 
         nested_test("resident") do
             with_prefetch_overrides() do
                 vector = collect(Float64, 1:(256 * 1024))
-                @test TanayLabUtilities.MemoryMappings.is_memory_resident(vector)
+                GC.@preserve vector begin
+                    @test TanayLabUtilities.MemoryMappings.is_memory_resident(whole_vector_memory(vector))
+                end
                 with_stored_entries_prefetch(vector) do prefetch
                     wait_for_stored_entries(prefetch, length(vector))
                     @test prefetch.n_populated_entries == length(vector)
@@ -513,7 +521,7 @@ nested_test("memory_mappings") do
             sparse_strings = SparseMatrixCSC(2, 3, [1, 2, 3, 4], [1, 2, 1], ["a", "b", "c"])
             memory = stored_entries_memory(sparse_strings, 1:3)
             @test length(memory) == 1
-            @test memory[1] == rowvals(sparse_strings)
+            @test memory[1] == whole_vector_memory(rowvals(sparse_strings))
         end
 
         nested_test("no memory") do

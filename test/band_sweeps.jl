@@ -22,7 +22,7 @@ const ASKED_ENTRY_RANGES_LOCK = ReentrantLock()
 function TanayLabUtilities.MemoryMappings.stored_entries_memory(
     matrix::LazyStoredEntries,
     entry_range::AbstractUnitRange{<:Integer},
-)::Vector{AbstractVector}
+)::Vector{StoredMemory}
     if IS_RECORDING_ASKED_ENTRY_RANGES[]
         lock(ASKED_ENTRY_RANGES_LOCK) do
             push!(ASKED_ENTRY_RANGES, entry_range)

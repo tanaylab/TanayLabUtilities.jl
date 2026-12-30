@@ -69,17 +69,17 @@ import ..ParallelLoops.copy_stored_columns!
 import ..ParallelLoops.stored_colptr
 
 function Brief.brief(array::AbstractArray)::String
-    return brief_array(array, String[]; transposed = false)
+    return brief_array(array, String[]; transposed = false)::String
 end
 
 function brief_array(array::ReadOnlyArray, prefixes::Vector{String}; transposed::Bool)::String
     push!(prefixes, "ReadOnly")
-    return brief_array(parent(array), prefixes; transposed)
+    return brief_array(parent(array), prefixes; transposed)::String
 end
 
 function brief_array(array::NamedArray, prefixes::Vector{String}; transposed::Bool)::String
     push!(prefixes, "Named")
-    return brief_array(parent(array), prefixes; transposed)
+    return brief_array(parent(array), prefixes; transposed)::String
 end
 
 function brief_array(
@@ -95,26 +95,26 @@ function brief_array(
     else
         @assert false
     end
-    return brief_array(parent(array), prefixes; transposed)
+    return brief_array(parent(array), prefixes; transposed)::String
 end
 
 function brief_array(array::Transpose, prefixes::Vector{String}; transposed::Bool)::String
     push!(prefixes, "Transpose")
-    return brief_array(parent(array), prefixes; transposed = !transposed)
+    return brief_array(parent(array), prefixes; transposed = !transposed)::String
 end
 
 function brief_array(array::Adjoint, prefixes::Vector{String}; transposed::Bool)::String
     push!(prefixes, "Adjoint")
-    return brief_array(parent(array), prefixes; transposed = !transposed)
+    return brief_array(parent(array), prefixes; transposed = !transposed)::String
 end
 
 # A view of a flip is described as the flip of a view.
 function brief_array(array::SubArray, prefixes::Vector{String}; transposed::Bool)::String
     canonical = canonical_array(array)
     if is_flipped_matrix(canonical)
-        return brief_array(canonical, prefixes; transposed)
+        return brief_array(canonical, prefixes; transposed)::String
     else
-        return invoke(brief_array, Tuple{AbstractArray, Vector{String}}, array, prefixes; transposed)
+        return invoke(brief_array, Tuple{AbstractArray, Vector{String}}, array, prefixes; transposed)::String
     end
 end
 

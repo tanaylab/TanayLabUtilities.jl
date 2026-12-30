@@ -2886,10 +2886,15 @@ Same as `Progress` in `ProgressMeter`, but returns `nothing` if debug is not ena
 """
 function DebugProgress(n::Integer; group::Maybe{Symbol} = nothing, kwargs...)::Maybe{Progress}
     if is_debug_enabled_for_caller(group)
-        return Progress(n; kwargs...)
+        return Core.invokelatest(new_progress, n; kwargs...)::Progress
     else
         return nothing
     end
+end
+
+# A new `Progress` of `n` steps (see `DebugProgress`).
+function new_progress(n::Integer; kwargs...)::Progress
+    return Progress(n; kwargs...)
 end
 
 """
@@ -2901,10 +2906,15 @@ a planning phase that walks a data set to discover the set of properties to act 
 """
 function DebugProgressUnknown(; group::Maybe{Symbol} = nothing, kwargs...)::Maybe{ProgressUnknown}
     if is_debug_enabled_for_caller(group)
-        return ProgressUnknown(; kwargs...)
+        return Core.invokelatest(new_progress_unknown; kwargs...)::ProgressUnknown
     else
         return nothing
     end
+end
+
+# A new `ProgressUnknown` (see `DebugProgressUnknown`).
+function new_progress_unknown(; kwargs...)::ProgressUnknown
+    return ProgressUnknown(; kwargs...)
 end
 
 # The relayout of plain storage. These are methods of the `unnamed_relayout` of `MatrixLayouts`, which comes before
